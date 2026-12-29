@@ -1,0 +1,1771 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { z } from 'zod';
+
+dotenv.config();
+
+// Load public Firebase web config for ID token verification (never contains server secrets)
+let FIREBASE_WEB_API_KEY = '';
+try {
+  const cfgRaw = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'firebase-applet-config.json'), 'utf8');
+  const cfg = JSON.parse(cfgRaw) as { apiKey?: string };
+  if (typeof cfg?.apiKey === 'string') FIREBASE_WEB_API_KEY = cfg.apiKey;
+} catch {
+  // optional if missing
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const SECRETS_FILE = path.resolve(__dirname, '.runtime-secrets.json');
+
+function loadOrCreateSecrets(): { fairness: string; depositWebhook: string } {
+  const envFairness = process.env.FAIRNESS_SECRET;
+  const envDeposit = process.env.DEPOSIT_WEBHOOK_SECRET;
+  if (envFairness && envFairness.length >= 16 && envDeposit && envDeposit.length >= 16) {
+    return { fairness: envFairness, depositWebhook: envDeposit };
+  }
+  try {
+    if (fs.existsSync(SECRETS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+      if (
+        parsed &&
+        typeof parsed.fairness === 'string' &&
+        parsed.fairness.length >= 32 &&
+        typeof parsed.depositWebhook === 'string' &&
+        parsed.depositWebhook.length >= 32
+      ) {
+        return {
+          fairness: envFairness && envFairness.length >= 16 ? envFairness : parsed.fairness,
+          depositWebhook: envDeposit && envDeposit.length >= 16 ? envDeposit : parsed.depositWebhook,
+        };
+      }
+    }
+  } catch {
+    // regenerate below if file is unreadable
+  }
+  const generated = {
+    fairness: envFairness && envFairness.length >= 16 ? envFairness : crypto.randomBytes(32).toString('hex'),
+    depositWebhook:
+      envDeposit && envDeposit.length >= 16 ? envDeposit : crypto.randomBytes(32).toString('hex'),
+  };
+  try {
+    fs.writeFileSync(SECRETS_FILE, JSON.stringify(generated, null, 2), { mode: 0o600 });
+  } catch {
+    // ignore read-only fs
+  }
+  return generated;
+}
+
+const RUNTIME_SECRETS = loadOrCreateSecrets();
+const FAIRNESS_SECRET = RUNTIME_SECRETS.fairness;
+const DEPOSIT_WEBHOOK_SECRET = RUNTIME_SECRETS.depositWebhook;
+const AUTH_SESSION_SECRET =
+  process.env.AUTH_SESSION_SECRET && process.env.AUTH_SESSION_SECRET.length >= 16
+    ? process.env.AUTH_SESSION_SECRET
+    : process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
+    ? process.env.JWT_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const RATE_LOCK_SECRET =
+  process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
+    ? process.env.JWT_SECRET
+    : AUTH_SESSION_SECRET;
+
+const RATE_CACHE_TTL_MS = (() => {
+  const raw = Number(process.env.RATE_CACHE_TTL_MS);
+  if (Number.isFinite(raw) && raw >= 30_000 && raw <= 60_000) return Math.round(raw);
+  return 45_000;
+})();
+
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 30 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_MAX_SENDS_WINDOW = 5;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL?.trim() || 'hidden25soul@gmail.com').toLowerCase();
+const ADMIN_LOGIN_MAX_FAILS = 5;
+const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+
+interface OtpChallenge {
+  email: string;
+  codeHash: string;
+  expiresAtMs: number;
+  lastSentAtMs: number;
+  attempts: number;
+}
+
+interface ScryptPasswordRecord {
+  salt: string;
+  hash: string;
+}
+
+const otpStore = new Map<string, OtpChallenge>();
+const otpSendHistory = new Map<string, number[]>();
+const revokedSessionJtis = new Map<string, number>();
+const adminLoginFailures = new Map<string, number[]>();
+let claimedAdminPassword: ScryptPasswordRecord | null = null;
+
+function hashPasswordScrypt(password: string, saltHex?: string): ScryptPasswordRecord {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPasswordScrypt(password: string, record: ScryptPasswordRecord): boolean {
+  const derived = crypto.scryptSync(password, record.salt, 64);
+  const stored = Buffer.from(record.hash, 'hex');
+  if (derived.length !== stored.length) return false;
+  return crypto.timingSafeEqual(derived, stored);
+}
+
+function isAdminIpLocked(ip: string): boolean {
+  const now = Date.now();
+  const prev = (adminLoginFailures.get(ip) || []).filter((t) => now - t < ADMIN_LOGIN_WINDOW_MS);
+  if (prev.length !== (adminLoginFailures.get(ip)?.length || 0)) {
+    if (prev.length === 0) adminLoginFailures.delete(ip);
+    else adminLoginFailures.set(ip, prev);
+  }
+  return prev.length >= ADMIN_LOGIN_MAX_FAILS;
+}
+
+function recordAdminIpFailure(ip: string): void {
+  const now = Date.now();
+  const prev = (adminLoginFailures.get(ip) || []).filter((t) => now - t < ADMIN_LOGIN_WINDOW_MS);
+  prev.push(now);
+  adminLoginFailures.set(ip, prev);
+}
+
+const otpCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, ch] of otpStore.entries()) {
+    if (now > ch.expiresAtMs) otpStore.delete(key);
+  }
+  for (const [key, stamps] of otpSendHistory.entries()) {
+    const kept = stamps.filter((t) => now - t < OTP_RATE_WINDOW_MS);
+    if (kept.length === 0) otpSendHistory.delete(key);
+    else otpSendHistory.set(key, kept);
+  }
+  for (const [jti, exp] of revokedSessionJtis.entries()) {
+    if (now > exp) revokedSessionJtis.delete(jti);
+  }
+  for (const [ip, stamps] of adminLoginFailures.entries()) {
+    const kept = stamps.filter((t) => now - t < ADMIN_LOGIN_WINDOW_MS);
+    if (kept.length === 0) adminLoginFailures.delete(ip);
+    else adminLoginFailures.set(ip, kept);
+  }
+  for (const [key, entry] of genericRateBuckets.entries()) {
+    const kept = entry.stamps.filter((t) => now - t < entry.windowMs);
+    if (kept.length === 0) genericRateBuckets.delete(key);
+    else genericRateBuckets.set(key, { stamps: kept, windowMs: entry.windowMs });
+  }
+}, 60_000);
+otpCleanupTimer.unref?.();
+
+const emailSchema = z.string().trim().toLowerCase().email().max(254);
+const verifyOtpSchema = z.object({
+  email: emailSchema,
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+});
+const adminCredsSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+});
+const adminLoginSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(1, 'Enter your password.').max(128),
+});
+const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current admin password.').max(128),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+});
+
+function sealAuthToken(payload: {
+  uid: string;
+  email: string;
+  displayName: string;
+  role?: 'USER' | 'ADMIN';
+}): {
+  token: string;
+  expiresAtMs: number;
+} {
+  const jti = crypto.randomBytes(16).toString('hex');
+  const expiresAtMs = Date.now() + SESSION_TTL_MS;
+  const role = payload.role === 'ADMIN' ? 'ADMIN' : 'USER';
+  const body = Buffer.from(
+    JSON.stringify({ uid: payload.uid, email: payload.email, displayName: payload.displayName, role, jti, exp: expiresAtMs }),
+    'utf8'
+  ).toString('base64url');
+  const sig = hmacHex(AUTH_SESSION_SECRET, body);
+  return { token: `${body}.${sig}`, expiresAtMs };
+}
+
+function openAuthToken(
+  token: string
+): { uid: string; email: string; displayName: string; role: 'USER' | 'ADMIN'; jti: string; exp: number } | null {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = hmacHex(AUTH_SESSION_SECRET, body);
+  if (!safeEqualHex(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.displayName !== 'string' ||
+      typeof parsed.jti !== 'string' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (Date.now() > parsed.exp || revokedSessionJtis.has(parsed.jti)) return null;
+    const role: 'USER' | 'ADMIN' = parsed.role === 'ADMIN' ? 'ADMIN' : 'USER';
+    return {
+      uid: parsed.uid,
+      email: parsed.email,
+      displayName: parsed.displayName,
+      role,
+      jti: parsed.jti,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  const tok = header.slice(7).trim();
+  return tok.length > 10 && tok.length < 2048 ? tok : null;
+}
+
+function isRateLimited(bucketKey: string): boolean {
+  const now = Date.now();
+  const prev = (otpSendHistory.get(bucketKey) || []).filter((t) => now - t < OTP_RATE_WINDOW_MS);
+  if (prev.length >= OTP_MAX_SENDS_WINDOW) {
+    otpSendHistory.set(bucketKey, prev);
+    return true;
+  }
+  prev.push(now);
+  otpSendHistory.set(bucketKey, prev);
+  return false;
+}
+
+// Generic sliding-window rate limiter for webhooks, rates, and Binance endpoints
+const genericRateBuckets = new Map<string, { stamps: number[]; windowMs: number }>();
+
+function hitRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const existing = genericRateBuckets.get(bucketKey);
+  const stamps = (existing?.stamps || []).filter((t) => now - t < windowMs);
+  if (stamps.length >= maxRequests) {
+    genericRateBuckets.set(bucketKey, { stamps, windowMs });
+    return true;
+  }
+  stamps.push(now);
+  genericRateBuckets.set(bucketKey, { stamps, windowMs });
+  return false;
+}
+
+function isSafeHttpsExternalUrl(rawUrl: string, allowedHostSuffixes?: string[]): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '169.254.169.254' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.endsWith('.local')
+    ) {
+      return false;
+    }
+    if (allowedHostSuffixes && allowedHostSuffixes.length > 0) {
+      return allowedHostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hmacSha512Hex(secret: string, input: string): string {
+  return crypto.createHmac('sha512', secret).update(input, 'utf8').digest('hex');
+}
+
+function safeEqualText(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+interface VerifiedCaller {
+  uid: string;
+  email: string;
+  isAdmin: boolean;
+  source: 'server-jwt' | 'firebase';
+}
+
+async function resolveAuthCaller(req: express.Request): Promise<VerifiedCaller | null> {
+  const tok = extractBearerToken(req);
+  if (!tok) return null;
+
+  // 1) Try server-issued signed session token
+  const opened = openAuthToken(tok);
+  if (opened) {
+    return {
+      uid: opened.uid,
+      email: opened.email,
+      isAdmin: opened.role === 'ADMIN',
+      source: 'server-jwt',
+    };
+  }
+
+  // 2) Fallback: verify Firebase Auth ID token via Google Identity Toolkit lookup
+  if (!FIREBASE_WEB_API_KEY) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: tok }),
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; phoneNumber?: string }>;
+    };
+    const u = json?.users?.[0];
+    if (!u?.localId) return null;
+    const email = (u.email || '').toLowerCase();
+    const isAdmin = Boolean(u.emailVerified && email && email === ADMIN_EMAIL);
+    return {
+      uid: u.localId,
+      email: email || u.phoneNumber || '',
+      isAdmin,
+      source: 'firebase',
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeTrxId(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+function parseSmsPayload(smsText: string): {
+  trxId: string | null;
+  amount: number | null;
+  senderNumber: string | null;
+  provider: string;
+} {
+  const text = smsText.trim();
+  const lower = text.toLowerCase();
+
+  let provider = 'MOBILE_BANKING';
+  if (lower.includes('bkash')) provider = 'bKash';
+  else if (lower.includes('nagad')) provider = 'Nagad';
+  else if (lower.includes('rocket') || lower.includes('dbbl')) provider = 'Rocket';
+  else if (lower.includes('upay')) provider = 'Upay';
+  else if (lower.includes('upi') || lower.includes('phonepe') || lower.includes('paytm') || lower.includes('gpay')) provider = 'UPI';
+  else if (lower.includes('gcash')) provider = 'GCash';
+  else if (lower.includes('easypaisa')) provider = 'Easypaisa';
+  else if (lower.includes('jazzcash')) provider = 'JazzCash';
+  else if (lower.includes('binance')) provider = 'Binance';
+  else if (lower.includes('bank') || lower.includes('imps') || lower.includes('neft') || lower.includes('beftn')) provider = 'Bank Transfer';
+
+  const trxMatch =
+    text.match(/(?:trx\s*id|txnid|tx\s*id|transaction\s*(?:id|no|ref)|utr|ref(?:erence)?)\s*[:#\-]?\s*([A-Za-z0-9_-]{6,32})/i) ||
+    text.match(/\b([A-Z]{2,4}\d{6,14}[A-Z0-9]{0,6})\b/);
+  const trxId = trxMatch ? normalizeTrxId(trxMatch[1]) : null;
+
+  const amtMatch =
+    text.match(/(?:tk|bdt|৳|usd|\$|eur|€|gbp|£|inr|₹|rs\.?|rub|₽|brl|r\$|usdt)\s*([0-9][0-9,]*(?:\.[0-9]{1,4})?)/i) ||
+    text.match(/(?:received|amount|amt|credited|paid|sent)\s*(?:of\s*)?(?:tk|bdt|usd|inr|rs\.?|usdt)?\s*([0-9][0-9,]*(?:\.[0-9]{1,4})?)/i) ||
+    text.match(/([0-9][0-9,]*(?:\.[0-9]{1,4})?)\s*(?:tk|bdt|usd|eur|gbp|inr|rub|brl|usdt)\b/i);
+  const parsedAmt = amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : NaN;
+  const amount = Number.isFinite(parsedAmt) && parsedAmt > 0 && parsedAmt < 1_000_000_000 ? parsedAmt : null;
+
+  const senderMatch =
+    text.match(/(?:from|sender|by)\s*[:\-]?\s*(\+?[0-9][0-9\-\s]{6,18})/i) ||
+    text.match(/(\+?\d{10,14})/);
+  const senderNumber = senderMatch ? senderMatch[1].replace(/\s+/g, '').slice(0, 24) : null;
+
+  return { trxId, amount, senderNumber, provider };
+}
+
+async function sendOtpEmailViaResend(toEmail: string, code: string): Promise<boolean> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) return false;
+  const fromAddress = process.env.AUTH_FROM_EMAIL?.trim() || 'Earning Pool <onboarding@resend.dev>';
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: fromAddress,
+      to: [toEmail],
+      subject: `${code} is your Earning Pool verification code`,
+      text: `Your Earning Pool sign-in verification code is ${code}. It expires in 5 minutes. If you did not request this code, ignore this email.`,
+    }),
+  });
+  return res.ok;
+}
+
+function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
+}
+
+function hmacHex(secret: string, input: string): string {
+  return crypto.createHmac('sha256', secret).update(input, 'utf8').digest('hex');
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+    return false;
+  }
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function sealEnvelope(payload: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = hmacHex(FAIRNESS_SECRET, body);
+  return `${body}.${sig}`;
+}
+
+function openEnvelope(envelope: string): Record<string, unknown> | null {
+  if (typeof envelope !== 'string') return null;
+  const parts = envelope.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = hmacHex(FAIRNESS_SECRET, body);
+  if (!safeEqualHex(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function parseClientIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim().length > 0) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.socket.remoteAddress || '127.0.0.1').replace('::ffff:', '').slice(0, 64);
+}
+
+function isPrivateOrLocalIp(ip: string): boolean {
+  return (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    ip.startsWith('172.16.') ||
+    ip.startsWith('169.254.')
+  );
+}
+
+async function createServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(
+    express.json({
+      limit: '100kb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
+
+  // Authoritative server clock for 20s pool countdown synchronization
+  app.get('/api/time', (_req, res) => {
+    const serverNowMs = Date.now();
+    res.json({ serverNowMs, iso: new Date(serverNowMs).toISOString() });
+  });
+
+  // Session telemetry context derived from request headers
+  app.get('/api/telemetry/context', (req, res) => {
+    const ipAddress = parseClientIp(req);
+    const countryHeader =
+      (req.headers['cf-ipcountry'] as string | undefined) ||
+      (req.headers['x-appengine-country'] as string | undefined) ||
+      (req.headers['x-country-code'] as string | undefined) ||
+      'US';
+    const geoCountry = countryHeader.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'US';
+    const userAgent = String(req.headers['user-agent'] || 'Unknown Browser').slice(0, 280);
+    const isVpnProxy =
+      Boolean(req.headers['x-vpn-proxy']) ||
+      /tor|proxy|vpn/i.test(String(req.headers['via'] || ''));
+    const asn = isPrivateOrLocalIp(ipAddress) ? 'AS0-LOCAL' : 'AS15169';
+    const deviceId = `dev_${sha256Hex(`${ipAddress}|${userAgent}`).slice(0, 16)}`;
+
+    res.json({
+      ipAddress,
+      geoCountry,
+      asn,
+      isVpnProxy,
+      deviceId,
+      userAgent,
+      serverNowMs: Date.now(),
+    });
+  });
+
+  // Provably fair commit-reveal: generate sealed server seed commit
+  app.post('/api/fairness/commit', (req, res) => {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.slice(0, 128) : '';
+    const cycleRaw = Number(req.body?.cycle);
+    const cycle = Number.isInteger(cycleRaw) && cycleRaw >= 1 ? cycleRaw : 1;
+
+    if (!roomId || !/^[a-zA-Z0-9_-]+$/.test(roomId)) {
+      res.status(400).json({ error: 'Invalid roomId' });
+      return;
+    }
+
+    const serverSeed = crypto.randomBytes(32).toString('hex');
+    const commitHash = sha256Hex(serverSeed);
+    const commitEnvelope = sealEnvelope({
+      roomId,
+      cycle,
+      serverSeed,
+      commitHash,
+      issuedAtMs: Date.now(),
+    });
+
+    res.json({ roomId, cycle, commitHash, commitEnvelope });
+  });
+
+  // Provably fair reveal: unseal server seed and deterministically pick winner index 0..3
+  app.post('/api/fairness/reveal', (req, res) => {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.slice(0, 128) : '';
+    const cycle = Number(req.body?.cycle);
+    const commitEnvelope =
+      typeof req.body?.commitEnvelope === 'string' ? req.body.commitEnvelope : '';
+    const seatUids = Array.isArray(req.body?.seatUids)
+      ? req.body.seatUids.filter((u: unknown): u is string => typeof u === 'string').slice(0, 6)
+      : [];
+
+    if (!roomId || !Number.isInteger(cycle) || cycle < 1 || (seatUids.length !== 6 && seatUids.length !== 4)) {
+      res.status(400).json({ error: 'roomId, cycle, and exactly 6 (or legacy 4) seatUids are required.' });
+      return;
+    }
+
+    const opened = openEnvelope(commitEnvelope);
+    if (!opened || opened.roomId !== roomId || opened.cycle !== cycle) {
+      res.status(400).json({ error: 'Invalid or mismatched commit envelope signature.' });
+      return;
+    }
+
+    const serverSeed = String(opened.serverSeed);
+    const commitHash = String(opened.commitHash);
+    if (sha256Hex(serverSeed) !== commitHash) {
+      res.status(400).json({ error: 'Commit hash verification failed.' });
+      return;
+    }
+
+    const clientSeedDigest = sha256Hex(`${roomId}:${cycle}:${seatUids.join('|')}`);
+    const proofDigest = hmacHex(serverSeed, `${roomId}:${cycle}:${clientSeedDigest}`);
+    const slice = parseInt(proofDigest.slice(0, 8), 16);
+    const winnerIndex = slice % seatUids.length;
+
+    res.json({
+      roomId,
+      cycle,
+      serverSeed,
+      commitHash,
+      clientSeedDigest,
+      proofDigest,
+      winnerIndex,
+      winnerUid: seatUids[winnerIndex],
+      revealedAtMs: Date.now(),
+    });
+  });
+
+  // Deposit webhook signature helper (signs & verifies canonical deposit payload)
+  app.post('/api/deposit/sign-webhook', (req, res) => {
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.slice(0, 160) : '';
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.slice(0, 128) : '';
+    const currency = typeof req.body?.currency === 'string' ? req.body.currency.slice(0, 8) : '';
+    const amountMinor = Number(req.body?.amountMinor);
+    const confirmations = Number(req.body?.confirmations);
+
+    if (!idempotencyKey || !txHash || !currency || !Number.isInteger(amountMinor) || amountMinor <= 0) {
+      res.status(400).json({ error: 'Invalid deposit webhook payload.' });
+      return;
+    }
+
+    const canonical = `${idempotencyKey}|${txHash}|${currency}|${amountMinor}|${confirmations}`;
+    const signature = hmacHex(DEPOSIT_WEBHOOK_SECRET, canonical);
+    res.json({ canonical, signature, algorithm: 'HMAC-SHA256' });
+  });
+
+  app.post('/api/deposit/verify-webhook', (req, res) => {
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.slice(0, 160) : '';
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.slice(0, 128) : '';
+    const currency = typeof req.body?.currency === 'string' ? req.body.currency.slice(0, 8) : '';
+    const amountMinor = Number(req.body?.amountMinor);
+    const confirmations = Number(req.body?.confirmations);
+    const signature = typeof req.body?.signature === 'string' ? req.body.signature : '';
+
+    if (!idempotencyKey || !txHash || !currency || !Number.isInteger(amountMinor) || amountMinor <= 0 || !signature) {
+      res.status(400).json({ valid: false, error: 'Missing required fields.' });
+      return;
+    }
+
+    const canonical = `${idempotencyKey}|${txHash}|${currency}|${amountMinor}|${confirmations}`;
+    const expected = hmacHex(DEPOSIT_WEBHOOK_SECRET, canonical);
+    res.json({ valid: safeEqualHex(signature, expected) });
+  });
+
+  // Email 6-digit OTP request
+  app.post('/api/auth/email/send-code', async (req, res) => {
+    const parsed = emailSchema.safeParse(req.body?.email);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const email = parsed.data;
+    const ip = parseClientIp(req);
+    const now = Date.now();
+
+    const apiKey = process.env.RESEND_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        needsConfig: true,
+        error:
+          'Inbox code delivery needs RESEND_API_KEY in Settings → Secrets. You can sign in right now using Email & Password, Google, or Phone.',
+      });
+      return;
+    }
+
+    const existingChallenge = otpStore.get(email);
+    if (existingChallenge && now - existingChallenge.lastSentAtMs < OTP_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_COOLDOWN_MS - (now - existingChallenge.lastSentAtMs)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before requesting another code.` });
+      return;
+    }
+
+    if (isRateLimited(`email:${email}`) || isRateLimited(`ip:${ip}`)) {
+      res.status(429).json({ error: 'Too many code requests. Please try again in 15 minutes.' });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = hmacHex(AUTH_SESSION_SECRET, `${email}:${code}`);
+
+    try {
+      const sent = await sendOtpEmailViaResend(email, code);
+      if (!sent) {
+        res.status(502).json({ error: 'Could not send verification email. Check your email provider settings.' });
+        return;
+      }
+      otpStore.set(email, {
+        email,
+        codeHash,
+        expiresAtMs: now + OTP_TTL_MS,
+        lastSentAtMs: now,
+        attempts: 0,
+      });
+      res.json({ sent: true, expiresInSec: Math.floor(OTP_TTL_MS / 1000), cooldownSec: Math.floor(OTP_COOLDOWN_MS / 1000) });
+    } catch {
+      res.status(502).json({ error: 'Email delivery request failed. Please try again.' });
+    }
+  });
+
+  // Email 6-digit OTP verification -> issues signed bearer session token
+  app.post('/api/auth/email/verify-code', (req, res) => {
+    const parsed = verifyOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email and 6-digit code.' });
+      return;
+    }
+    const { email, code } = parsed.data;
+    const challenge = otpStore.get(email);
+    if (!challenge) {
+      res.status(400).json({ error: 'No active code found. Please request a new verification code.' });
+      return;
+    }
+    if (Date.now() > challenge.expiresAtMs) {
+      otpStore.delete(email);
+      res.status(400).json({ error: 'Verification code expired. Please request a new code.' });
+      return;
+    }
+    if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+      otpStore.delete(email);
+      res.status(429).json({ error: 'Too many incorrect attempts. Please request a new code.' });
+      return;
+    }
+
+    const expectedHash = hmacHex(AUTH_SESSION_SECRET, `${email}:${code}`);
+    if (!safeEqualHex(challenge.codeHash, expectedHash)) {
+      challenge.attempts += 1;
+      const left = Math.max(0, OTP_MAX_ATTEMPTS - challenge.attempts);
+      if (left === 0) otpStore.delete(email);
+      res.status(401).json({
+        error: left > 0 ? `Invalid code. ${left} attempt${left === 1 ? '' : 's'} remaining.` : 'Code locked. Request a new code.',
+      });
+      return;
+    }
+
+    otpStore.delete(email);
+    const uid = `email_${sha256Hex(email).slice(0, 20)}`;
+    const displayName = email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 40) || 'Player';
+    const role: 'USER' | 'ADMIN' = email === ADMIN_EMAIL ? 'ADMIN' : 'USER';
+    const { token, expiresAtMs } = sealAuthToken({ uid, email, displayName, role });
+    res.json({
+      token,
+      expiresAtMs,
+      user: { uid, email, displayName, role, provider: 'email' as const },
+    });
+  });
+
+  // Server-side Admin password status (never exposes secrets or hashes)
+  app.get('/api/auth/admin/status', (_req, res) => {
+    const envPasswordConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
+    res.json({
+      adminEmail: ADMIN_EMAIL,
+      envPasswordConfigured,
+      passwordClaimed: Boolean(claimedAdminPassword),
+      needsSetup: !envPasswordConfigured && !claimedAdminPassword,
+    });
+  });
+
+  // One-time first-run Admin password claim (locks itself immediately once claimed or when ADMIN_PASSWORD is set)
+  app.post('/api/auth/admin/setup', (req, res) => {
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (envPassword || claimedAdminPassword) {
+      res.status(409).json({
+        error: 'Admin password is already configured. Please sign in with your password.',
+      });
+      return;
+    }
+    const parsed = adminCredsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid admin email and password (8+ characters).' });
+      return;
+    }
+    const { email, password } = parsed.data;
+    if (email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: `Use the configured administrator email (${ADMIN_EMAIL}).` });
+      return;
+    }
+    claimedAdminPassword = hashPasswordScrypt(password);
+    const uid = `admin_${sha256Hex(email).slice(0, 20)}`;
+    const displayName = 'Admin';
+    const { token, expiresAtMs } = sealAuthToken({ uid, email, displayName, role: 'ADMIN' });
+    res.json({
+      token,
+      expiresAtMs,
+      user: { uid, email, displayName, role: 'ADMIN' as const, provider: 'email' as const },
+    });
+  });
+
+  // Admin password login (process.env.ADMIN_PASSWORD overrides any claimed fallback hash)
+  app.post('/api/auth/admin/login', (req, res) => {
+    const ip = parseClientIp(req);
+    if (isAdminIpLocked(ip)) {
+      res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const parsed = adminLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter your admin email and password.' });
+      return;
+    }
+    const { email, password } = parsed.data;
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (!envPassword && !claimedAdminPassword) {
+      res.status(409).json({
+        needsSetup: true,
+        error: 'No admin password is set yet. Claim your admin password first or configure ADMIN_PASSWORD in Settings → Secrets.',
+      });
+      return;
+    }
+
+    const emailMatch = safeEqualHex(sha256Hex(email), sha256Hex(ADMIN_EMAIL));
+    const passwordMatch = envPassword
+      ? safeEqualHex(sha256Hex(password), sha256Hex(envPassword))
+      : Boolean(claimedAdminPassword && verifyPasswordScrypt(password, claimedAdminPassword));
+
+    if (!emailMatch || !passwordMatch) {
+      recordAdminIpFailure(ip);
+      res.status(401).json({ error: 'Invalid admin email or password.' });
+      return;
+    }
+
+    adminLoginFailures.delete(ip);
+    const uid = `admin_${sha256Hex(ADMIN_EMAIL).slice(0, 20)}`;
+    const displayName = 'Admin';
+    const { token, expiresAtMs } = sealAuthToken({ uid, email: ADMIN_EMAIL, displayName, role: 'ADMIN' });
+    res.json({
+      token,
+      expiresAtMs,
+      user: { uid, email: ADMIN_EMAIL, displayName, role: 'ADMIN' as const, provider: 'email' as const },
+    });
+  });
+
+  // Authenticated admin password change (updates the in-memory claimed hash when ADMIN_PASSWORD env var is not set)
+  app.post('/api/auth/admin/change-password', (req, res) => {
+    const ip = parseClientIp(req);
+    if (isAdminIpLocked(ip)) {
+      res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const tok = extractBearerToken(req);
+    const opened = tok ? openAuthToken(tok) : null;
+    if (!opened || opened.role !== 'ADMIN') {
+      res.status(401).json({ error: 'Sign in with your admin password first to change it.' });
+      return;
+    }
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (envPassword) {
+      res.status(409).json({
+        error: 'Admin password is managed by ADMIN_PASSWORD in Settings → Secrets. Update it there to change the password.',
+      });
+      return;
+    }
+    if (!claimedAdminPassword) {
+      res.status(409).json({
+        needsSetup: true,
+        error: 'No admin password is set yet. Use first-time setup on the Admin sign-in tab.',
+      });
+      return;
+    }
+    const parsed = adminChangePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter your current password and a new password (8+ characters).' });
+      return;
+    }
+    const { currentPassword, newPassword } = parsed.data;
+    if (!verifyPasswordScrypt(currentPassword, claimedAdminPassword)) {
+      recordAdminIpFailure(ip);
+      res.status(401).json({ error: 'Current admin password is incorrect.' });
+      return;
+    }
+    adminLoginFailures.delete(ip);
+    claimedAdminPassword = hashPasswordScrypt(newPassword);
+    revokedSessionJtis.set(opened.jti, opened.exp);
+    const { token, expiresAtMs } = sealAuthToken({
+      uid: opened.uid,
+      email: ADMIN_EMAIL,
+      displayName: 'Admin',
+      role: 'ADMIN',
+    });
+    res.json({
+      ok: true,
+      token,
+      expiresAtMs,
+      user: { uid: opened.uid, email: ADMIN_EMAIL, displayName: 'Admin', role: 'ADMIN' as const, provider: 'email' as const },
+    });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const tok = extractBearerToken(req);
+    const opened = tok ? openAuthToken(tok) : null;
+    if (!opened) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    res.json({
+      user: {
+        uid: opened.uid,
+        email: opened.email,
+        displayName: opened.displayName,
+        role: opened.role,
+        provider: 'email' as const,
+      },
+      expiresAtMs: opened.exp,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const tok = extractBearerToken(req);
+    const opened = tok ? openAuthToken(tok) : null;
+    if (opened) {
+      revokedSessionJtis.set(opened.jti, opened.exp);
+    }
+    res.json({ ok: true });
+  });
+
+  // Cached live USDT/local-currency market reference rates (refreshed every 30-60s, default 45s)
+  const FALLBACK_USDT_RATES: Record<string, number> = {
+    USD: 1,
+    USDT: 1,
+    USDC: 1,
+    EUR: 0.92,
+    GBP: 0.79,
+    INR: 84.5,
+    BRL: 5.8,
+    BDT: 120,
+    RUB: 98,
+  };
+  let cachedRates: { rates: Record<string, number>; source: string; fetchedAtMs: number } = {
+    rates: { ...FALLBACK_USDT_RATES },
+    source: 'fallback',
+    fetchedAtMs: 0,
+  };
+  let adminRateSpreadBps = 0; // Admin-controlled spread (-1000..1500 bps)
+  const adminRateOverrides: Record<string, number> = {}; // Currency -> units per 1 USD/USDT
+
+  async function refreshMarketRatesIfStale(): Promise<typeof cachedRates> {
+    const now = Date.now();
+    if (cachedRates.fetchedAtMs > 0 && now - cachedRates.fetchedAtMs < RATE_CACHE_TTL_MS) {
+      return cachedRates;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const customRateUrl = process.env.RATE_API_URL?.trim();
+      const useCustom = Boolean(customRateUrl && isSafeHttpsExternalUrl(customRateUrl));
+      const targetUrl = useCustom ? (customRateUrl as string) : 'https://open.er-api.com/v6/latest/USD';
+      const headers: Record<string, string> = {};
+      if (useCustom && process.env.RATE_API_KEY?.trim()) {
+        headers['x-api-key'] = process.env.RATE_API_KEY.trim();
+        headers['Authorization'] = `Bearer ${process.env.RATE_API_KEY.trim()}`;
+      }
+      const apiRes = await fetch(targetUrl, { headers, signal: controller.signal });
+      if (apiRes.ok) {
+        const json = (await apiRes.json()) as {
+          rates?: Record<string, unknown>;
+          conversion_rates?: Record<string, unknown>;
+        };
+        const rawMap = json?.rates || json?.conversion_rates;
+        if (rawMap && typeof rawMap === 'object') {
+          const next: Record<string, number> = { ...FALLBACK_USDT_RATES, USD: 1, USDT: 1, USDC: 1 };
+          for (const [rawCode, rawVal] of Object.entries(rawMap)) {
+            const code = rawCode.toUpperCase();
+            if (!/^[A-Z]{2,6}$/.test(code)) continue;
+            const val = Number(rawVal);
+            if (Number.isFinite(val) && val > 0 && val < 10_000_000) {
+              next[code] = Number(val.toFixed(6));
+            }
+          }
+          cachedRates = {
+            rates: next,
+            source: useCustom ? 'custom-rate-api' : 'live-market',
+            fetchedAtMs: now,
+          };
+        }
+      }
+    } catch {
+      if (cachedRates.fetchedAtMs === 0) {
+        cachedRates = { rates: { ...FALLBACK_USDT_RATES }, source: 'fallback', fetchedAtMs: now };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    return cachedRates;
+  }
+
+  function getEffectiveRatesMap(baseRates: Record<string, number>): Record<string, number> {
+    const out: Record<string, number> = { ...baseRates };
+    for (const [code, overrideVal] of Object.entries(adminRateOverrides)) {
+      if (Number.isFinite(overrideVal) && overrideVal > 0) {
+        out[code] = overrideVal;
+      }
+    }
+    return out;
+  }
+
+  app.get('/api/market/usdt-rates', async (_req, res) => {
+    const data = await refreshMarketRatesIfStale();
+    res.json({
+      base: 'USDT',
+      rates: getEffectiveRatesMap(data.rates),
+      source: data.source,
+      cacheTtlMs: RATE_CACHE_TTL_MS,
+      updatedAt: new Date(data.fetchedAtMs || Date.now()).toISOString(),
+    });
+  });
+
+  // Rate-lock quote endpoint: returns locked conversion rate + HMAC-signed token (10m TTL)
+  app.get('/api/rates/locked', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`rate_lock:${ip}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Too many rate requests. Please slow down.' });
+      return;
+    }
+    const from = String(req.query.from || 'USD').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6);
+    const to = String(req.query.to || 'USD').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6);
+    const amount = Number(req.query.amount || 0);
+    if (!from || !to || !Number.isFinite(amount) || amount <= 0 || amount > 1_000_000_000) {
+      res.status(400).json({ error: 'Valid from, to, and positive amount are required.' });
+      return;
+    }
+
+    const market = await refreshMarketRatesIfStale();
+    const eff = getEffectiveRatesMap(market.rates);
+    const fromPerUsd = eff[from];
+    const toPerUsd = eff[to];
+    if (!fromPerUsd || !toPerUsd) {
+      res.status(400).json({ error: `Unsupported currency pair ${from}/${to}.` });
+      return;
+    }
+
+    // Apply admin spread when converting local currency -> credit balance (negative spread reduces credit)
+    const rawRate = toPerUsd / fromPerUsd; // credit units per 1 local unit
+    const spreadMultiplier = from === to ? 1 : Math.max(0.85, Math.min(1.15, 1 - adminRateSpreadBps / 10_000));
+    const lockedRate = Number((rawRate * spreadMultiplier).toFixed(6));
+    const expectedCredit = Number((amount * lockedRate).toFixed(2));
+    const issuedAtMs = Date.now();
+    const expiresAtMs = issuedAtMs + 10 * 60 * 1000;
+
+    const payload = { from, to, amount, lockedRate, expectedCredit, issuedAtMs, expiresAtMs };
+    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = hmacHex(RATE_LOCK_SECRET, body);
+    const rateLockToken = `${body}.${sig}`;
+
+    res.json({
+      from,
+      to,
+      amountLocal: amount,
+      rateSnapshot: lockedRate,
+      expectedCredit,
+      rateLockToken,
+      cacheTtlMs: RATE_CACHE_TTL_MS,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      updatedAt: new Date(market.fetchedAtMs || issuedAtMs).toISOString(),
+    });
+  });
+
+  // Admin: inspect live rate cache, spread bps & overrides
+  app.get('/api/rates/admin', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const market = await refreshMarketRatesIfStale();
+    res.json({
+      source: market.source,
+      cacheTtlMs: RATE_CACHE_TTL_MS,
+      updatedAt: new Date(market.fetchedAtMs || Date.now()).toISOString(),
+      spreadBps: adminRateSpreadBps,
+      overrides: adminRateOverrides,
+      sampleRates: {
+        USD: market.rates.USD,
+        EUR: market.rates.EUR,
+        GBP: market.rates.GBP,
+        INR: market.rates.INR,
+        BRL: market.rates.BRL,
+        BDT: market.rates.BDT,
+        RUB: market.rates.RUB,
+      },
+      envConfigured: Boolean(process.env.RATE_API_URL?.trim()),
+    });
+  });
+
+  // Admin: update conversion spread or per-currency manual rate override
+  const rateOverrideSchema = z.object({
+    spreadBps: z.number().int().min(-1000).max(1500).optional(),
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{2,6}$/).optional(),
+    overridePerUsd: z.number().positive().max(10_000_000).nullable().optional(),
+  });
+
+  app.post('/api/rates/admin-override', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const parsed = rateOverrideSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid spread or override parameters.' });
+      return;
+    }
+    if (typeof parsed.data.spreadBps === 'number') {
+      adminRateSpreadBps = parsed.data.spreadBps;
+    }
+    if (parsed.data.currency) {
+      if (parsed.data.overridePerUsd === null) {
+        delete adminRateOverrides[parsed.data.currency];
+      } else if (typeof parsed.data.overridePerUsd === 'number') {
+        adminRateOverrides[parsed.data.currency] = Number(parsed.data.overridePerUsd.toFixed(6));
+      }
+    }
+    res.json({
+      ok: true,
+      spreadBps: adminRateSpreadBps,
+      overrides: adminRateOverrides,
+    });
+  });
+
+  // ---------------- SECURED SMS FORWARDER WEBHOOK ----------------
+  interface ReceivedSmsPayment {
+    paymentId: string;
+    trxId: string; // normalized uppercase
+    amount: number;
+    senderNumber: string;
+    provider: string;
+    rawSnippet: string;
+    status: 'UNUSED' | 'MATCHED';
+    matchedOrderId?: string;
+    receivedAt: string;
+  }
+  const receivedPaymentsByTrx = new Map<string, ReceivedSmsPayment>();
+  const MAX_RECEIVED_PAYMENTS = 500;
+
+  app.post('/api/webhooks/sms', (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`sms_webhook:${ip}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const configuredSecret = process.env.SMS_WEBHOOK_SECRET?.trim();
+    if (!configuredSecret || configuredSecret.length < 12) {
+      res.status(503).json({
+        error: 'SMS_WEBHOOK_SECRET is not configured in Settings → Secrets.',
+      });
+      return;
+    }
+    const provided = String(req.headers['x-webhook-secret'] || '');
+    if (!provided || !safeEqualText(provided, configuredSecret)) {
+      res.status(401).json({ error: 'Invalid webhook secret.' });
+      return;
+    }
+
+    const messageText = String(req.body?.message || req.body?.text || req.body?.body || '').trim();
+    const explicitTrx = typeof req.body?.trxId === 'string' ? normalizeTrxId(req.body.trxId) : '';
+    const explicitAmt = Number(req.body?.amount);
+
+    const parsed = parseSmsPayload(messageText);
+    const trxId = explicitTrx.length >= 6 ? explicitTrx : parsed.trxId;
+    const amount = Number.isFinite(explicitAmt) && explicitAmt > 0 ? explicitAmt : parsed.amount;
+    const senderNumber = String(req.body?.sender || req.body?.from || parsed.senderNumber || '').slice(0, 24);
+    const provider = String(req.body?.provider || parsed.provider || 'MOBILE_BANKING').slice(0, 40);
+
+    if (!trxId || !amount) {
+      res.status(422).json({
+        error: 'Could not extract valid TrxID and Amount from SMS payload.',
+        parsed: { trxId, amount, senderNumber, provider },
+      });
+      return;
+    }
+
+    if (receivedPaymentsByTrx.has(trxId)) {
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        payment: receivedPaymentsByTrx.get(trxId),
+      });
+      return;
+    }
+
+    if (receivedPaymentsByTrx.size >= MAX_RECEIVED_PAYMENTS) {
+      const oldestKey = receivedPaymentsByTrx.keys().next().value;
+      if (oldestKey) receivedPaymentsByTrx.delete(oldestKey);
+    }
+
+    const record: ReceivedSmsPayment = {
+      paymentId: `sms_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      trxId,
+      amount,
+      senderNumber,
+      provider,
+      rawSnippet: messageText.slice(0, 240),
+      status: 'UNUSED',
+      receivedAt: new Date().toISOString(),
+    };
+    receivedPaymentsByTrx.set(trxId, record);
+
+    res.status(201).json({ ok: true, duplicate: false, payment: record });
+  });
+
+  app.get('/api/webhooks/sms/queue', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const items = Array.from(receivedPaymentsByTrx.values()).sort((a, b) =>
+      b.receivedAt.localeCompare(a.receivedAt)
+    );
+    res.json({
+      configured: Boolean(process.env.SMS_WEBHOOK_SECRET?.trim()),
+      count: items.length,
+      items,
+    });
+  });
+
+  app.post('/api/webhooks/sms/mark-used', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const trxId = normalizeTrxId(String(req.body?.trxId || ''));
+    const orderId = String(req.body?.orderId || '').slice(0, 128);
+    const existing = receivedPaymentsByTrx.get(trxId);
+    if (!existing) {
+      res.status(404).json({ error: 'Parsed SMS transaction not found.' });
+      return;
+    }
+    if (existing.status === 'MATCHED') {
+      res.status(409).json({ error: 'Transaction already matched to an order.' });
+      return;
+    }
+    existing.status = 'MATCHED';
+    existing.matchedOrderId = orderId;
+    receivedPaymentsByTrx.set(trxId, existing);
+    res.json({ ok: true, payment: existing });
+  });
+
+  app.post('/api/webhooks/sms/test-parse', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const messageText = String(req.body?.message || '').slice(0, 500);
+    res.json({ parsed: parseSmsPayload(messageText) });
+  });
+
+  // ---------------- BINANCE API (SPOT DEPOSIT VERIFY + BINANCE PAY) ----------------
+  const binancePayOrders = new Map<
+    string,
+    {
+      merchantTradeNo: string;
+      prepayId?: string;
+      status: 'PENDING' | 'PAID' | 'EXPIRED' | 'CANCELED';
+      amount: number;
+      currency: string;
+      uid: string;
+      updatedAt: string;
+    }
+  >();
+  const usedBinanceTxIds = new Set<string>();
+
+  function getBinanceSpotBaseUrl(): string {
+    const envUrl = process.env.BINANCE_API_BASE_URL?.trim();
+    if (envUrl && isSafeHttpsExternalUrl(envUrl, ['binance.com', 'binance.us'])) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    return 'https://api.binance.com';
+  }
+
+  function getBinancePayBaseUrl(): string {
+    const envUrl = process.env.BINANCE_PAY_BASE_URL?.trim();
+    if (envUrl && isSafeHttpsExternalUrl(envUrl, ['binanceapi.com', 'binance.com'])) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    return 'https://bpay.binanceapi.com';
+  }
+
+  function buildBinancePayHeaders(bodyStr: string): Record<string, string> | null {
+    const apiKey = process.env.BINANCE_PAY_API_KEY?.trim();
+    const secret = process.env.BINANCE_PAY_SECRET_KEY?.trim();
+    if (!apiKey || !secret) return null;
+    const timestamp = String(Date.now());
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const payload = `${timestamp}\n${nonce}\n${bodyStr}\n`;
+    const signature = hmacSha512Hex(secret, payload).toUpperCase();
+    return {
+      'Content-Type': 'application/json',
+      'BinancePay-Timestamp': timestamp,
+      'BinancePay-Nonce': nonce,
+      'BinancePay-Certificate-SN': process.env.BINANCE_PAY_CERT_SN?.trim() || apiKey,
+      'BinancePay-Signature': signature,
+    };
+  }
+
+  app.get('/api/binance/status', (_req, res) => {
+    res.json({
+      spotApiConfigured: Boolean(process.env.BINANCE_API_KEY?.trim() && process.env.BINANCE_API_SECRET?.trim()),
+      binancePayConfigured: Boolean(
+        process.env.BINANCE_PAY_API_KEY?.trim() && process.env.BINANCE_PAY_SECRET_KEY?.trim()
+      ),
+      smsWebhookConfigured: Boolean(process.env.SMS_WEBHOOK_SECRET?.trim()),
+      rateApiConfigured: Boolean(process.env.RATE_API_URL?.trim()),
+      databaseUrlConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+      jwtSecretConfigured: Boolean(process.env.JWT_SECRET?.trim() || process.env.AUTH_SESSION_SECRET?.trim()),
+      storageConfigured: Boolean(
+        process.env.STORAGE_BUCKET_NAME?.trim() &&
+          process.env.STORAGE_ACCESS_KEY?.trim() &&
+          process.env.STORAGE_SECRET_KEY?.trim()
+      ),
+    });
+  });
+
+  // Verify a user's Binance deposit TxID against live Binance Spot API deposit history
+  const verifyBinanceTxSchema = z.object({
+    txId: z.string().trim().min(6).max(160),
+    coin: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,10}$/).default('USDT'),
+    expectedMinAmount: z.number().positive().max(10_000_000).optional(),
+  });
+
+  app.post('/api/binance/verify-txid', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`binance_verify:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in required to verify a Binance deposit.' });
+      return;
+    }
+    const apiKey = process.env.BINANCE_API_KEY?.trim();
+    const apiSecret = process.env.BINANCE_API_SECRET?.trim();
+    if (!apiKey || !apiSecret) {
+      res.status(503).json({
+        needsConfig: true,
+        error: 'Binance Spot API credentials (BINANCE_API_KEY / BINANCE_API_SECRET) are not configured yet.',
+      });
+      return;
+    }
+    const parsed = verifyBinanceTxSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid Binance Transaction ID (TxID).' });
+      return;
+    }
+
+    const wantedTx = parsed.data.txId.trim().toLowerCase();
+    const normalizedKey = normalizeTrxId(parsed.data.txId);
+    if (usedBinanceTxIds.has(normalizedKey)) {
+      res.status(409).json({ error: 'This Binance TxID has already been used for another deposit.' });
+      return;
+    }
+
+    const timestamp = Date.now();
+    const qs = `coin=${encodeURIComponent(parsed.data.coin)}&limit=100&timestamp=${timestamp}`;
+    const sig = hmacHex(apiSecret, qs);
+    const url = `${getBinanceSpotBaseUrl()}/sapi/v1/capital/deposit/hisrec?${qs}&signature=${sig}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const apiRes = await fetch(url, {
+        headers: { 'X-MBX-APIKEY': apiKey },
+        signal: controller.signal,
+      });
+      if (!apiRes.ok) {
+        res.status(502).json({ error: 'Binance API rejected the request. Check API key permissions (Read-Only).' });
+        return;
+      }
+      const list = (await apiRes.json()) as Array<{
+        id?: string;
+        amount?: string;
+        coin?: string;
+        network?: string;
+        status?: number;
+        txId?: string;
+        insertTime?: number;
+      }>;
+      if (!Array.isArray(list)) {
+        res.status(502).json({ error: 'Unexpected response from Binance deposit history API.' });
+        return;
+      }
+
+      const match = list.find((d) => {
+        const txStr = String(d.txId || '').trim().toLowerCase();
+        const idStr = String(d.id || '').trim().toLowerCase();
+        return txStr === wantedTx || txStr.includes(wantedTx) || (idStr && idStr === wantedTx);
+      });
+
+      if (!match) {
+        res.status(404).json({
+          verified: false,
+          error: 'Transaction not found yet in Binance deposit history. Please wait a few confirmations and retry.',
+        });
+        return;
+      }
+      if (match.status !== 1) {
+        res.status(200).json({
+          verified: false,
+          status: match.status,
+          error: 'Deposit found on Binance but is not yet fully credited (waiting for confirmations).',
+        });
+        return;
+      }
+      const amount = Number(match.amount || 0);
+      if (parsed.data.expectedMinAmount && amount + 0.0001 < parsed.data.expectedMinAmount) {
+        res.status(422).json({
+          verified: false,
+          error: `Received ${amount} ${match.coin}, which is below the expected ${parsed.data.expectedMinAmount}.`,
+        });
+        return;
+      }
+
+      usedBinanceTxIds.add(normalizedKey);
+      const proofPayload = {
+        txId: match.txId || parsed.data.txId,
+        coin: match.coin || parsed.data.coin,
+        network: match.network || 'UNKNOWN',
+        amount,
+        uid: caller.uid,
+        verifiedAtMs: Date.now(),
+      };
+      const proofBody = Buffer.from(JSON.stringify(proofPayload), 'utf8').toString('base64url');
+      const proofToken = `${proofBody}.${hmacHex(RATE_LOCK_SECRET, proofBody)}`;
+
+      res.json({
+        verified: true,
+        deposit: {
+          txId: proofPayload.txId,
+          coin: proofPayload.coin,
+          network: proofPayload.network,
+          amount,
+          insertTime: match.insertTime || Date.now(),
+        },
+        proofToken,
+      });
+    } catch {
+      res.status(502).json({ error: 'Network error while verifying with Binance API.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Admin: view recent Binance Spot deposits for quick reconciliation
+  app.get('/api/binance/recent-deposits', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const apiKey = process.env.BINANCE_API_KEY?.trim();
+    const apiSecret = process.env.BINANCE_API_SECRET?.trim();
+    if (!apiKey || !apiSecret) {
+      res.status(503).json({
+        needsConfig: true,
+        error: 'Set BINANCE_API_KEY and BINANCE_API_SECRET in Settings → Secrets.',
+      });
+      return;
+    }
+    const qs = `limit=25&timestamp=${Date.now()}`;
+    const sig = hmacHex(apiSecret, qs);
+    const url = `${getBinanceSpotBaseUrl()}/sapi/v1/capital/deposit/hisrec?${qs}&signature=${sig}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const apiRes = await fetch(url, {
+        headers: { 'X-MBX-APIKEY': apiKey },
+        signal: controller.signal,
+      });
+      if (!apiRes.ok) {
+        res.status(502).json({ error: 'Could not read Binance deposit history.' });
+        return;
+      }
+      const list = (await apiRes.json()) as Array<Record<string, unknown>>;
+      const sanitized = (Array.isArray(list) ? list : []).slice(0, 25).map((d) => ({
+        txId: String(d.txId || '').slice(0, 128),
+        coin: String(d.coin || ''),
+        network: String(d.network || ''),
+        amount: Number(d.amount || 0),
+        status: Number(d.status ?? 0),
+        insertTime: Number(d.insertTime || 0),
+      }));
+      res.json({ deposits: sanitized });
+    } catch {
+      res.status(502).json({ error: 'Binance API connection timed out.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Create Binance Pay Merchant Checkout Order (USDT/USDC/BTC/etc.)
+  const createBinancePaySchema = z.object({
+    orderAmount: z.number().positive().max(1_000_000),
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{2,8}$/).default('USDT'),
+    description: z.string().trim().max(120).optional(),
+  });
+
+  app.post('/api/binance/pay/create-order', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`binance_pay:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Too many payment requests. Please wait a minute.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in required to create a Binance Pay order.' });
+      return;
+    }
+    const parsed = createBinancePaySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid positive amount and currency are required.' });
+      return;
+    }
+    const merchantTradeNo = `EP${Date.now()}${crypto.randomBytes(4).toString('hex').toUpperCase()}`.slice(0, 32);
+    const bodyObj = {
+      env: { terminalType: 'WEB' },
+      merchantTradeNo,
+      orderAmount: Number(parsed.data.orderAmount.toFixed(2)),
+      currency: parsed.data.currency,
+      goods: {
+        goodsType: '02',
+        goodsCategory: 'Z000',
+        referenceGoodsId: 'WALLET_DEPOSIT',
+        goodsName: parsed.data.description || `Earning Pool Wallet Deposit (${parsed.data.currency})`,
+      },
+    };
+    const bodyStr = JSON.stringify(bodyObj);
+    const headers = buildBinancePayHeaders(bodyStr);
+    if (!headers) {
+      res.status(503).json({
+        needsConfig: true,
+        error: 'Binance Pay credentials (BINANCE_PAY_API_KEY / BINANCE_PAY_SECRET_KEY) are not configured yet.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const apiRes = await fetch(`${getBinancePayBaseUrl()}/binancepay/openapi/v3/order`, {
+        method: 'POST',
+        headers,
+        body: bodyStr,
+        signal: controller.signal,
+      });
+      const json = (await apiRes.json()) as {
+        status?: string;
+        data?: { prepayId?: string; checkoutUrl?: string; qrcodeLink?: string; qrContent?: string; expireTime?: number };
+        errorMessage?: string;
+      };
+      if (!apiRes.ok || json.status !== 'SUCCESS' || !json.data) {
+        res.status(502).json({ error: json.errorMessage || 'Binance Pay order creation failed.' });
+        return;
+      }
+      const checkoutUrl =
+        json.data.checkoutUrl && isSafeHttpsExternalUrl(json.data.checkoutUrl) ? json.data.checkoutUrl : '';
+      const qrcodeLink =
+        json.data.qrcodeLink && isSafeHttpsExternalUrl(json.data.qrcodeLink) ? json.data.qrcodeLink : '';
+
+      binancePayOrders.set(merchantTradeNo, {
+        merchantTradeNo,
+        prepayId: json.data.prepayId,
+        status: 'PENDING',
+        amount: bodyObj.orderAmount,
+        currency: bodyObj.currency,
+        uid: caller.uid,
+        updatedAt: new Date().toISOString(),
+      });
+
+      res.json({
+        ok: true,
+        merchantTradeNo,
+        prepayId: json.data.prepayId,
+        checkoutUrl,
+        qrcodeLink,
+        qrContent: json.data.qrContent || '',
+        expireTime: json.data.expireTime,
+      });
+    } catch {
+      res.status(502).json({ error: 'Network error communicating with Binance Pay.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/binance/pay/query-order', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in required.' });
+      return;
+    }
+    const merchantTradeNo = String(req.body?.merchantTradeNo || '').trim().replace(/[^A-Za-z0-9]/g, '').slice(0, 32);
+    if (!merchantTradeNo) {
+      res.status(400).json({ error: 'merchantTradeNo is required.' });
+      return;
+    }
+    const cached = binancePayOrders.get(merchantTradeNo);
+    if (cached && cached.uid !== caller.uid && !caller.isAdmin) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    if (cached?.status === 'PAID') {
+      res.json({ ok: true, status: 'PAID', order: cached });
+      return;
+    }
+
+    const bodyStr = JSON.stringify({ merchantTradeNo });
+    const headers = buildBinancePayHeaders(bodyStr);
+    if (!headers) {
+      res.status(503).json({ needsConfig: true, error: 'Binance Pay credentials not configured.' });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const apiRes = await fetch(`${getBinancePayBaseUrl()}/binancepay/openapi/v2/order/query`, {
+        method: 'POST',
+        headers,
+        body: bodyStr,
+        signal: controller.signal,
+      });
+      const json = (await apiRes.json()) as {
+        status?: string;
+        data?: { status?: string; orderAmount?: string; currency?: string; transactionId?: string };
+      };
+      const remoteStatus = String(json?.data?.status || 'PENDING').toUpperCase();
+      if (cached && (remoteStatus === 'PAID' || remoteStatus === 'EXPIRED' || remoteStatus === 'CANCELED')) {
+        cached.status = remoteStatus;
+        cached.updatedAt = new Date().toISOString();
+      }
+      res.json({
+        ok: true,
+        status: remoteStatus,
+        merchantTradeNo,
+        transactionId: json?.data?.transactionId || '',
+        orderAmount: Number(json?.data?.orderAmount || cached?.amount || 0),
+        currency: json?.data?.currency || cached?.currency || 'USDT',
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not verify order with Binance Pay.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Binance Pay Webhook receiver (verifies HMAC-SHA512 signature over timestamp\nnonce\nrawBody\n)
+  app.post('/api/webhooks/binance-pay', (req, res) => {
+    const secret = process.env.BINANCE_PAY_SECRET_KEY?.trim();
+    if (!secret) {
+      res.status(503).json({ returnCode: 'FAIL', returnMessage: 'BINANCE_PAY_SECRET_KEY not configured' });
+      return;
+    }
+    const tsHeader = String(req.headers['binancepay-timestamp'] || '');
+    const nonceHeader = String(req.headers['binancepay-nonce'] || '');
+    const sigHeader = String(req.headers['binancepay-signature'] || '').toUpperCase();
+    const rawBody = (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+    if (!tsHeader || !nonceHeader || !sigHeader) {
+      res.status(401).json({ returnCode: 'FAIL', returnMessage: 'Missing signature headers' });
+      return;
+    }
+    const expected = hmacSha512Hex(secret, `${tsHeader}\n${nonceHeader}\n${rawBody}\n`).toUpperCase();
+    if (!safeEqualText(sigHeader, expected)) {
+      res.status(401).json({ returnCode: 'FAIL', returnMessage: 'Invalid signature' });
+      return;
+    }
+    try {
+      const bizStatus = String(req.body?.bizStatus || '');
+      const dataObj = typeof req.body?.data === 'string' ? JSON.parse(req.body.data) : req.body?.data || {};
+      const tradeNo = String(dataObj?.merchantTradeNo || '');
+      if (tradeNo && bizStatus === 'PAY_SUCCESS') {
+        const prev = binancePayOrders.get(tradeNo);
+        binancePayOrders.set(tradeNo, {
+          merchantTradeNo: tradeNo,
+          prepayId: prev?.prepayId,
+          status: 'PAID',
+          amount: Number(dataObj?.orderAmount || prev?.amount || 0),
+          currency: String(dataObj?.currency || prev?.currency || 'USDT'),
+          uid: prev?.uid || '',
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      res.json({ returnCode: 'SUCCESS', returnMessage: null });
+    } catch {
+      res.status(400).json({ returnCode: 'FAIL', returnMessage: 'Malformed webhook payload' });
+    }
+  });
+
+  // Backend service overview endpoint
+  app.get('/api/status', (_req, res) => {
+    res.json({
+      app: 'Earning Pool',
+      status: 'running',
+      serverNowMs: Date.now(),
+      emailOtpConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+      adminPasswordConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim() || claimedAdminPassword),
+      binanceSpotConfigured: Boolean(process.env.BINANCE_API_KEY?.trim() && process.env.BINANCE_API_SECRET?.trim()),
+      binancePayConfigured: Boolean(process.env.BINANCE_PAY_API_KEY?.trim() && process.env.BINANCE_PAY_SECRET_KEY?.trim()),
+      smsWebhookConfigured: Boolean(process.env.SMS_WEBHOOK_SECRET?.trim()),
+      rateCacheTtlMs: RATE_CACHE_TTL_MS,
+      services: [
+        'GET /api/time',
+        'GET /api/telemetry/context',
+        'GET /api/market/usdt-rates',
+        'GET /api/rates/locked',
+        'GET /api/rates/admin',
+        'POST /api/rates/admin-override',
+        'POST /api/webhooks/sms',
+        'GET /api/webhooks/sms/queue',
+        'POST /api/webhooks/sms/mark-used',
+        'GET /api/binance/status',
+        'POST /api/binance/verify-txid',
+        'GET /api/binance/recent-deposits',
+        'POST /api/binance/pay/create-order',
+        'POST /api/binance/pay/query-order',
+        'POST /api/webhooks/binance-pay',
+        'POST /api/fairness/commit',
+        'POST /api/fairness/reveal',
+        'POST /api/deposit/sign-webhook',
+        'POST /api/deposit/verify-webhook',
+        'POST /api/auth/email/send-code',
+        'POST /api/auth/email/verify-code',
+        'GET /api/auth/admin/status',
+        'POST /api/auth/admin/setup',
+        'POST /api/auth/admin/login',
+        'POST /api/auth/admin/change-password',
+        'GET /api/auth/session',
+        'POST /api/auth/logout',
+      ],
+    });
+  });
+
+  // Unknown API route handler
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, allowedHosts: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Earning Pool server listening on port ${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start Earning Pool server:', err);
+  process.exit(1);
+});

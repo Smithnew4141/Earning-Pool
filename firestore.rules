@@ -1,0 +1,985 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 140 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPhoneVerified() {
+      return isSignedIn()
+        && ('phone_number' in request.auth.token)
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() > 0;
+    }
+
+    function isVerified() {
+      return isEmailVerified() || isPhoneVerified();
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'hidden25soul@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isCurrency(val) {
+      return val is string && val in ['USD', 'EUR', 'GBP', 'INR', 'BRL', 'BDT', 'RUB', 'USDT'];
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isBoundedStrList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || (val[0] is string && val[0].size() <= 128));
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidUser(d) {
+      return d.keys().hasAll(['uid', 'displayName', 'referralCode', 'defaultCurrency', 'role', 'status', 'kycTier', 'erased', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'accountId', 'displayName', 'photoURL', 'referralCode', 'referredByUid', 'defaultCurrency', 'role', 'status', 'kycTier', 'withdrawalsEnabled', 'erased', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && (!('accountId' in d) || (isStr(d.accountId, 40) && d.accountId.matches('^[a-zA-Z0-9._\\-]*$')))
+        && isNonEmptyStr(d.displayName, 80)
+        && (!('photoURL' in d) || isStr(d.photoURL, 500))
+        && isNonEmptyStr(d.referralCode, 24)
+        && d.referralCode.matches('^[A-Z0-9]+$')
+        && (!('referredByUid' in d) || isStr(d.referredByUid, 128))
+        && isCurrency(d.defaultCurrency)
+        && d.role in ['USER', 'EDITOR', 'MODERATOR', 'ADMIN']
+        && d.status in ['ACTIVE', 'FROZEN', 'ERASED']
+        && d.kycTier in ['BASIC', 'VERIFIED', 'ENHANCED']
+        && (!('withdrawalsEnabled' in d) || d.withdrawalsEnabled is bool)
+        && d.erased is bool
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidUserPrivateInfo(d) {
+      return d.keys().hasAll(['uid', 'email', 'phone', 'address', 'country', 'ageVerified', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'phone', 'address', 'country', 'ageVerified', 'updatedAt'])
+        && isValidId(d.uid)
+        && isStr(d.email, 254)
+        && isStr(d.phone, 32)
+        && isStr(d.address, 240)
+        && isStr(d.country, 8)
+        && d.ageVerified is bool
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidAdminRecord(d) {
+      return d.keys().hasAll(['uid', 'email', 'role', 'grantedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'role', 'grantedAt'])
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.email, 254)
+        && d.role in ['SUPER_ADMIN', 'FINANCE_ADMIN', 'COMPLIANCE', 'EDITOR', 'MODERATOR']
+        && isNonEmptyStr(d.grantedAt, 64);
+    }
+
+    function isValidSession(d) {
+      return d.keys().hasAll(['sessionId', 'uid', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent', 'status', 'createdAt', 'lastSeenAt'])
+        && d.keys().hasOnly(['sessionId', 'uid', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent', 'status', 'createdAt', 'lastSeenAt'])
+        && isValidId(d.sessionId)
+        && isValidId(d.uid)
+        && isStr(d.ipAddress, 64)
+        && isStr(d.asn, 64)
+        && isStr(d.geoCountry, 8)
+        && d.isVpnProxy is bool
+        && isStr(d.deviceId, 128)
+        && isStr(d.userAgent, 280)
+        && d.status in ['ACTIVE', 'REVOKED']
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.lastSeenAt, 64);
+    }
+
+    function isValidCurrency(d) {
+      return d.keys().hasAll(['code', 'symbol', 'name', 'minorUnit', 'fxPerUsd', 'depositsEnabled', 'withdrawalsEnabled', 'minDepositMinor', 'minWithdrawMinor', 'networkFeeMinor', 'platformFeeBps', 'updatedAt'])
+        && d.keys().hasOnly(['code', 'symbol', 'name', 'minorUnit', 'fxPerUsd', 'depositsEnabled', 'withdrawalsEnabled', 'minDepositMinor', 'minWithdrawMinor', 'networkFeeMinor', 'platformFeeBps', 'updatedAt'])
+        && isCurrency(d.code)
+        && isNonEmptyStr(d.symbol, 8)
+        && isNonEmptyStr(d.name, 48)
+        && isIntRange(d.minorUnit, 0, 6)
+        && d.fxPerUsd is number && d.fxPerUsd > 0
+        && d.depositsEnabled is bool
+        && d.withdrawalsEnabled is bool
+        && isIntRange(d.minDepositMinor, 0, 1000000000)
+        && isIntRange(d.minWithdrawMinor, 0, 1000000000)
+        && isIntRange(d.networkFeeMinor, 0, 100000000)
+        && isIntRange(d.platformFeeBps, 0, 2000)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidSlabConfig(d) {
+      return d.keys().hasAll(['slabId', 'currency', 'slabNumber', 'stakeMinor', 'rakeBps', 'timerSeconds', 'waitTimeoutSeconds', 'maxPoolSize', 'enabled', 'updatedAt'])
+        && d.keys().hasOnly(['slabId', 'currency', 'slabNumber', 'stakeMinor', 'rakeBps', 'timerSeconds', 'waitTimeoutSeconds', 'maxPoolSize', 'enabled', 'updatedAt'])
+        && isValidId(d.slabId)
+        && isCurrency(d.currency)
+        && isIntRange(d.slabNumber, 10, 100)
+        && isIntRange(d.stakeMinor, 1, 1000000000)
+        && isIntRange(d.rakeBps, 0, 2000)
+        && isIntRange(d.timerSeconds, 5, 300)
+        && isIntRange(d.waitTimeoutSeconds, 30, 3600)
+        && d.maxPoolSize in [4, 6]
+        && d.enabled is bool
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidWallet(d) {
+      return d.keys().hasAll(['walletId', 'uid', 'currency', 'availableCashMinor', 'escrowLockedMinor', 'lockedRefBonusMinor', 'poolsPlayedCount', 'totalTurnoverMinor', 'totalRakeContributedMinor', 'updatedAt'])
+        && d.keys().hasOnly(['walletId', 'uid', 'currency', 'availableCashMinor', 'escrowLockedMinor', 'lockedRefBonusMinor', 'poolsPlayedCount', 'totalTurnoverMinor', 'totalRakeContributedMinor', 'updatedAt'])
+        && isValidId(d.walletId)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && isIntRange(d.availableCashMinor, 0, 1000000000000)
+        && isIntRange(d.escrowLockedMinor, 0, 1000000000000)
+        && isIntRange(d.lockedRefBonusMinor, 0, 1000000000000)
+        && isIntRange(d.poolsPlayedCount, 0, 100000000)
+        && isIntRange(d.totalTurnoverMinor, 0, 1000000000000)
+        && isIntRange(d.totalRakeContributedMinor, 0, 1000000000000)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidLedgerEntry(d) {
+      return d.keys().hasAll(['entryId', 'idempotencyKey', 'uid', 'currency', 'entryType', 'availableDeltaMinor', 'escrowDeltaMinor', 'bonusDeltaMinor', 'balanceAfterAvailable', 'balanceAfterEscrow', 'balanceAfterBonus', 'refType', 'refId', 'memo', 'createdAt'])
+        && d.keys().hasOnly(['entryId', 'idempotencyKey', 'uid', 'currency', 'entryType', 'availableDeltaMinor', 'escrowDeltaMinor', 'bonusDeltaMinor', 'balanceAfterAvailable', 'balanceAfterEscrow', 'balanceAfterBonus', 'refType', 'refId', 'memo', 'createdAt'])
+        && isValidId(d.entryId)
+        && isNonEmptyStr(d.idempotencyKey, 160)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && d.entryType in ['DEPOSIT_SETTLED', 'POOL_HOLD', 'POOL_WIN', 'POOL_RAKE', 'POOL_REFUND', 'REF_BONUS_LOCK', 'REF_BONUS_UNLOCK', 'WITHDRAW_HOLD', 'P2P_WITHDRAW_FEE', 'WITHDRAW_SETTLED', 'WITHDRAW_REFUND', 'ADMIN_ADJUSTMENT']
+        && d.availableDeltaMinor is int
+        && d.escrowDeltaMinor is int
+        && d.bonusDeltaMinor is int
+        && isIntRange(d.balanceAfterAvailable, 0, 1000000000000)
+        && isIntRange(d.balanceAfterEscrow, 0, 1000000000000)
+        && isIntRange(d.balanceAfterBonus, 0, 1000000000000)
+        && isStr(d.refType, 48)
+        && isStr(d.refId, 128)
+        && isStr(d.memo, 240)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidRoom(d) {
+      return d.keys().hasAll(['roomId', 'currency', 'slabId', 'slabNumber', 'stakeMinor', 'rakeBps', 'timerSeconds', 'cycle', 'status', 'seatCount', 'seatUids', 'seatNames', 'autoRejoinUids', 'commitHash', 'commitEnvelope', 'serverSeedRevealed', 'winnerUid', 'winnerName', 'winnerPayoutMinor', 'houseRakeMinor', 'lockStartedAtMs', 'drawAtMs', 'waitExpiresAtMs', 'isSandbox', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['roomId', 'currency', 'slabId', 'slabNumber', 'stakeMinor', 'rakeBps', 'timerSeconds', 'cycle', 'status', 'seatCount', 'seatUids', 'seatNames', 'seatBalancesMinor', 'autoRejoinUids', 'commitHash', 'commitEnvelope', 'serverSeedRevealed', 'winnerUid', 'winnerName', 'winnerPayoutMinor', 'houseRakeMinor', 'lockStartedAtMs', 'drawAtMs', 'waitExpiresAtMs', 'isSandbox', 'createdAt', 'updatedAt'])
+        && isValidId(d.roomId)
+        && isCurrency(d.currency)
+        && isNonEmptyStr(d.slabId, 64)
+        && isIntRange(d.slabNumber, 10, 100)
+        && isIntRange(d.stakeMinor, 1, 1000000000)
+        && isIntRange(d.rakeBps, 0, 2000)
+        && isIntRange(d.timerSeconds, 5, 300)
+        && isIntRange(d.cycle, 1, 100000000)
+        && d.status in ['WAITING', 'LOCKED_20S', 'SETTLED', 'CANCELLED_REFUND']
+        && isIntRange(d.seatCount, 0, 6)
+        && isBoundedStrList(d.seatUids, 6)
+        && isBoundedStrList(d.seatNames, 6)
+        && (!('seatBalancesMinor' in d) || (d.seatBalancesMinor is list && d.seatBalancesMinor.size() <= 6))
+        && isBoundedStrList(d.autoRejoinUids, 6)
+        && d.seatUids.size() == d.seatCount
+        && d.seatNames.size() == d.seatCount
+        && isStr(d.commitHash, 128)
+        && isStr(d.commitEnvelope, 1024)
+        && isStr(d.serverSeedRevealed, 128)
+        && isStr(d.winnerUid, 128)
+        && isStr(d.winnerName, 80)
+        && isIntRange(d.winnerPayoutMinor, 0, 10000000000)
+        && isIntRange(d.houseRakeMinor, 0, 10000000000)
+        && d.lockStartedAtMs is int
+        && d.drawAtMs is int
+        && d.waitExpiresAtMs is int
+        && d.isSandbox is bool
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidDraw(d) {
+      return d.keys().hasAll(['drawId', 'roomId', 'currency', 'slabNumber', 'cycle', 'totalPoolMinor', 'winnerPayoutMinor', 'houseRakeMinor', 'winnerUid', 'winnerName', 'commitHash', 'serverSeed', 'clientSeedDigest', 'proofDigest', 'seatUids', 'settledAt'])
+        && d.keys().hasOnly(['drawId', 'roomId', 'currency', 'slabNumber', 'cycle', 'totalPoolMinor', 'winnerPayoutMinor', 'houseRakeMinor', 'winnerUid', 'winnerName', 'commitHash', 'serverSeed', 'clientSeedDigest', 'proofDigest', 'seatUids', 'settledAt'])
+        && isValidId(d.drawId)
+        && isValidId(d.roomId)
+        && isCurrency(d.currency)
+        && isIntRange(d.slabNumber, 10, 100)
+        && isIntRange(d.cycle, 1, 100000000)
+        && isIntRange(d.totalPoolMinor, 4, 10000000000)
+        && isIntRange(d.winnerPayoutMinor, 0, 10000000000)
+        && isIntRange(d.houseRakeMinor, 0, 10000000000)
+        && d.winnerPayoutMinor + d.houseRakeMinor == d.totalPoolMinor
+        && isNonEmptyStr(d.winnerUid, 128)
+        && isNonEmptyStr(d.winnerName, 80)
+        && isNonEmptyStr(d.commitHash, 128)
+        && isNonEmptyStr(d.serverSeed, 128)
+        && isNonEmptyStr(d.clientSeedDigest, 128)
+        && isNonEmptyStr(d.proofDigest, 128)
+        && isBoundedStrList(d.seatUids, 6)
+        && isNonEmptyStr(d.settledAt, 64);
+    }
+
+    function isValidReferral(d) {
+      return d.keys().hasAll(['referralId', 'referrerUid', 'referredUid', 'referredDisplayName', 'currency', 'firstDepositConfirmed', 'bonusAmountMinor', 'status', 'deviceRiskFlag', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['referralId', 'referrerUid', 'referredUid', 'referredDisplayName', 'currency', 'firstDepositConfirmed', 'bonusAmountMinor', 'status', 'deviceRiskFlag', 'createdAt', 'updatedAt'])
+        && isValidId(d.referralId)
+        && isValidId(d.referrerUid)
+        && isValidId(d.referredUid)
+        && d.referrerUid != d.referredUid
+        && isNonEmptyStr(d.referredDisplayName, 80)
+        && isCurrency(d.currency)
+        && d.firstDepositConfirmed is bool
+        && isIntRange(d.bonusAmountMinor, 0, 10000000000)
+        && d.status in ['PENDING_DEPOSIT', 'LOCKED', 'UNLOCKED', 'FLAGGED_ABUSE']
+        && d.deviceRiskFlag is bool
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidDeposit(d) {
+      return d.keys().hasAll(['depositId', 'idempotencyKey', 'uid', 'currency', 'amountMinor', 'address', 'txHash', 'confirmations', 'requiredConfirmations', 'status', 'signatureVerified', 'isFirstDeposit', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['depositId', 'idempotencyKey', 'uid', 'currency', 'amountMinor', 'address', 'txHash', 'confirmations', 'requiredConfirmations', 'status', 'signatureVerified', 'isFirstDeposit', 'usdtEquivalentMinor', 'marketRateUsed', 'binanceNetwork', 'paymentCategory', 'paymentProvider', 'paymentCurrency', 'localAmount', 'cryptoToken', 'cryptoNetwork', 'userPaymentRef', 'createdAt', 'updatedAt'])
+        && isValidId(d.depositId)
+        && isNonEmptyStr(d.idempotencyKey, 160)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && isIntRange(d.amountMinor, 1, 100000000000)
+        && isNonEmptyStr(d.address, 160)
+        && isStr(d.txHash, 128)
+        && isIntRange(d.confirmations, 0, 10000)
+        && isIntRange(d.requiredConfirmations, 1, 100)
+        && d.status in ['PENDING', 'SETTLED', 'REJECTED']
+        && d.signatureVerified is bool
+        && d.isFirstDeposit is bool
+        && (!('usdtEquivalentMinor' in d) || isIntRange(d.usdtEquivalentMinor, 0, 100000000000))
+        && (!('marketRateUsed' in d) || (d.marketRateUsed is number && d.marketRateUsed > 0))
+        && (!('binanceNetwork' in d) || d.binanceNetwork in ['TRC20', 'BEP20', 'ERC20'])
+        && (!('paymentCategory' in d) || d.paymentCategory in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO'])
+        && (!('paymentProvider' in d) || isStr(d.paymentProvider, 80))
+        && (!('paymentCurrency' in d) || isStr(d.paymentCurrency, 8))
+        && (!('localAmount' in d) || (d.localAmount is number && d.localAmount > 0))
+        && (!('cryptoToken' in d) || isStr(d.cryptoToken, 12))
+        && (!('cryptoNetwork' in d) || isStr(d.cryptoNetwork, 24))
+        && (!('userPaymentRef' in d) || isStr(d.userPaymentRef, 180))
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidWithdrawal(d) {
+      return d.keys().hasAll(['withdrawalId', 'idempotencyKey', 'uid', 'currency', 'grossAmountMinor', 'platformFeeMinor', 'networkFeeMinor', 'netPayoutMinor', 'destination', 'payoutMethod', 'status', 'disputeReason', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['withdrawalId', 'idempotencyKey', 'uid', 'currency', 'grossAmountMinor', 'platformFeeMinor', 'networkFeeMinor', 'netPayoutMinor', 'destination', 'payoutMethod', 'payoutProvider', 'paymentCategory', 'paymentCurrency', 'localAmount', 'cryptoToken', 'cryptoNetwork', 'usdtEquivalentMinor', 'marketRateUsed', 'status', 'disputeReason', 'createdAt', 'updatedAt'])
+        && isValidId(d.withdrawalId)
+        && isNonEmptyStr(d.idempotencyKey, 160)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && isIntRange(d.grossAmountMinor, 1, 100000000000)
+        && isIntRange(d.platformFeeMinor, 0, 10000000000)
+        && isIntRange(d.networkFeeMinor, 0, 10000000000)
+        && isIntRange(d.netPayoutMinor, 1, 100000000000)
+        && d.netPayoutMinor + d.platformFeeMinor + d.networkFeeMinor == d.grossAmountMinor
+        && isNonEmptyStr(d.destination, 180)
+        && d.payoutMethod in ['P2P_ESCROW', 'ON_CHAIN_CRYPTO', 'BANK_RAIL']
+        && (!('payoutProvider' in d) || isStr(d.payoutProvider, 80))
+        && (!('paymentCategory' in d) || d.paymentCategory in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO'])
+        && (!('paymentCurrency' in d) || isStr(d.paymentCurrency, 8))
+        && (!('localAmount' in d) || (d.localAmount is number && d.localAmount > 0))
+        && (!('cryptoToken' in d) || isStr(d.cryptoToken, 12))
+        && (!('cryptoNetwork' in d) || isStr(d.cryptoNetwork, 24))
+        && (!('usdtEquivalentMinor' in d) || isIntRange(d.usdtEquivalentMinor, 0, 100000000000))
+        && (!('marketRateUsed' in d) || (d.marketRateUsed is number && d.marketRateUsed > 0))
+        && d.status in ['PENDING_APPROVAL', 'ON_HOLD', 'APPROVED', 'SETTLED', 'DISPUTED', 'REJECTED_REFUNDED']
+        && isStr(d.disputeReason, 240)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidP2PDispute(d) {
+      return d.keys().hasAll(['disputeId', 'withdrawalId', 'uid', 'currency', 'amountMinor', 'reason', 'status', 'resolutionNote', 'resolvedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['disputeId', 'withdrawalId', 'uid', 'currency', 'amountMinor', 'reason', 'status', 'resolutionNote', 'resolvedBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.disputeId)
+        && isValidId(d.withdrawalId)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && isIntRange(d.amountMinor, 1, 100000000000)
+        && isNonEmptyStr(d.reason, 280)
+        && d.status in ['OPEN', 'REFUNDED_TO_USER', 'SETTLED_TO_MERCHANT']
+        && isStr(d.resolutionNote, 280)
+        && isStr(d.resolvedBy, 128)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidMakerChecker(d) {
+      return d.keys().hasAll(['reqId', 'uid', 'currency', 'bucket', 'deltaMinor', 'reason', 'makerUid', 'makerEmail', 'checkerUid', 'checkerEmail', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['reqId', 'uid', 'currency', 'bucket', 'deltaMinor', 'reason', 'makerUid', 'makerEmail', 'checkerUid', 'checkerEmail', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(d.reqId)
+        && isValidId(d.uid)
+        && isCurrency(d.currency)
+        && d.bucket in ['AVAILABLE_CASH', 'LOCKED_REF_BONUS']
+        && d.deltaMinor is int && d.deltaMinor != 0
+        && isNonEmptyStr(d.reason, 240)
+        && isValidId(d.makerUid)
+        && isNonEmptyStr(d.makerEmail, 254)
+        && isStr(d.checkerUid, 128)
+        && isStr(d.checkerEmail, 254)
+        && d.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidPrivacyRequest(d) {
+      return d.keys().hasAll(['reqId', 'uid', 'requestType', 'status', 'note', 'processedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['reqId', 'uid', 'requestType', 'status', 'note', 'processedBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.reqId)
+        && isValidId(d.uid)
+        && d.requestType in ['EXPORT', 'ERASURE']
+        && d.status in ['PENDING', 'COMPLETED']
+        && isStr(d.note, 240)
+        && isStr(d.processedBy, 128)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidTreasuryReserve(d) {
+      return d.keys().hasAll(['currency', 'hotWalletMinor', 'coldWalletMinor', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['currency', 'hotWalletMinor', 'coldWalletMinor', 'updatedBy', 'updatedAt'])
+        && isCurrency(d.currency)
+        && isIntRange(d.hotWalletMinor, 0, 10000000000000)
+        && isIntRange(d.coldWalletMinor, 0, 10000000000000)
+        && isStr(d.updatedBy, 128)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidSystemFlags(d) {
+      return d.keys().hasAll(['depositsEnabled', 'withdrawalsEnabled', 'poolSpawningEnabled', 'maintenanceMode', 'restrictedCountries', 'referralBonusBps', 'referralMinPools', 'referralMinTurnoverMinor', 'defaultRakeBps', 'defaultTimerSeconds', 'updatedAt'])
+        && d.keys().hasOnly(['depositsEnabled', 'withdrawalsEnabled', 'poolSpawningEnabled', 'maintenanceMode', 'restrictedCountries', 'referralBonusBps', 'referralMinPools', 'referralMinTurnoverMinor', 'defaultRakeBps', 'defaultTimerSeconds', 'binanceUsdtAddress', 'binanceUsdtNetwork', 'updatedAt'])
+        && d.depositsEnabled is bool
+        && d.withdrawalsEnabled is bool
+        && d.poolSpawningEnabled is bool
+        && d.maintenanceMode is bool
+        && isBoundedStrList(d.restrictedCountries, 64)
+        && isIntRange(d.referralBonusBps, 0, 2000)
+        && isIntRange(d.referralMinPools, 0, 1000)
+        && isIntRange(d.referralMinTurnoverMinor, 0, 100000000000)
+        && isIntRange(d.defaultRakeBps, 0, 2000)
+        && isIntRange(d.defaultTimerSeconds, 5, 300)
+        && (!('binanceUsdtAddress' in d) || isStr(d.binanceUsdtAddress, 160))
+        && (!('binanceUsdtNetwork' in d) || d.binanceUsdtNetwork in ['TRC20', 'BEP20', 'ERC20'])
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['logId', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && d.keys().hasOnly(['logId', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && isValidId(d.logId)
+        && isValidId(d.actorUid)
+        && isNonEmptyStr(d.actorEmail, 254)
+        && isNonEmptyStr(d.action, 80)
+        && isNonEmptyStr(d.targetType, 48)
+        && isNonEmptyStr(d.targetId, 128)
+        && isNonEmptyStr(d.summary, 300)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidIdempotencyKey(d) {
+      return d.keys().hasAll(['keyId', 'uid', 'action', 'createdAt'])
+        && d.keys().hasOnly(['keyId', 'uid', 'action', 'createdAt'])
+        && isValidId(d.keyId)
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.action, 48)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidSupportChat(d) {
+      return d.keys().hasAll(['threadId', 'uid', 'displayName', 'topic', 'status', 'lastMessage', 'lastSenderRole', 'unreadForStaff', 'unreadForUser', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['threadId', 'uid', 'displayName', 'accountId', 'topic', 'status', 'lastMessage', 'lastSenderRole', 'unreadForStaff', 'unreadForUser', 'createdAt', 'updatedAt'])
+        && isValidId(d.threadId)
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.displayName, 80)
+        && (!('accountId' in d) || isStr(d.accountId, 40))
+        && d.topic in ['GENERAL', 'USERNAME_RESET', 'PASSWORD_RESET', 'WITHDRAWAL']
+        && d.status in ['OPEN', 'RESOLVED']
+        && isStr(d.lastMessage, 240)
+        && d.lastSenderRole in ['USER', 'EDITOR', 'MODERATOR', 'ADMIN']
+        && d.unreadForStaff is bool
+        && d.unreadForUser is bool
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidSupportMessage(d) {
+      return d.keys().hasAll(['messageId', 'threadId', 'senderUid', 'senderName', 'senderRole', 'text', 'createdAt'])
+        && d.keys().hasOnly(['messageId', 'threadId', 'senderUid', 'senderName', 'senderRole', 'text', 'createdAt'])
+        && isValidId(d.messageId)
+        && isValidId(d.threadId)
+        && isValidId(d.senderUid)
+        && isNonEmptyStr(d.senderName, 80)
+        && d.senderRole in ['USER', 'EDITOR', 'MODERATOR', 'ADMIN']
+        && isNonEmptyStr(d.text, 1000)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidPaymentConfig(d) {
+      return d.keys().hasAll(['configId', 'currencyCode', 'category', 'providerId', 'displayName', 'direction', 'receivingAccount', 'enabled', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['configId', 'currencyCode', 'category', 'providerId', 'displayName', 'direction', 'receivingAccount', 'network', 'instructions', 'minAmount', 'maxAmount', 'enabled', 'updatedBy', 'updatedAt'])
+        && isValidId(d.configId)
+        && isNonEmptyStr(d.currencyCode, 8)
+        && d.category in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO']
+        && isNonEmptyStr(d.providerId, 80)
+        && isNonEmptyStr(d.displayName, 100)
+        && d.direction in ['BOTH', 'DEPOSIT', 'WITHDRAW']
+        && isStr(d.receivingAccount, 240)
+        && (!('network' in d) || isStr(d.network, 32))
+        && (!('instructions' in d) || isStr(d.instructions, 320))
+        && (!('minAmount' in d) || (d.minAmount is number && d.minAmount >= 0))
+        && (!('maxAmount' in d) || (d.maxAmount is number && d.maxAmount >= 0))
+        && d.enabled is bool
+        && isStr(d.updatedBy, 128)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidUserPaymentMethod(d) {
+      return d.keys().hasAll(['methodId', 'uid', 'direction', 'currencyCode', 'category', 'providerId', 'accountRef', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['methodId', 'uid', 'direction', 'currencyCode', 'category', 'providerId', 'accountRef', 'holderName', 'cryptoToken', 'cryptoNetwork', 'createdAt', 'updatedAt'])
+        && isValidId(d.methodId)
+        && isValidId(d.uid)
+        && d.direction in ['DEPOSIT', 'WITHDRAW', 'BOTH']
+        && isNonEmptyStr(d.currencyCode, 8)
+        && d.category in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO']
+        && isNonEmptyStr(d.providerId, 80)
+        && isNonEmptyStr(d.accountRef, 180)
+        && (!('holderName' in d) || isStr(d.holderName, 100))
+        && (!('cryptoToken' in d) || isStr(d.cryptoToken, 12))
+        && (!('cryptoNetwork' in d) || isStr(d.cryptoNetwork, 24))
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidDepositRequest(d) {
+      return d.keys().hasAll(['orderId', 'userId', 'ledgerCurrency', 'paymentCurrency', 'amountLocal', 'rateSnapshot', 'expectedCredit', 'expectedCreditMinor', 'paymentCategory', 'paymentMethod', 'senderNumber', 'trxId', 'status', 'reviewedBy', 'reviewedNote', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orderId', 'userId', 'ledgerCurrency', 'paymentCurrency', 'amountLocal', 'rateSnapshot', 'expectedCredit', 'expectedCreditMinor', 'paymentCategory', 'paymentMethod', 'senderNumber', 'trxId', 'screenshotUrl', 'rateLockToken', 'binanceVerified', 'status', 'reviewedBy', 'reviewedNote', 'createdAt', 'updatedAt'])
+        && isValidId(d.orderId)
+        && isValidId(d.userId)
+        && isCurrency(d.ledgerCurrency)
+        && isNonEmptyStr(d.paymentCurrency, 8)
+        && d.amountLocal is number && d.amountLocal > 0 && d.amountLocal <= 1000000000
+        && d.rateSnapshot is number && d.rateSnapshot > 0 && d.rateSnapshot <= 10000000
+        && d.expectedCredit is number && d.expectedCredit > 0 && d.expectedCredit <= 1000000000
+        && isIntRange(d.expectedCreditMinor, 1, 100000000000)
+        && d.paymentCategory in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO']
+        && isNonEmptyStr(d.paymentMethod, 80)
+        && isStr(d.senderNumber, 120)
+        && isNonEmptyStr(d.trxId, 120) && d.trxId.matches('^[A-Z0-9_\\-]+$')
+        && (!('screenshotUrl' in d) || (isStr(d.screenshotUrl, 500) && (d.screenshotUrl == '' || d.screenshotUrl.matches('^https://.*'))))
+        && (!('rateLockToken' in d) || isStr(d.rateLockToken, 1024))
+        && (!('binanceVerified' in d) || d.binanceVerified is bool)
+        && d.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && isStr(d.reviewedBy, 128)
+        && isStr(d.reviewedNote, 240)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidTrxClaim(d) {
+      return d.keys().hasAll(['trxId', 'orderId', 'userId', 'createdAt'])
+        && d.keys().hasOnly(['trxId', 'orderId', 'userId', 'createdAt'])
+        && isNonEmptyStr(d.trxId, 120) && d.trxId.matches('^[A-Z0-9_\\-]+$')
+        && isValidId(d.orderId)
+        && isValidId(d.userId)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidWalletTransaction(d) {
+      return d.keys().hasAll(['txId', 'orderId', 'userId', 'currency', 'amountMinor', 'balanceBeforeMinor', 'balanceAfterMinor', 'source', 'trxId', 'actorUid', 'createdAt'])
+        && d.keys().hasOnly(['txId', 'orderId', 'userId', 'currency', 'amountMinor', 'balanceBeforeMinor', 'balanceAfterMinor', 'source', 'trxId', 'actorUid', 'createdAt'])
+        && isValidId(d.txId)
+        && isValidId(d.orderId)
+        && isValidId(d.userId)
+        && isCurrency(d.currency)
+        && isIntRange(d.amountMinor, 1, 100000000000)
+        && isIntRange(d.balanceBeforeMinor, 0, 1000000000000)
+        && isIntRange(d.balanceAfterMinor, 0, 1000000000000)
+        && d.source in ['MANUAL_ADMIN', 'SMS_AUTO_MATCH', 'BINANCE_AUTO_VERIFY', 'BINANCE_PAY']
+        && isStr(d.trxId, 120)
+        && isValidId(d.actorUid)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    // ---- Collections ----
+
+    // Public-safe user profile (no PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isSelf(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidUser(incoming())
+        && incoming().status == 'ACTIVE'
+        && incoming().erased == false
+        && (
+          (isSelf(userId) && incoming().uid == request.auth.uid && incoming().role == 'USER')
+          || (isAdmin() && incoming().uid == userId)
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() || (
+            isOwner(userId)
+            && existing().status == 'ACTIVE'
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().kycTier == existing().kycTier
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'defaultCurrency', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+
+      // Isolated PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isSelf(userId) || isAdmin());
+        allow list: if isSelf(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && isValidUserPrivateInfo(incoming())
+          && (
+            (isSelf(userId) && incoming().uid == request.auth.uid)
+            || (isAdmin() && incoming().uid == userId)
+          );
+        allow update: if isValidId(userId) && isValidId(docId) && isSignedIn() && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && (
+            isAdmin() || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'address', 'country', 'ageVerified', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin() && userId != request.auth.uid;
+      }
+
+      // Owner-scoped saved deposit / withdrawal payment methods
+      match /paymentMethods/{methodId} {
+        allow get: if isValidId(userId) && isValidId(methodId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(methodId) && isValidUserPaymentMethod(incoming())
+          && incoming().methodId == methodId
+          && incoming().uid == userId
+          && (isOwner(userId) || isAdmin());
+        allow update: if isValidId(userId) && isValidId(methodId) && isValidUserPaymentMethod(incoming())
+          && incoming().methodId == existing().methodId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(methodId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Trusted Admin RBAC registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminRecord(incoming()) && incoming().uid == userId;
+      allow update: if isValidId(userId) && isAdmin() && isValidAdminRecord(incoming()) && incoming().uid == existing().uid;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // Device / IP / Geo telemetry sessions
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(sessionId) && isVerified() && isValidSession(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().sessionId == sessionId;
+      allow update: if isValidId(sessionId) && isSignedIn() && isValidSession(incoming())
+        && incoming().uid == existing().uid
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() || (
+            existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastSeenAt'])
+          )
+        );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // Public currency configs (admin write)
+    match /currencies/{currencyCode} {
+      allow get: if isValidId(currencyCode);
+      allow list: if true;
+      allow create, update: if isValidId(currencyCode) && isAdmin() && isValidCurrency(incoming()) && incoming().code == currencyCode;
+      allow delete: if false;
+    }
+
+    // Public slab configs (admin write)
+    match /slabConfigs/{slabId} {
+      allow get: if isValidId(slabId);
+      allow list: if true;
+      allow create, update: if isValidId(slabId) && isAdmin() && isValidSlabConfig(incoming()) && incoming().slabId == slabId;
+      allow delete: if false;
+    }
+
+    // Global system flags (admin write)
+    match /systemFlags/{flagId} {
+      allow get: if isValidId(flagId);
+      allow list: if true;
+      allow create, update: if isValidId(flagId) && isAdmin() && isValidSystemFlags(incoming());
+      allow delete: if false;
+    }
+
+    // Treasury reserves (admin read/write)
+    match /treasuryReserves/{currencyCode} {
+      allow get: if isValidId(currencyCode) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(currencyCode) && isAdmin() && isValidTreasuryReserve(incoming()) && incoming().currency == currencyCode;
+      allow delete: if false;
+    }
+
+    // Wallets (three-bucket per user per currency) — strictly owner or admin
+    match /wallets/{walletId} {
+      allow get: if isValidId(walletId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(walletId) && isVerified() && isValidWallet(incoming())
+        && incoming().walletId == walletId
+        && (isAdmin() || (incoming().uid == request.auth.uid && incoming().availableCashMinor == 0 && incoming().escrowLockedMinor == 0 && incoming().lockedRefBonusMinor == 0));
+      allow update: if isValidId(walletId) && isSignedIn() && isValidWallet(incoming())
+        && incoming().walletId == existing().walletId
+        && incoming().uid == existing().uid
+        && incoming().currency == existing().currency
+        && (
+          isAdmin()
+          || (
+            isVerified() && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'availableCashMinor', 'escrowLockedMinor', 'lockedRefBonusMinor',
+              'poolsPlayedCount', 'totalTurnoverMinor', 'totalRakeContributedMinor', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Immutable double-entry ledger
+    match /ledgerEntries/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(entryId) && isVerified() && isValidLedgerEntry(incoming())
+        && incoming().entryId == entryId
+        && (isAdmin() || incoming().uid == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Pool rooms (public lobby readable; joins/settlements verified)
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if true;
+      allow create: if isValidId(roomId) && isVerified() && isValidRoom(incoming())
+        && incoming().roomId == roomId
+        && incoming().status in ['WAITING', 'LOCKED_20S'];
+      allow update: if isValidId(roomId) && isVerified() && isValidRoom(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().currency == existing().currency
+        && incoming().slabId == existing().slabId
+        && incoming().slabNumber == existing().slabNumber
+        && incoming().stakeMinor == existing().stakeMinor
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            existing().status in ['WAITING', 'LOCKED_20S']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'seatCount', 'seatUids', 'seatNames', 'seatBalancesMinor', 'autoRejoinUids',
+              'commitHash', 'commitEnvelope', 'serverSeedRevealed',
+              'winnerUid', 'winnerName', 'winnerPayoutMinor', 'houseRakeMinor',
+              'lockStartedAtMs', 'drawAtMs', 'waitExpiresAtMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Immutable draw proofs
+    match /draws/{drawId} {
+      allow get: if isValidId(drawId);
+      allow list: if true;
+      allow create: if isValidId(drawId) && isVerified() && isValidDraw(incoming())
+        && incoming().drawId == drawId;
+      allow update, delete: if false;
+    }
+
+    // Referrals (scoped to referrer, referred user, or admin)
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && (
+        isAdmin() || (isVerified() && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+      );
+      allow list: if isAdmin() || (isVerified() && (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid));
+      allow create: if isValidId(referralId) && isVerified() && isValidReferral(incoming())
+        && incoming().referralId == referralId
+        && (isAdmin() || incoming().referredUid == request.auth.uid);
+      allow update: if isValidId(referralId) && isSignedIn() && isValidReferral(incoming())
+        && incoming().referralId == existing().referralId
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().referredUid == existing().referredUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            isVerified()
+            && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['firstDepositConfirmed', 'bonusAmountMinor', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Deposits
+    match /deposits/{depositId} {
+      allow get: if isValidId(depositId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(depositId) && isVerified() && isValidDeposit(incoming())
+        && incoming().depositId == depositId
+        && (isAdmin() || incoming().uid == request.auth.uid);
+      allow update: if isValidId(depositId) && isSignedIn() && isValidDeposit(incoming())
+        && incoming().depositId == existing().depositId
+        && incoming().uid == existing().uid
+        && incoming().currency == existing().currency
+        && incoming().amountMinor == existing().amountMinor
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            isVerified() && existing().uid == request.auth.uid
+            && existing().status == 'PENDING'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['confirmations', 'status', 'signatureVerified', 'txHash', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Withdrawals
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(withdrawalId) && isVerified() && isValidWithdrawal(incoming())
+        && incoming().withdrawalId == withdrawalId
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'PENDING_APPROVAL';
+      allow update: if isValidId(withdrawalId) && isSignedIn() && isValidWithdrawal(incoming())
+        && incoming().withdrawalId == existing().withdrawalId
+        && incoming().uid == existing().uid
+        && incoming().currency == existing().currency
+        && incoming().grossAmountMinor == existing().grossAmountMinor
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            isVerified() && existing().uid == request.auth.uid
+            && existing().status in ['PENDING_APPROVAL', 'ON_HOLD', 'APPROVED']
+            && incoming().status == 'DISPUTED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'disputeReason', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // P2P Disputes
+    match /p2pDisputes/{disputeId} {
+      allow get: if isValidId(disputeId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(disputeId) && isVerified() && isValidP2PDispute(incoming())
+        && incoming().disputeId == disputeId
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'OPEN';
+      allow update: if isValidId(disputeId) && isAdmin() && isValidP2PDispute(incoming())
+        && incoming().disputeId == existing().disputeId
+        && incoming().withdrawalId == existing().withdrawalId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // Maker-Checker dual-approval adjustments (Admin only)
+    match /makerCheckerRequests/{reqId} {
+      allow get: if isValidId(reqId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reqId) && isAdmin() && isValidMakerChecker(incoming())
+        && incoming().reqId == reqId
+        && incoming().makerUid == request.auth.uid
+        && incoming().status == 'PENDING';
+      allow update: if isValidId(reqId) && isAdmin() && isValidMakerChecker(incoming())
+        && incoming().reqId == existing().reqId
+        && incoming().makerUid == existing().makerUid
+        && incoming().uid == existing().uid
+        && incoming().deltaMinor == existing().deltaMinor
+        && existing().status == 'PENDING'
+        && incoming().checkerUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['checkerUid', 'checkerEmail', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Privacy export / erasure requests
+    match /privacyRequests/{reqId} {
+      allow get: if isValidId(reqId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(reqId) && isVerified() && isValidPrivacyRequest(incoming())
+        && incoming().reqId == reqId
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'PENDING';
+      allow update: if isValidId(reqId) && isAdmin() && isValidPrivacyRequest(incoming())
+        && incoming().reqId == existing().reqId
+        && incoming().uid == existing().uid
+        && incoming().requestType == existing().requestType
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // Immutable Admin Audit Logs
+    match /adminAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming())
+        && incoming().logId == logId
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Idempotency keys (create-once sentinel)
+    match /idempotencyKeys/{keyId} {
+      allow get: if isValidId(keyId) && isVerified();
+      allow list: if false;
+      allow create: if isValidId(keyId) && isVerified() && isValidIdempotencyKey(incoming())
+        && incoming().keyId == keyId
+        && incoming().uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Customer service live chat threads (owner or Admin/Editor/Moderator staff)
+    match /supportChats/{threadId} {
+      allow get: if isValidId(threadId) && (isAdmin() || (isVerified() && threadId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(threadId) && isVerified() && isValidSupportChat(incoming())
+        && incoming().threadId == threadId
+        && incoming().status == 'OPEN'
+        && (
+          isAdmin() || (
+            threadId == request.auth.uid
+            && incoming().uid == request.auth.uid
+            && incoming().lastSenderRole == 'USER'
+          )
+        );
+      allow update: if isValidId(threadId) && isVerified() && isValidSupportChat(incoming())
+        && incoming().threadId == existing().threadId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() || (
+            threadId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'accountId', 'topic', 'status', 'lastMessage',
+              'lastSenderRole', 'unreadForStaff', 'unreadForUser', 'updatedAt'
+            ])
+            && incoming().lastSenderRole in ['USER', existing().lastSenderRole]
+          )
+        );
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(threadId) && (isAdmin() || (isVerified() && threadId == request.auth.uid));
+        allow create: if isValidId(threadId) && isValidId(messageId) && isVerified() && isValidSupportMessage(incoming())
+          && incoming().messageId == messageId
+          && incoming().threadId == threadId
+          && incoming().senderUid == request.auth.uid
+          && (
+            (isAdmin() && incoming().senderRole in ['ADMIN', 'EDITOR', 'MODERATOR'])
+            || (threadId == request.auth.uid && incoming().senderRole == 'USER')
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // Global & per-currency receiving/sending payment configs (public read, admin write)
+    match /paymentConfigs/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update: if isValidId(configId) && isAdmin() && isValidPaymentConfig(incoming()) && incoming().configId == configId;
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // Semi-automated deposit requests (owner creates PENDING; Admin approves/rejects atomically)
+    match /depositRequests/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(orderId) && isVerified() && isValidDepositRequest(incoming())
+        && incoming().orderId == orderId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().reviewedBy == ''
+        && existsAfter(/databases/$(database)/documents/trxClaims/$(incoming().trxId));
+      allow update: if isValidId(orderId) && isAdmin() && isValidDepositRequest(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().userId == existing().userId
+        && incoming().trxId == existing().trxId
+        && incoming().amountLocal == existing().amountLocal
+        && incoming().expectedCreditMinor == existing().expectedCreditMinor
+        && existing().status == 'PENDING'
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedNote', 'binanceVerified', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Normalized case-insensitive TrxID uniqueness sentinels (create-once prevents double-spending)
+    match /trxClaims/{trxId} {
+      allow get: if isValidId(trxId) && isVerified();
+      allow list: if false;
+      allow create: if isValidId(trxId) && isVerified() && isValidTrxClaim(incoming())
+        && incoming().trxId == trxId
+        && (isAdmin() || incoming().userId == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // Immutable wallet transaction audit log (written strictly by Admin or verified owner on Binance auto-verify)
+    match /walletTransactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(txId) && isAdmin() && isValidWalletTransaction(incoming())
+        && incoming().txId == txId
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

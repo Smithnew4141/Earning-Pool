@@ -1,0 +1,670 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Public-safe user account profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9._\\-]*$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "referralCode": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[A-Z0-9]+$" },
+        "referredByUid": { "type": "string", "maxLength": 128 },
+        "defaultCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "role": { "type": "string", "enum": ["USER", "EDITOR", "MODERATOR", "ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "FROZEN", "ERASED"] },
+        "kycTier": { "type": "string", "enum": ["BASIC", "VERIFIED", "ENHANCED"] },
+        "withdrawalsEnabled": { "type": "boolean" },
+        "erased": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "referralCode", "defaultCurrency", "role", "status", "kycTier", "erased", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document readable only by owner or admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 240 },
+        "country": { "type": "string", "maxLength": 8 },
+        "ageVerified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "address", "country", "ageVerified", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted RBAC document granting admin control panel privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "FINANCE_ADMIN", "COMPLIANCE", "EDITOR", "MODERATOR"] },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "grantedAt"]
+    },
+    "UserSessionTelemetry": {
+      "title": "UserSessionTelemetry",
+      "description": "Device, IP, ASN, VPN/proxy and geo telemetry per authenticated session.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "asn": { "type": "string", "maxLength": 64 },
+        "geoCountry": { "type": "string", "maxLength": 8 },
+        "isVpnProxy": { "type": "boolean" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 280 },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "uid", "ipAddress", "asn", "geoCountry", "isVpnProxy", "deviceId", "userAgent", "status", "createdAt", "lastSeenAt"]
+    },
+    "CurrencyConfig": {
+      "title": "CurrencyConfig",
+      "description": "Per-currency isolation settings, fees, and kill switches.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "symbol": { "type": "string", "maxLength": 8 },
+        "name": { "type": "string", "maxLength": 48 },
+        "minorUnit": { "type": "integer" },
+        "fxPerUsd": { "type": "number" },
+        "depositsEnabled": { "type": "boolean" },
+        "withdrawalsEnabled": { "type": "boolean" },
+        "minDepositMinor": { "type": "integer" },
+        "minWithdrawMinor": { "type": "integer" },
+        "networkFeeMinor": { "type": "integer" },
+        "platformFeeBps": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "symbol", "name", "minorUnit", "fxPerUsd", "depositsEnabled", "withdrawalsEnabled", "minDepositMinor", "minWithdrawMinor", "networkFeeMinor", "platformFeeBps", "updatedAt"]
+    },
+    "SlabConfig": {
+      "title": "SlabConfig",
+      "description": "Per-currency slab stake and timer configuration (10 to 100).",
+      "type": "object",
+      "properties": {
+        "slabId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "slabNumber": { "type": "integer" },
+        "stakeMinor": { "type": "integer" },
+        "rakeBps": { "type": "integer" },
+        "timerSeconds": { "type": "integer" },
+        "waitTimeoutSeconds": { "type": "integer" },
+        "maxPoolSize": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slabId", "currency", "slabNumber", "stakeMinor", "rakeBps", "timerSeconds", "waitTimeoutSeconds", "maxPoolSize", "enabled", "updatedAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Per-user per-currency three-bucket wallet backed by immutable ledger.",
+      "type": "object",
+      "properties": {
+        "walletId": { "type": "string", "minLength": 1, "maxLength": 140, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "availableCashMinor": { "type": "integer" },
+        "escrowLockedMinor": { "type": "integer" },
+        "lockedRefBonusMinor": { "type": "integer" },
+        "poolsPlayedCount": { "type": "integer" },
+        "totalTurnoverMinor": { "type": "integer" },
+        "totalRakeContributedMinor": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["walletId", "uid", "currency", "availableCashMinor", "escrowLockedMinor", "lockedRefBonusMinor", "poolsPlayedCount", "totalTurnoverMinor", "totalRakeContributedMinor", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable double-entry ledger record.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "entryType": {
+          "type": "string",
+          "enum": [
+            "DEPOSIT_SETTLED",
+            "POOL_HOLD",
+            "POOL_WIN",
+            "POOL_RAKE",
+            "POOL_REFUND",
+            "REF_BONUS_LOCK",
+            "REF_BONUS_UNLOCK",
+            "WITHDRAW_HOLD",
+            "P2P_WITHDRAW_FEE",
+            "WITHDRAW_SETTLED",
+            "WITHDRAW_REFUND",
+            "ADMIN_ADJUSTMENT"
+          ]
+        },
+        "availableDeltaMinor": { "type": "integer" },
+        "escrowDeltaMinor": { "type": "integer" },
+        "bonusDeltaMinor": { "type": "integer" },
+        "balanceAfterAvailable": { "type": "integer" },
+        "balanceAfterEscrow": { "type": "integer" },
+        "balanceAfterBonus": { "type": "integer" },
+        "refType": { "type": "string", "maxLength": 48 },
+        "refId": { "type": "string", "maxLength": 128 },
+        "memo": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "idempotencyKey", "uid", "currency", "entryType", "availableDeltaMinor", "escrowDeltaMinor", "bonusDeltaMinor", "balanceAfterAvailable", "balanceAfterEscrow", "balanceAfterBonus", "refType", "refId", "memo", "createdAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Currency-isolated 4-seat escrow pool room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "slabId": { "type": "string", "maxLength": 64 },
+        "slabNumber": { "type": "integer" },
+        "stakeMinor": { "type": "integer" },
+        "rakeBps": { "type": "integer" },
+        "timerSeconds": { "type": "integer" },
+        "cycle": { "type": "integer" },
+        "status": { "type": "string", "enum": ["WAITING", "LOCKED_20S", "SETTLED", "CANCELLED_REFUND"] },
+        "seatCount": { "type": "integer" },
+        "seatUids": { "type": "array" },
+        "seatNames": { "type": "array" },
+        "autoRejoinUids": { "type": "array" },
+        "commitHash": { "type": "string", "maxLength": 128 },
+        "commitEnvelope": { "type": "string", "maxLength": 1024 },
+        "serverSeedRevealed": { "type": "string", "maxLength": 128 },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "winnerName": { "type": "string", "maxLength": 80 },
+        "winnerPayoutMinor": { "type": "integer" },
+        "houseRakeMinor": { "type": "integer" },
+        "lockStartedAtMs": { "type": "integer" },
+        "drawAtMs": { "type": "integer" },
+        "waitExpiresAtMs": { "type": "integer" },
+        "isSandbox": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "currency", "slabId", "slabNumber", "stakeMinor", "rakeBps", "timerSeconds", "cycle", "status", "seatCount", "seatUids", "seatNames", "autoRejoinUids", "commitHash", "commitEnvelope", "serverSeedRevealed", "winnerUid", "winnerName", "winnerPayoutMinor", "houseRakeMinor", "lockStartedAtMs", "drawAtMs", "waitExpiresAtMs", "isSandbox", "createdAt", "updatedAt"]
+    },
+    "Draw": {
+      "title": "Draw",
+      "description": "Immutable provably fair draw proof and settlement record.",
+      "type": "object",
+      "properties": {
+        "drawId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "slabNumber": { "type": "integer" },
+        "cycle": { "type": "integer" },
+        "totalPoolMinor": { "type": "integer" },
+        "winnerPayoutMinor": { "type": "integer" },
+        "houseRakeMinor": { "type": "integer" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "winnerName": { "type": "string", "maxLength": 80 },
+        "commitHash": { "type": "string", "maxLength": 128 },
+        "serverSeed": { "type": "string", "maxLength": 128 },
+        "clientSeedDigest": { "type": "string", "maxLength": 128 },
+        "proofDigest": { "type": "string", "maxLength": 128 },
+        "seatUids": { "type": "array" },
+        "settledAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drawId", "roomId", "currency", "slabNumber", "cycle", "totalPoolMinor", "winnerPayoutMinor", "houseRakeMinor", "winnerUid", "winnerName", "commitHash", "serverSeed", "clientSeedDigest", "proofDigest", "seatUids", "settledAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Referrer linkage and 5% locked bonus lifecycle record.",
+      "type": "object",
+      "properties": {
+        "referralId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referrerUid": { "type": "string", "maxLength": 128 },
+        "referredUid": { "type": "string", "maxLength": 128 },
+        "referredDisplayName": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "firstDepositConfirmed": { "type": "boolean" },
+        "bonusAmountMinor": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING_DEPOSIT", "LOCKED", "UNLOCKED", "FLAGGED_ABUSE"] },
+        "deviceRiskFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referralId", "referrerUid", "referredUid", "referredDisplayName", "currency", "firstDepositConfirmed", "bonusAmountMinor", "status", "deviceRiskFlag", "createdAt", "updatedAt"]
+    },
+    "Deposit": {
+      "title": "Deposit",
+      "description": "Confirmed or pending crypto/fiat deposit record.",
+      "type": "object",
+      "properties": {
+        "depositId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "amountMinor": { "type": "integer" },
+        "address": { "type": "string", "maxLength": 160 },
+        "txHash": { "type": "string", "maxLength": 128 },
+        "confirmations": { "type": "integer" },
+        "requiredConfirmations": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "SETTLED", "REJECTED"] },
+        "signatureVerified": { "type": "boolean" },
+        "isFirstDeposit": { "type": "boolean" },
+        "usdtEquivalentMinor": { "type": "integer" },
+        "marketRateUsed": { "type": "number" },
+        "binanceNetwork": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "paymentCategory": { "type": "string", "enum": ["MOBILE_BANKING", "BANK_AND_CARD", "EWALLET", "CRYPTO"] },
+        "paymentProvider": { "type": "string", "maxLength": 80 },
+        "paymentCurrency": { "type": "string", "maxLength": 8 },
+        "localAmount": { "type": "number" },
+        "cryptoToken": { "type": "string", "maxLength": 12 },
+        "cryptoNetwork": { "type": "string", "maxLength": 24 },
+        "userPaymentRef": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["depositId", "idempotencyKey", "uid", "currency", "amountMinor", "address", "txHash", "confirmations", "requiredConfirmations", "status", "signatureVerified", "isFirstDeposit", "createdAt", "updatedAt"]
+    },
+    "Withdrawal": {
+      "title": "Withdrawal",
+      "description": "P2P/crypto withdrawal request funded strictly from AVAILABLE_CASH.",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "grossAmountMinor": { "type": "integer" },
+        "platformFeeMinor": { "type": "integer" },
+        "networkFeeMinor": { "type": "integer" },
+        "netPayoutMinor": { "type": "integer" },
+        "destination": { "type": "string", "maxLength": 180 },
+        "payoutMethod": { "type": "string", "enum": ["P2P_ESCROW", "ON_CHAIN_CRYPTO", "BANK_RAIL"] },
+        "payoutProvider": { "type": "string", "maxLength": 80 },
+        "paymentCategory": { "type": "string", "enum": ["MOBILE_BANKING", "BANK_AND_CARD", "EWALLET", "CRYPTO"] },
+        "paymentCurrency": { "type": "string", "maxLength": 8 },
+        "localAmount": { "type": "number" },
+        "cryptoToken": { "type": "string", "maxLength": 12 },
+        "cryptoNetwork": { "type": "string", "maxLength": 24 },
+        "usdtEquivalentMinor": { "type": "integer" },
+        "marketRateUsed": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING_APPROVAL", "ON_HOLD", "APPROVED", "SETTLED", "DISPUTED", "REJECTED_REFUNDED"] },
+        "disputeReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["withdrawalId", "idempotencyKey", "uid", "currency", "grossAmountMinor", "platformFeeMinor", "networkFeeMinor", "netPayoutMinor", "destination", "payoutMethod", "status", "disputeReason", "createdAt", "updatedAt"]
+    },
+    "P2PDispute": {
+      "title": "P2PDispute",
+      "description": "Dispute ticket linked to a P2P withdrawal escrow.",
+      "type": "object",
+      "properties": {
+        "disputeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "withdrawalId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "amountMinor": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 280 },
+        "status": { "type": "string", "enum": ["OPEN", "REFUNDED_TO_USER", "SETTLED_TO_MERCHANT"] },
+        "resolutionNote": { "type": "string", "maxLength": 280 },
+        "resolvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["disputeId", "withdrawalId", "uid", "currency", "amountMinor", "reason", "status", "resolutionNote", "resolvedBy", "createdAt", "updatedAt"]
+    },
+    "MakerCheckerRequest": {
+      "title": "MakerCheckerRequest",
+      "description": "Dual-approval manual ledger adjustment request.",
+      "type": "object",
+      "properties": {
+        "reqId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "bucket": { "type": "string", "enum": ["AVAILABLE_CASH", "LOCKED_REF_BONUS"] },
+        "deltaMinor": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "makerUid": { "type": "string", "maxLength": 128 },
+        "makerEmail": { "type": "string", "maxLength": 254 },
+        "checkerUid": { "type": "string", "maxLength": 128 },
+        "checkerEmail": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reqId", "uid", "currency", "bucket", "deltaMinor", "reason", "makerUid", "makerEmail", "checkerUid", "checkerEmail", "status", "createdAt", "updatedAt"]
+    },
+    "PrivacyRequest": {
+      "title": "PrivacyRequest",
+      "description": "Data export or PII erasure request preserving financial ledger.",
+      "type": "object",
+      "properties": {
+        "reqId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "requestType": { "type": "string", "enum": ["EXPORT", "ERASURE"] },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "processedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reqId", "uid", "requestType", "status", "note", "processedBy", "createdAt", "updatedAt"]
+    },
+    "TreasuryReserve": {
+      "title": "TreasuryReserve",
+      "description": "Hot and cold wallet reserves tracked per currency for solvency checks.",
+      "type": "object",
+      "properties": {
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "hotWalletMinor": { "type": "integer" },
+        "coldWalletMinor": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["currency", "hotWalletMinor", "coldWalletMinor", "updatedBy", "updatedAt"]
+    },
+    "SystemFlags": {
+      "title": "SystemFlags",
+      "description": "Global platform kill switches, geo-fence list, and referral unlock rules.",
+      "type": "object",
+      "properties": {
+        "depositsEnabled": { "type": "boolean" },
+        "withdrawalsEnabled": { "type": "boolean" },
+        "poolSpawningEnabled": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "restrictedCountries": { "type": "array" },
+        "referralBonusBps": { "type": "integer" },
+        "referralMinPools": { "type": "integer" },
+        "referralMinTurnoverMinor": { "type": "integer" },
+        "defaultRakeBps": { "type": "integer" },
+        "defaultTimerSeconds": { "type": "integer" },
+        "binanceUsdtAddress": { "type": "string", "maxLength": 160 },
+        "binanceUsdtNetwork": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["depositsEnabled", "withdrawalsEnabled", "poolSpawningEnabled", "maintenanceMode", "restrictedCountries", "referralBonusBps", "referralMinPools", "referralMinTurnoverMinor", "defaultRakeBps", "defaultTimerSeconds", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable audit log of privileged admin actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 48 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "IdempotencyKey": {
+      "title": "IdempotencyKey",
+      "description": "Single-use idempotency sentinel preventing replay writes.",
+      "type": "object",
+      "properties": {
+        "keyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["keyId", "uid", "action", "createdAt"]
+    },
+    "SupportChat": {
+      "title": "SupportChat",
+      "description": "Customer service live chat thread between a user and Admin/Editor/Moderator staff.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "accountId": { "type": "string", "maxLength": 40 },
+        "topic": { "type": "string", "enum": ["GENERAL", "USERNAME_RESET", "PASSWORD_RESET", "WITHDRAWAL"] },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED"] },
+        "lastMessage": { "type": "string", "maxLength": 240 },
+        "lastSenderRole": { "type": "string", "enum": ["USER", "EDITOR", "MODERATOR", "ADMIN"] },
+        "unreadForStaff": { "type": "boolean" },
+        "unreadForUser": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["threadId", "uid", "displayName", "topic", "status", "lastMessage", "lastSenderRole", "unreadForStaff", "unreadForUser", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Immutable live chat message inside a customer support thread.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["USER", "EDITOR", "MODERATOR", "ADMIN"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "threadId", "senderUid", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "PaymentConfig": {
+      "title": "PaymentConfig",
+      "description": "Admin-configured receiving and sending payment rail for GLOBAL or any of 180+ currencies.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currencyCode": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "category": { "type": "string", "enum": ["MOBILE_BANKING", "BANK_AND_CARD", "EWALLET", "CRYPTO"] },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "direction": { "type": "string", "enum": ["BOTH", "DEPOSIT", "WITHDRAW"] },
+        "receivingAccount": { "type": "string", "maxLength": 240 },
+        "network": { "type": "string", "maxLength": 32 },
+        "instructions": { "type": "string", "maxLength": 320 },
+        "minAmount": { "type": "number" },
+        "maxAmount": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "currencyCode", "category", "providerId", "displayName", "direction", "receivingAccount", "enabled", "updatedBy", "updatedAt"]
+    },
+    "UserPaymentMethod": {
+      "title": "UserPaymentMethod",
+      "description": "User-saved deposit or withdrawal payment method (no raw card numbers or CVV).",
+      "type": "object",
+      "properties": {
+        "methodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["DEPOSIT", "WITHDRAW", "BOTH"] },
+        "currencyCode": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "category": { "type": "string", "enum": ["MOBILE_BANKING", "BANK_AND_CARD", "EWALLET", "CRYPTO"] },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "accountRef": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "holderName": { "type": "string", "maxLength": 100 },
+        "cryptoToken": { "type": "string", "maxLength": 12 },
+        "cryptoNetwork": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["methodId", "uid", "direction", "currencyCode", "category", "providerId", "accountRef", "createdAt", "updatedAt"]
+    },
+    "DepositRequest": {
+      "title": "DepositRequest",
+      "description": "Semi-automated local currency deposit request with locked rate snapshot and unique TrxID.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ledgerCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "paymentCurrency": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "amountLocal": { "type": "number" },
+        "rateSnapshot": { "type": "number" },
+        "expectedCredit": { "type": "number" },
+        "expectedCreditMinor": { "type": "integer" },
+        "paymentCategory": { "type": "string", "enum": ["MOBILE_BANKING", "BANK_AND_CARD", "EWALLET", "CRYPTO"] },
+        "paymentMethod": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderNumber": { "type": "string", "maxLength": 120 },
+        "trxId": { "type": "string", "minLength": 4, "maxLength": 120, "pattern": "^[A-Z0-9_\\-]+$" },
+        "screenshotUrl": { "type": "string", "maxLength": 500 },
+        "rateLockToken": { "type": "string", "maxLength": 1024 },
+        "binanceVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "userId", "ledgerCurrency", "paymentCurrency", "amountLocal", "rateSnapshot", "expectedCredit", "expectedCreditMinor", "paymentCategory", "paymentMethod", "senderNumber", "trxId", "status", "reviewedBy", "reviewedNote", "createdAt", "updatedAt"]
+    },
+    "TrxClaim": {
+      "title": "TrxClaim",
+      "description": "Create-once normalized TrxID uniqueness sentinel preventing double-spending.",
+      "type": "object",
+      "properties": {
+        "trxId": { "type": "string", "minLength": 4, "maxLength": 120, "pattern": "^[A-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trxId", "orderId", "userId", "createdAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable wallet balance audit record written during atomic deposit approval.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "BRL", "BDT", "RUB", "USDT"] },
+        "amountMinor": { "type": "integer" },
+        "balanceBeforeMinor": { "type": "integer" },
+        "balanceAfterMinor": { "type": "integer" },
+        "source": { "type": "string", "enum": ["MANUAL_ADMIN", "SMS_AUTO_MATCH", "BINANCE_AUTO_VERIFY", "BINANCE_PAY"] },
+        "trxId": { "type": "string", "maxLength": 120 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "orderId", "userId", "currency", "amountMinor", "balanceBeforeMinor", "balanceAfterMinor", "source", "trxId", "actorUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Public-safe user profile documents."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "PII-isolated private user contact and compliance record."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "RBAC admin registry."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSessionTelemetry" },
+      "description": "Active and historical user device/IP telemetry sessions."
+    },
+    "/currencies/{currencyCode}": {
+      "schema": { "$ref": "#/entities/CurrencyConfig" },
+      "description": "Supported currencies and per-currency limits/fees."
+    },
+    "/slabConfigs/{slabId}": {
+      "schema": { "$ref": "#/entities/SlabConfig" },
+      "description": "Configured slab stakes (10–100) isolated per currency."
+    },
+    "/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "Three-bucket per-user per-currency wallets."
+    },
+    "/ledgerEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Immutable double-entry ledger entries."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Live currency-isolated 4-seat pool rooms."
+    },
+    "/draws/{drawId}": {
+      "schema": { "$ref": "#/entities/Draw" },
+      "description": "Immutable provably fair draw proofs."
+    },
+    "/referrals/{referralId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Referral attribution and 5% bonus unlock tracking."
+    },
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/Deposit" },
+      "description": "Deposit verification and confirmation records."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/Withdrawal" },
+      "description": "P2P and crypto withdrawal requests."
+    },
+    "/p2pDisputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/P2PDispute" },
+      "description": "P2P withdrawal escrow dispute records."
+    },
+    "/makerCheckerRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/MakerCheckerRequest" },
+      "description": "Dual-approval manual ledger adjustment requests."
+    },
+    "/privacyRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/PrivacyRequest" },
+      "description": "GDPR/privacy data export and PII erasure requests."
+    },
+    "/treasuryReserves/{currencyCode}": {
+      "schema": { "$ref": "#/entities/TreasuryReserve" },
+      "description": "Hot and cold wallet reserve balances per currency."
+    },
+    "/systemFlags/{flagId}": {
+      "schema": { "$ref": "#/entities/SystemFlags" },
+      "description": "Global platform configuration and kill switches."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable admin action audit trail."
+    },
+    "/idempotencyKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/IdempotencyKey" },
+      "description": "Idempotency sentinel keys preventing replay attacks."
+    },
+    "/supportChats/{threadId}": {
+      "schema": { "$ref": "#/entities/SupportChat" },
+      "description": "Customer service live chat threads."
+    },
+    "/supportChats/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Immutable live chat messages per support thread."
+    },
+    "/paymentConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/PaymentConfig" },
+      "description": "Admin-managed global and per-currency receiving/sending payment rail configurations."
+    },
+    "/users/{userId}/paymentMethods/{methodId}": {
+      "schema": { "$ref": "#/entities/UserPaymentMethod" },
+      "description": "Owner-scoped saved deposit and withdrawal payment methods."
+    },
+    "/depositRequests/{orderId}": {
+      "schema": { "$ref": "#/entities/DepositRequest" },
+      "description": "Pending, approved, and rejected semi-automated deposit requests."
+    },
+    "/trxClaims/{trxId}": {
+      "schema": { "$ref": "#/entities/TrxClaim" },
+      "description": "Create-once normalized TrxID sentinels preventing double-spending."
+    },
+    "/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable wallet balance audit log for approved deposits."
+    }
+  }
+}

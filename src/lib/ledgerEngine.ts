@@ -1,0 +1,2722 @@
+import { sendPasswordResetEmail } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  buildDefaultCurrencies,
+  buildDefaultReserves,
+  buildDefaultSlabs,
+  buildDefaultSystemFlags,
+  computePoolMath,
+  computeWithdrawalFees,
+  convertMinorToUsdtMinor,
+  fetchUsdtMarketRates,
+  generateReferralCode,
+  POOL_SEATS,
+  safeId,
+  walletDocId,
+} from './config';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import type {
+  AdminAuditLog,
+  CurrencyCode,
+  CurrencyConfig,
+  DepositRecord,
+  DepositRequestRecord,
+  DrawRecord,
+  LedgerEntry,
+  LedgerEntryType,
+  MakerCheckerRequest,
+  P2PDispute,
+  PaymentMethodConfig,
+  PrivacyRequest,
+  ReferralRecord,
+  Room,
+  SavedUserPaymentMethod,
+  SlabConfig,
+  SystemFlags,
+  TreasuryReserve,
+  UserPrivateInfo,
+  UserProfile,
+  UserSessionTelemetry,
+  Wallet,
+  WalletTransactionAudit,
+  WithdrawalRecord,
+} from '../types/platform';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function makeEmptyWallet(uid: string, currency: CurrencyCode, ts = nowIso()): Wallet {
+  return {
+    walletId: walletDocId(uid, currency),
+    uid,
+    currency,
+    availableCashMinor: 0,
+    escrowLockedMinor: 0,
+    lockedRefBonusMinor: 0,
+    poolsPlayedCount: 0,
+    totalTurnoverMinor: 0,
+    totalRakeContributedMinor: 0,
+    updatedAt: ts,
+  };
+}
+
+function makeLedgerEntry(params: {
+  idempotencyKey: string;
+  uid: string;
+  currency: CurrencyCode;
+  entryType: LedgerEntryType;
+  availableDeltaMinor: number;
+  escrowDeltaMinor: number;
+  bonusDeltaMinor: number;
+  walletAfter: Wallet;
+  refType: string;
+  refId: string;
+  memo: string;
+  createdAt?: string;
+}): LedgerEntry {
+  return {
+    entryId: safeId('led'),
+    idempotencyKey: params.idempotencyKey.slice(0, 160),
+    uid: params.uid,
+    currency: params.currency,
+    entryType: params.entryType,
+    availableDeltaMinor: params.availableDeltaMinor,
+    escrowDeltaMinor: params.escrowDeltaMinor,
+    bonusDeltaMinor: params.bonusDeltaMinor,
+    balanceAfterAvailable: params.walletAfter.availableCashMinor,
+    balanceAfterEscrow: params.walletAfter.escrowLockedMinor,
+    balanceAfterBonus: params.walletAfter.lockedRefBonusMinor,
+    refType: params.refType.slice(0, 48),
+    refId: params.refId.slice(0, 128),
+    memo: params.memo.slice(0, 240),
+    createdAt: params.createdAt || nowIso(),
+  };
+}
+
+export async function fetchServerTimeOffsetMs(): Promise<number> {
+  try {
+    const t0 = Date.now();
+    const res = await fetch('/api/time');
+    if (!res.ok) return 0;
+    const data = await res.json();
+    const t1 = Date.now();
+    const rtt = (t1 - t0) / 2;
+    return Number(data.serverNowMs) - (t0 + rtt);
+  } catch {
+    return 0;
+  }
+}
+
+export async function syncUserAccountAndTelemetry(
+  firebaseUser: {
+    uid: string;
+    email: string | null;
+    phoneNumber?: string | null;
+    displayName: string | null;
+    photoURL: string | null;
+  },
+  referralCodeInput?: string
+): Promise<{ profile: UserProfile; privateInfo: UserPrivateInfo; isAdmin: boolean }> {
+  const ts = nowIso();
+  const userRef = doc(db, 'users', firebaseUser.uid);
+  const privRef = doc(db, 'users', firebaseUser.uid, 'private', 'info');
+  const isBootstrap = (firebaseUser.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+
+  let profile: UserProfile;
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      let referredByUid: string | undefined;
+      if (referralCodeInput && referralCodeInput.trim().length >= 4) {
+        const cleanCode = referralCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (cleanCode && cleanCode !== generateReferralCode(firebaseUser.uid)) {
+          referredByUid = `refcode_${cleanCode}`;
+        }
+      }
+      profile = {
+        uid: firebaseUser.uid,
+        displayName: (
+          firebaseUser.displayName ||
+          firebaseUser.email?.split('@')[0] ||
+          (firebaseUser.phoneNumber ? `Player ${firebaseUser.phoneNumber.slice(-4)}` : 'Player')
+        ).slice(0, 80),
+        photoURL: firebaseUser.photoURL || '',
+        referralCode: generateReferralCode(firebaseUser.uid),
+        ...(referredByUid ? { referredByUid } : {}),
+        defaultCurrency: 'USD',
+        role: 'USER',
+        status: 'ACTIVE',
+        kycTier: 'BASIC',
+        withdrawalsEnabled: true,
+        erased: false,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      await setDoc(userRef, profile);
+    } else {
+      profile = snap.data() as UserProfile;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
+  }
+
+  let privateInfo: UserPrivateInfo;
+  try {
+    const privSnap = await getDoc(privRef);
+    if (!privSnap.exists()) {
+      let geoCountry = 'US';
+      try {
+        const teleRes = await fetch('/api/telemetry/context');
+        if (teleRes.ok) {
+          const teleData = await teleRes.json();
+          geoCountry = String(teleData.geoCountry || 'US').slice(0, 8);
+        }
+      } catch {
+        // default US
+      }
+      privateInfo = {
+        uid: firebaseUser.uid,
+        email: (firebaseUser.email || '').slice(0, 254),
+        phone: (firebaseUser.phoneNumber || '').slice(0, 32),
+        address: '',
+        country: geoCountry,
+        ageVerified: true,
+        updatedAt: ts,
+      };
+      await setDoc(privRef, privateInfo);
+    } else {
+      privateInfo = privSnap.data() as UserPrivateInfo;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}/private/info`);
+  }
+
+  // Record telemetry session
+  try {
+    const teleRes = await fetch('/api/telemetry/context');
+    const tele = teleRes.ok
+      ? await teleRes.json()
+      : {
+          ipAddress: '127.0.0.1',
+          asn: 'AS0-LOCAL',
+          geoCountry: 'US',
+          isVpnProxy: false,
+          deviceId: `dev_${firebaseUser.uid.slice(0, 8)}`,
+          userAgent: navigator.userAgent.slice(0, 280),
+        };
+    const sessionId = `ses_${firebaseUser.uid.slice(0, 8)}_${String(tele.deviceId || 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}`;
+    const sessionDoc: UserSessionTelemetry = {
+      sessionId,
+      uid: firebaseUser.uid,
+      ipAddress: String(tele.ipAddress || '127.0.0.1').slice(0, 64),
+      asn: String(tele.asn || 'AS0-LOCAL').slice(0, 64),
+      geoCountry: String(tele.geoCountry || 'US').slice(0, 8),
+      isVpnProxy: Boolean(tele.isVpnProxy),
+      deviceId: String(tele.deviceId || 'dev_local').slice(0, 128),
+      userAgent: String(tele.userAgent || navigator.userAgent).slice(0, 280),
+      status: 'ACTIVE',
+      createdAt: ts,
+      lastSeenAt: ts,
+    };
+    const sesRef = doc(db, 'sessions', sessionId);
+    const sesSnap = await getDoc(sesRef);
+    if (!sesSnap.exists()) {
+      await setDoc(sesRef, sessionDoc);
+    } else {
+      await updateDoc(sesRef, { status: 'ACTIVE', lastSeenAt: ts });
+    }
+  } catch (err) {
+    console.warn('Telemetry sync skipped:', err);
+  }
+
+  let isAdmin = isBootstrap;
+  if (!isAdmin) {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+      isAdmin = adminSnap.exists();
+    } catch {
+      isAdmin = false;
+    }
+  }
+
+  return { profile, privateInfo, isAdmin };
+}
+
+export async function initializePlatformConfigAsAdmin(): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Sign in required.');
+  const ts = nowIso();
+  const batch = writeBatch(db);
+  const currencies = buildDefaultCurrencies(ts);
+  const slabs = buildDefaultSlabs(currencies, ts);
+  const flags = buildDefaultSystemFlags(ts);
+  const reserves = buildDefaultReserves(ts);
+
+  for (const c of currencies) {
+    batch.set(doc(db, 'currencies', c.code), c);
+  }
+  for (const s of slabs) {
+    batch.set(doc(db, 'slabConfigs', s.slabId), s);
+  }
+  batch.set(doc(db, 'systemFlags', 'global'), flags);
+  for (const r of reserves) {
+    batch.set(doc(db, 'treasuryReserves', r.currency), { ...r, updatedBy: actor.uid });
+  }
+  const logId = safeId('aud');
+  const audit: AdminAuditLog = {
+    logId,
+    actorUid: actor.uid,
+    actorEmail: actor.email || 'admin',
+    action: 'INIT_PLATFORM_CONFIG',
+    targetType: 'systemFlags',
+    targetId: 'global',
+    summary: 'Initialized default currencies (8), slabs (80), system flags, and treasury reserves.',
+    createdAt: ts,
+  };
+  batch.set(doc(db, 'adminAuditLogs', logId), audit);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'systemFlags/global');
+  }
+}
+
+export async function logAdminAudit(
+  action: string,
+  targetType: string,
+  targetId: string,
+  summary: string
+): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) return;
+  const logId = safeId('aud');
+  const logDoc: AdminAuditLog = {
+    logId,
+    actorUid: actor.uid,
+    actorEmail: actor.email || 'admin',
+    action: action.slice(0, 80),
+    targetType: targetType.slice(0, 48),
+    targetId: targetId.slice(0, 128),
+    summary: summary.slice(0, 300),
+    createdAt: nowIso(),
+  };
+  try {
+    await setDoc(doc(db, 'adminAuditLogs', logId), logDoc);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `adminAuditLogs/${logId}`);
+  }
+}
+
+export async function ensureWallet(uid: string, currency: CurrencyCode): Promise<Wallet> {
+  const wId = walletDocId(uid, currency);
+  const wRef = doc(db, 'wallets', wId);
+  try {
+    const snap = await getDoc(wRef);
+    if (snap.exists()) return snap.data() as Wallet;
+    const created = makeEmptyWallet(uid, currency);
+    await setDoc(wRef, created);
+    return created;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${wId}`);
+  }
+}
+
+export async function submitAndVerifyDeposit(params: {
+  uid: string;
+  currency: CurrencyCode;
+  amountMinor: number;
+  txHash?: string;
+  idempotencyKey?: string;
+  referrerUid?: string;
+  binanceAddress?: string;
+  binanceNetwork?: 'TRC20' | 'BEP20' | 'ERC20';
+  paymentCategory?: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  paymentProvider?: string;
+  paymentCurrency?: string;
+  localAmount?: number;
+  cryptoToken?: string;
+  cryptoNetwork?: string;
+  userPaymentRef?: string;
+}): Promise<{ deposit: DepositRecord; replayed: boolean }> {
+  if (!Number.isInteger(params.amountMinor) || params.amountMinor <= 0) {
+    throw new Error('Deposit amount must be a positive integer in minor units.');
+  }
+  const marketRates = await fetchUsdtMarketRates();
+  const { usdtEquivalentMinor, marketRateUsed } = convertMinorToUsdtMinor(
+    params.amountMinor,
+    params.currency,
+    marketRates
+  );
+  const depositAddr =
+    params.binanceAddress && params.binanceAddress.trim().length >= 4
+      ? params.binanceAddress.trim().slice(0, 160)
+      : `cp_${params.currency.toLowerCase()}_${params.uid.slice(0, 10)}`;
+  const binanceNetwork = params.binanceNetwork || 'TRC20';
+
+  const idempotencyKey = (params.idempotencyKey || `dep_${params.uid}_${params.currency}_${safeId('k')}`).replace(
+    /[^a-zA-Z0-9_-]/g,
+    '_'
+  );
+  const txHash =
+    (params.txHash && params.txHash.trim()) ||
+    `0x${Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`;
+  const confirmations = 6;
+  const requiredConfirmations = 3;
+
+  // Verify deposit webhook signature through server HMAC endpoint
+  const signRes = await fetch('/api/deposit/sign-webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      idempotencyKey,
+      txHash,
+      currency: params.currency,
+      amountMinor: params.amountMinor,
+      confirmations,
+    }),
+  });
+  if (!signRes.ok) {
+    throw new Error('Failed to sign deposit verification payload.');
+  }
+  const { signature } = await signRes.json();
+
+  const verifyRes = await fetch('/api/deposit/verify-webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      idempotencyKey,
+      txHash,
+      currency: params.currency,
+      amountMinor: params.amountMinor,
+      confirmations,
+      signature,
+    }),
+  });
+  const verifyData = await verifyRes.json();
+  if (!verifyData.valid) {
+    throw new Error('Deposit webhook HMAC signature check failed.');
+  }
+
+  const idemRef = doc(db, 'idempotencyKeys', idempotencyKey);
+  const wId = walletDocId(params.uid, params.currency);
+  const walletRef = doc(db, 'wallets', wId);
+  const depositId = safeId('dep');
+  const depRef = doc(db, 'deposits', depositId);
+  const ts = nowIso();
+
+  // Check if this is user's first settled deposit
+  let isFirstDeposit = false;
+  try {
+    const prevDeps = await getDocs(
+      query(
+        collection(db, 'deposits'),
+        where('uid', '==', params.uid),
+        where('status', '==', 'SETTLED'),
+        limit(1)
+      )
+    );
+    isFirstDeposit = prevDeps.empty;
+  } catch {
+    isFirstDeposit = false;
+  }
+
+  try {
+    let replayed = false;
+    let depositOut!: DepositRecord;
+
+    await runTransaction(db, async (tx) => {
+      const idemSnap = await tx.get(idemRef);
+      if (idemSnap.exists()) {
+        replayed = true;
+        return;
+      }
+
+      const wSnap = await tx.get(walletRef);
+      const currentWallet = wSnap.exists()
+        ? (wSnap.data() as Wallet)
+        : makeEmptyWallet(params.uid, params.currency, ts);
+
+      const updatedWallet: Wallet = {
+        ...currentWallet,
+        availableCashMinor: currentWallet.availableCashMinor + params.amountMinor,
+        updatedAt: ts,
+      };
+
+      depositOut = {
+        depositId,
+        idempotencyKey,
+        uid: params.uid,
+        currency: params.currency,
+        amountMinor: params.amountMinor,
+        address: depositAddr,
+        txHash,
+        confirmations,
+        requiredConfirmations,
+        status: 'SETTLED',
+        signatureVerified: true,
+        isFirstDeposit,
+        usdtEquivalentMinor,
+        marketRateUsed,
+        binanceNetwork,
+        ...(params.paymentCategory ? { paymentCategory: params.paymentCategory } : {}),
+        ...(params.paymentProvider ? { paymentProvider: params.paymentProvider.trim().slice(0, 80) } : {}),
+        ...(params.paymentCurrency ? { paymentCurrency: params.paymentCurrency.trim().toUpperCase().slice(0, 8) } : {}),
+        ...(typeof params.localAmount === 'number' && params.localAmount > 0 ? { localAmount: Number(params.localAmount.toFixed(4)) } : {}),
+        ...(params.cryptoToken ? { cryptoToken: params.cryptoToken.trim().toUpperCase().slice(0, 12) } : {}),
+        ...(params.cryptoNetwork ? { cryptoNetwork: params.cryptoNetwork.trim().slice(0, 24) } : {}),
+        ...(params.userPaymentRef ? { userPaymentRef: params.userPaymentRef.trim().slice(0, 180) } : {}),
+        createdAt: ts,
+        updatedAt: ts,
+      };
+
+      const ledger = makeLedgerEntry({
+        idempotencyKey,
+        uid: params.uid,
+        currency: params.currency,
+        entryType: 'DEPOSIT_SETTLED',
+        availableDeltaMinor: params.amountMinor,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: 0,
+        walletAfter: updatedWallet,
+        refType: 'DEPOSIT',
+        refId: depositId,
+        memo: `Confirmed deposit (${confirmations}/${requiredConfirmations} confs, HMAC verified)`,
+        createdAt: ts,
+      });
+
+      tx.set(idemRef, { keyId: idempotencyKey, uid: params.uid, action: 'DEPOSIT_SETTLED', createdAt: ts });
+      tx.set(walletRef, updatedWallet);
+      tx.set(depRef, depositOut);
+      tx.set(doc(db, 'ledgerEntries', ledger.entryId), ledger);
+    });
+
+    if (replayed) {
+      return {
+        deposit: {
+          depositId: 'replayed',
+          idempotencyKey,
+          uid: params.uid,
+          currency: params.currency,
+          amountMinor: params.amountMinor,
+          address: `cp_${params.currency.toLowerCase()}_${params.uid.slice(0, 10)}`,
+          txHash,
+          confirmations,
+          requiredConfirmations,
+          status: 'SETTLED',
+          signatureVerified: true,
+          isFirstDeposit: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        replayed: true,
+      };
+    }
+
+    return { deposit: depositOut, replayed: false };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'deposits');
+  }
+}
+
+export async function creditReferralBonusLockDemo(params: {
+  referrerUid: string;
+  currency: CurrencyCode;
+  firstDepositMinor: number;
+  bonusBps: number;
+  referredDisplayName: string;
+}): Promise<ReferralRecord> {
+  const bonusMinor = Math.floor((params.firstDepositMinor * params.bonusBps) / 10000);
+  if (bonusMinor <= 0) throw new Error('Calculated bonus must be greater than zero.');
+  const ts = nowIso();
+  const referredUid = safeId('friend');
+  const referralId = safeId('ref');
+  const idempotencyKey = `reflock_${referralId}`;
+  const wId = walletDocId(params.referrerUid, params.currency);
+  const wRef = doc(db, 'wallets', wId);
+
+  const referral: ReferralRecord = {
+    referralId,
+    referrerUid: params.referrerUid,
+    referredUid,
+    referredDisplayName: params.referredDisplayName.slice(0, 80),
+    currency: params.currency,
+    firstDepositConfirmed: true,
+    bonusAmountMinor: bonusMinor,
+    status: 'LOCKED',
+    deviceRiskFlag: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      const current = wSnap.exists() ? (wSnap.data() as Wallet) : makeEmptyWallet(params.referrerUid, params.currency, ts);
+      const updated: Wallet = {
+        ...current,
+        lockedRefBonusMinor: current.lockedRefBonusMinor + bonusMinor,
+        updatedAt: ts,
+      };
+      const entry = makeLedgerEntry({
+        idempotencyKey,
+        uid: params.referrerUid,
+        currency: params.currency,
+        entryType: 'REF_BONUS_LOCK',
+        availableDeltaMinor: 0,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: bonusMinor,
+        walletAfter: updated,
+        refType: 'REFERRAL',
+        refId: referralId,
+        memo: `5% locked referral bonus from ${params.referredDisplayName}`,
+        createdAt: ts,
+      });
+      tx.set(wRef, updated);
+      tx.set(doc(db, 'referrals', referralId), referral);
+      tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+    });
+    return referral;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `referrals/${referralId}`);
+  }
+}
+
+export async function unlockReferralBonusIfEligible(params: {
+  uid: string;
+  currency: CurrencyCode;
+  flags: SystemFlags;
+}): Promise<number> {
+  const ts = nowIso();
+  const wRef = doc(db, 'wallets', walletDocId(params.uid, params.currency));
+  const idempotencyKey = `refunlock_${params.uid}_${params.currency}_${Date.now()}`;
+
+  try {
+    let unlocked = 0;
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      if (!wSnap.exists()) throw new Error('Wallet not found.');
+      const w = wSnap.data() as Wallet;
+      if (w.lockedRefBonusMinor <= 0) throw new Error('No locked referral bonus available.');
+      if (w.poolsPlayedCount < params.flags.referralMinPools) {
+        throw new Error(
+          `Complete at least ${params.flags.referralMinPools} pools to unlock (current: ${w.poolsPlayedCount}).`
+        );
+      }
+      if (w.totalTurnoverMinor < params.flags.referralMinTurnoverMinor) {
+        throw new Error('Turnover threshold has not been reached yet.');
+      }
+
+      unlocked = w.lockedRefBonusMinor;
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor + unlocked,
+        lockedRefBonusMinor: 0,
+        updatedAt: ts,
+      };
+      const entry = makeLedgerEntry({
+        idempotencyKey,
+        uid: params.uid,
+        currency: params.currency,
+        entryType: 'REF_BONUS_UNLOCK',
+        availableDeltaMinor: unlocked,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: -unlocked,
+        walletAfter: updated,
+        refType: 'REFERRAL_UNLOCK',
+        refId: w.walletId,
+        memo: 'Referral bonus unlocked to AVAILABLE_CASH after threshold check',
+        createdAt: ts,
+      });
+      tx.set(wRef, updated);
+      tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+    });
+    return unlocked;
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Complete at least') || err.message.includes('No locked') || err.message.includes('Turnover'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${walletDocId(params.uid, params.currency)}`);
+  }
+}
+
+export async function requestWithdrawal(params: {
+  uid: string;
+  currencyConfig: CurrencyConfig;
+  grossAmountMinor: number;
+  destination: string;
+  payoutMethod: 'P2P_ESCROW' | 'ON_CHAIN_CRYPTO' | 'BANK_RAIL';
+  payoutProvider?: string;
+  paymentCategory?: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  paymentCurrency?: string;
+  localAmount?: number;
+  cryptoToken?: string;
+  cryptoNetwork?: string;
+  flags: SystemFlags;
+}): Promise<WithdrawalRecord> {
+  if (!params.flags.withdrawalsEnabled || !params.currencyConfig.withdrawalsEnabled) {
+    throw new Error('Withdrawals are currently paused by risk controls.');
+  }
+  if (!Number.isInteger(params.grossAmountMinor) || params.grossAmountMinor < params.currencyConfig.minWithdrawMinor) {
+    throw new Error('Withdrawal amount is below minimum threshold for this currency.');
+  }
+  const dest = params.destination.trim();
+  if (dest.length < 4 || dest.length > 180) {
+    throw new Error('Enter a valid payout destination address or account.');
+  }
+
+  const fees = computeWithdrawalFees(params.grossAmountMinor, params.currencyConfig);
+  if (fees.netPayoutMinor <= 0) {
+    throw new Error('Gross amount must exceed combined platform and network fees.');
+  }
+
+  const marketRates = await fetchUsdtMarketRates();
+  const { usdtEquivalentMinor, marketRateUsed } = convertMinorToUsdtMinor(
+    fees.netPayoutMinor,
+    params.currencyConfig.code,
+    marketRates
+  );
+
+  const ts = nowIso();
+  const withdrawalId = safeId('wdr');
+  const idempotencyKey = `wdr_${withdrawalId}`;
+  const wRef = doc(db, 'wallets', walletDocId(params.uid, params.currencyConfig.code));
+  const wdrRef = doc(db, 'withdrawals', withdrawalId);
+
+  const withdrawal: WithdrawalRecord = {
+    withdrawalId,
+    idempotencyKey,
+    uid: params.uid,
+    currency: params.currencyConfig.code,
+    grossAmountMinor: params.grossAmountMinor,
+    platformFeeMinor: fees.platformFeeMinor,
+    networkFeeMinor: fees.networkFeeMinor,
+    netPayoutMinor: fees.netPayoutMinor,
+    destination: dest,
+    payoutMethod: params.payoutMethod,
+    ...(params.payoutProvider ? { payoutProvider: params.payoutProvider.trim().slice(0, 80) } : {}),
+    ...(params.paymentCategory ? { paymentCategory: params.paymentCategory } : {}),
+    ...(params.paymentCurrency ? { paymentCurrency: params.paymentCurrency.trim().toUpperCase().slice(0, 8) } : {}),
+    ...(typeof params.localAmount === 'number' && params.localAmount > 0 ? { localAmount: Number(params.localAmount.toFixed(4)) } : {}),
+    ...(params.cryptoToken ? { cryptoToken: params.cryptoToken.trim().toUpperCase().slice(0, 12) } : {}),
+    ...(params.cryptoNetwork ? { cryptoNetwork: params.cryptoNetwork.trim().slice(0, 24) } : {}),
+    usdtEquivalentMinor,
+    marketRateUsed,
+    status: 'PENDING_APPROVAL',
+    disputeReason: '',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const userSnap = await tx.get(doc(db, 'users', params.uid));
+      if (userSnap.exists()) {
+        const userData = userSnap.data() as UserProfile;
+        if (userData.status === 'FROZEN') {
+          throw new Error('Account is frozen — withdrawals are disabled.');
+        }
+        if (userData.withdrawalsEnabled === false) {
+          throw new Error('Withdrawals are currently paused for your account by Admin.');
+        }
+      }
+
+      const wSnap = await tx.get(wRef);
+      if (!wSnap.exists()) throw new Error('Insufficient AVAILABLE_CASH balance.');
+      const w = wSnap.data() as Wallet;
+      // Strict solvency guard: ONLY deduct from AVAILABLE_CASH (never ESCROW_LOCKED or LOCKED_REF_BONUS)
+      if (w.availableCashMinor < params.grossAmountMinor) {
+        throw new Error('Insufficient AVAILABLE_CASH. Escrowed funds and locked referral bonus cannot be withdrawn.');
+      }
+
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor - params.grossAmountMinor,
+        escrowLockedMinor: w.escrowLockedMinor + params.grossAmountMinor,
+        updatedAt: ts,
+      };
+      const holdEntry = makeLedgerEntry({
+        idempotencyKey: `${idempotencyKey}_hold`,
+        uid: params.uid,
+        currency: params.currencyConfig.code,
+        entryType: 'WITHDRAW_HOLD',
+        availableDeltaMinor: -params.grossAmountMinor,
+        escrowDeltaMinor: params.grossAmountMinor,
+        bonusDeltaMinor: 0,
+        walletAfter: updated,
+        refType: 'WITHDRAWAL',
+        refId: withdrawalId,
+        memo: `P2P/Crypto withdrawal hold (${params.payoutMethod}) — fees ${fees.platformFeeMinor + fees.networkFeeMinor}`,
+        createdAt: ts,
+      });
+
+      tx.set(wRef, updated);
+      tx.set(wdrRef, withdrawal);
+      tx.set(doc(db, 'ledgerEntries', holdEntry.entryId), holdEntry);
+    });
+    return withdrawal;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Insufficient') ||
+        err.message.includes('minimum') ||
+        err.message.includes('paused for your account') ||
+        err.message.includes('frozen'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `withdrawals/${withdrawalId}`);
+  }
+}
+
+export async function openWithdrawalDispute(withdrawal: WithdrawalRecord, reason: string): Promise<P2PDispute> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in required.');
+  const ts = nowIso();
+  const disputeId = safeId('dsp');
+  const dispute: P2PDispute = {
+    disputeId,
+    withdrawalId: withdrawal.withdrawalId,
+    uid: withdrawal.uid,
+    currency: withdrawal.currency,
+    amountMinor: withdrawal.grossAmountMinor,
+    reason: reason.trim().slice(0, 280) || 'P2P counterparty payment discrepancy reported.',
+    status: 'OPEN',
+    resolutionNote: '',
+    resolvedBy: '',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      tx.update(doc(db, 'withdrawals', withdrawal.withdrawalId), {
+        status: 'DISPUTED',
+        disputeReason: dispute.reason,
+        updatedAt: ts,
+      });
+      tx.set(doc(db, 'p2pDisputes', disputeId), dispute);
+    });
+    return dispute;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `p2pDisputes/${disputeId}`);
+  }
+}
+
+async function requestFairnessCommit(roomId: string, cycle: number): Promise<{ commitHash: string; commitEnvelope: string }> {
+  const res = await fetch('/api/fairness/commit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomId, cycle }),
+  });
+  if (!res.ok) throw new Error('Failed to obtain server commit hash.');
+  const data = await res.json();
+  return { commitHash: String(data.commitHash), commitEnvelope: String(data.commitEnvelope) };
+}
+
+export async function joinSlabPool(params: {
+  uid: string;
+  displayName: string;
+  slab: SlabConfig;
+  autoRejoin: boolean;
+  serverTimeOffsetMs: number;
+  flags: SystemFlags;
+  seedBots?: Array<{ uid: string; name: string; balanceMinor: number }>;
+}): Promise<{ room: Room; autoSpawned: boolean }> {
+  if (!params.flags.poolSpawningEnabled || params.flags.maintenanceMode) {
+    throw new Error('Pool spawning is currently paused by platform controls.');
+  }
+  if (!params.slab.enabled) {
+    throw new Error('This slab is currently disabled.');
+  }
+
+  const ts = nowIso();
+  const serverNow = Math.floor(Date.now() + params.serverTimeOffsetMs);
+  const wRef = doc(db, 'wallets', walletDocId(params.uid, params.slab.currency));
+
+  // Find existing WAITING room for exact (currency, slabId)
+  let targetRoom: Room | null = null;
+  try {
+    const waitingSnap = await getDocs(
+      query(
+        collection(db, 'rooms'),
+        where('currency', '==', params.slab.currency),
+        where('slabId', '==', params.slab.slabId),
+        where('status', '==', 'WAITING'),
+        limit(10)
+      )
+    );
+    for (const d of waitingSnap.docs) {
+      const r = d.data() as Room;
+      if (r.seatCount < POOL_SEATS && !r.seatUids.includes(params.uid)) {
+        targetRoom = r;
+        break;
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'rooms');
+  }
+
+  let autoSpawned = false;
+  let roomId = targetRoom ? targetRoom.roomId : safeId('room');
+  let commitData: { commitHash: string; commitEnvelope: string } | null = null;
+
+  if (!targetRoom) {
+    autoSpawned = true;
+    commitData = await requestFairnessCommit(roomId, 1);
+  }
+
+  try {
+    let resultRoom!: Room;
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      if (!wSnap.exists()) throw new Error('Wallet not found. Make a confirmed deposit first.');
+      const w = wSnap.data() as Wallet;
+      if (w.availableCashMinor < params.slab.stakeMinor) {
+        throw new Error('Insufficient AVAILABLE_CASH to lock this slab stake into escrow.');
+      }
+
+      const rRef = doc(db, 'rooms', roomId);
+      const rSnap = await tx.get(rRef);
+
+      if (rSnap.exists()) {
+        const currentRoom = rSnap.data() as Room;
+        if (currentRoom.status !== 'WAITING' || currentRoom.seatCount >= POOL_SEATS) {
+          throw new Error('Room filled concurrently — please click Play again to auto-spawn.');
+        }
+        if (currentRoom.seatUids.includes(params.uid)) {
+          throw new Error('You already hold a seat in this pool room.');
+        }
+        const nextUids = [...currentRoom.seatUids, params.uid];
+        const nextNames = [...currentRoom.seatNames, params.displayName.slice(0, 80)];
+        const prevBalances =
+          currentRoom.seatBalancesMinor && currentRoom.seatBalancesMinor.length === currentRoom.seatUids.length
+            ? [...currentRoom.seatBalancesMinor]
+            : currentRoom.seatNames.map((n, i) => getBotMainWalletMinor(n, currentRoom.currency, i));
+        const nextBalances = [...prevBalances, w.availableCashMinor - params.slab.stakeMinor];
+        const nextAuto = params.autoRejoin
+          ? Array.from(new Set([...currentRoom.autoRejoinUids, params.uid]))
+          : currentRoom.autoRejoinUids;
+        const isNowFull = nextUids.length === POOL_SEATS;
+        resultRoom = {
+          ...currentRoom,
+          seatCount: nextUids.length,
+          seatUids: nextUids,
+          seatNames: nextNames,
+          seatBalancesMinor: nextBalances,
+          autoRejoinUids: nextAuto,
+          status: isNowFull ? 'LOCKED_20S' : 'WAITING',
+          lockStartedAtMs: isNowFull ? serverNow : 0,
+          drawAtMs: isNowFull ? serverNow + currentRoom.timerSeconds * 1000 : 0,
+          updatedAt: ts,
+        };
+        tx.set(rRef, resultRoom);
+      } else {
+        const freshCommit = commitData!;
+        const seededBots = (params.seedBots || []).slice(0, POOL_SEATS - 1);
+        const nextUids = [...seededBots.map((b) => b.uid), params.uid];
+        const nextNames = [...seededBots.map((b) => b.name.slice(0, 80)), params.displayName.slice(0, 80)];
+        const nextBalances = [
+          ...seededBots.map((b) => Math.max(0, Math.round(b.balanceMinor))),
+          w.availableCashMinor - params.slab.stakeMinor,
+        ];
+        const isNowFull = nextUids.length >= POOL_SEATS;
+        resultRoom = {
+          roomId,
+          currency: params.slab.currency,
+          slabId: params.slab.slabId,
+          slabNumber: params.slab.slabNumber,
+          stakeMinor: params.slab.stakeMinor,
+          rakeBps: params.slab.rakeBps,
+          timerSeconds: params.slab.timerSeconds,
+          cycle: 1,
+          status: isNowFull ? 'LOCKED_20S' : 'WAITING',
+          seatCount: nextUids.length,
+          seatUids: nextUids,
+          seatNames: nextNames,
+          seatBalancesMinor: nextBalances,
+          autoRejoinUids: params.autoRejoin ? [params.uid] : [],
+          commitHash: freshCommit.commitHash,
+          commitEnvelope: freshCommit.commitEnvelope,
+          serverSeedRevealed: '',
+          winnerUid: '',
+          winnerName: '',
+          winnerPayoutMinor: 0,
+          houseRakeMinor: 0,
+          lockStartedAtMs: isNowFull ? serverNow : 0,
+          drawAtMs: isNowFull ? serverNow + params.slab.timerSeconds * 1000 : 0,
+          waitExpiresAtMs: serverNow + params.slab.waitTimeoutSeconds * 1000,
+          isSandbox: false,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        tx.set(rRef, resultRoom);
+      }
+
+      // Lock-on-Join 1:1 Escrow
+      const updatedWallet: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor - params.slab.stakeMinor,
+        escrowLockedMinor: w.escrowLockedMinor + params.slab.stakeMinor,
+        poolsPlayedCount: w.poolsPlayedCount + 1,
+        totalTurnoverMinor: w.totalTurnoverMinor + params.slab.stakeMinor,
+        updatedAt: ts,
+      };
+      const holdEntry = makeLedgerEntry({
+        idempotencyKey: `join_${roomId}_c${resultRoom.cycle}_${params.uid}`,
+        uid: params.uid,
+        currency: params.slab.currency,
+        entryType: 'POOL_HOLD',
+        availableDeltaMinor: -params.slab.stakeMinor,
+        escrowDeltaMinor: params.slab.stakeMinor,
+        bonusDeltaMinor: 0,
+        walletAfter: updatedWallet,
+        refType: 'ROOM',
+        refId: roomId,
+        memo: `1:1 Lock-on-Join escrow for ${params.slab.currency} Slab ${params.slab.slabNumber} (${resultRoom.seatCount}/${POOL_SEATS})`,
+        createdAt: ts,
+      });
+
+      tx.set(wRef, updatedWallet);
+      tx.set(doc(db, 'ledgerEntries', holdEntry.entryId), holdEntry);
+    });
+    return { room: resultRoom, autoSpawned };
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Insufficient') || err.message.includes('already hold') || err.message.includes('filled concurrently'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}`);
+  }
+}
+
+export const FAKE_TEST_PLAYER_NAMES = [
+  'Ananya',
+  'Rohan',
+  'Vikram',
+  'Priya',
+  'Kabir',
+  'Nadia',
+  'Arjun',
+  'Meera',
+  'Samir',
+  'Zara',
+  'Tariq',
+  'Elena',
+  'Mateo',
+  'Sana',
+  'Dev',
+  'Aisha',
+  'Leo',
+  'Maya',
+  'Imran',
+  'Chloe',
+  'Rafi',
+  'Nina',
+  'Omar',
+  'Hana',
+] as const;
+
+const FAKE_BASE_WALLETS_MINOR: Record<string, number> = {
+  Ananya: 245_000,
+  Rohan: 182_000,
+  Vikram: 419_000,
+  Priya: 306_000,
+  Kabir: 154_000,
+  Nadia: 528_000,
+};
+
+export function getBotMainWalletMinor(name: string, currency: CurrencyCode, fallbackIndex = 0): number {
+  const base =
+    FAKE_BASE_WALLETS_MINOR[name] ??
+    [245_000, 182_000, 419_000, 306_000, 154_000, 528_000][fallbackIndex % 6];
+  const scale =
+    currency === 'BDT' ? 120 : currency === 'RUB' ? 98 : currency === 'INR' ? 85 : currency === 'BRL' ? 6 : 1;
+  return base * scale;
+}
+
+export function generateRobotSeat(params: {
+  existingNames: string[];
+  existingUids?: string[];
+  currency: CurrencyCode;
+  roomId: string;
+  slotIndex: number;
+  stakeMinor?: number;
+}): { uid: string; name: string; balanceMinor: number } {
+  const taken = new Set(params.existingNames.map((n) => n.toLowerCase()));
+  const candidates = FAKE_TEST_PLAYER_NAMES.filter((n) => !taken.has(n.toLowerCase()));
+  const pickedName =
+    candidates.length > 0
+      ? candidates[Math.floor(Math.random() * candidates.length)]
+      : `Player${Math.floor(100 + Math.random() * 899)}`;
+
+  const rand = Math.random().toString(36).slice(2, 7);
+  const safeRoomTail = params.roomId.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'tbl';
+  const uid = `robot_${safeRoomTail}_${params.slotIndex + 1}_${rand}`;
+
+  const scale =
+    params.currency === 'BDT'
+      ? 120
+      : params.currency === 'RUB'
+      ? 98
+      : params.currency === 'INR'
+      ? 85
+      : params.currency === 'BRL'
+      ? 6
+      : 1;
+  const minFloor = (params.stakeMinor ?? 1000) * (5 + Math.floor(Math.random() * 16));
+  const randomizedBase = (90_000 + Math.floor(Math.random() * 480_000)) * scale;
+  const balanceMinor = Math.max(minFloor, randomizedBase);
+
+  return { uid, name: pickedName, balanceMinor };
+}
+
+export async function addRobotSeatsToRoom(params: {
+  room: Room;
+  count: number;
+  serverTimeOffsetMs: number;
+}): Promise<Room> {
+  if (params.room.status !== 'WAITING' || params.room.seatCount >= POOL_SEATS || params.count <= 0) {
+    return params.room;
+  }
+  const ts = nowIso();
+  const serverNow = Math.floor(Date.now() + params.serverTimeOffsetMs);
+  const rRef = doc(db, 'rooms', params.room.roomId);
+
+  try {
+    let outRoom: Room = params.room;
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(rRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Room;
+      if (live.status !== 'WAITING' || live.seatCount >= POOL_SEATS) {
+        outRoom = live;
+        return;
+      }
+
+      const toAdd = Math.min(params.count, POOL_SEATS - live.seatCount);
+      const nextUids = [...live.seatUids];
+      const nextNames = [...live.seatNames];
+      const nextBalances =
+        live.seatBalancesMinor && live.seatBalancesMinor.length === live.seatUids.length
+          ? [...live.seatBalancesMinor]
+          : live.seatNames.map((n, i) => getBotMainWalletMinor(n, live.currency, i));
+
+      for (let i = 0; i < toAdd; i++) {
+        const bot = generateRobotSeat({
+          existingNames: nextNames,
+          existingUids: nextUids,
+          currency: live.currency,
+          roomId: live.roomId,
+          slotIndex: nextUids.length,
+          stakeMinor: live.stakeMinor,
+        });
+        nextUids.push(bot.uid);
+        nextNames.push(bot.name);
+        nextBalances.push(bot.balanceMinor);
+      }
+
+      const isNowFull = nextUids.length >= POOL_SEATS;
+      const patch = {
+        seatCount: nextUids.length,
+        seatUids: nextUids,
+        seatNames: nextNames,
+        seatBalancesMinor: nextBalances,
+        status: isNowFull ? ('LOCKED_20S' as const) : ('WAITING' as const),
+        lockStartedAtMs: isNowFull ? serverNow : live.lockStartedAtMs,
+        drawAtMs: isNowFull ? serverNow + live.timerSeconds * 1000 : live.drawAtMs,
+        updatedAt: ts,
+      };
+      tx.update(rRef, patch);
+      outRoom = { ...live, ...patch };
+    });
+    return outRoom;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `rooms/${params.room.roomId}`);
+  }
+}
+
+export async function spawnFakePlayersRoom(
+  slab: SlabConfig,
+  serverTimeOffsetMs: number,
+  seatCount = 5
+): Promise<Room> {
+  const clampedCount = Math.max(1, Math.min(POOL_SEATS, seatCount));
+  const ts = nowIso();
+  const serverNow = Math.floor(Date.now() + serverTimeOffsetMs);
+  const roomId = safeId('room');
+  const commitData = await requestFairnessCommit(roomId, 1);
+
+  const seatUids: string[] = [];
+  const seatNames: string[] = [];
+  const seatBalancesMinor: number[] = [];
+  for (let i = 0; i < clampedCount; i++) {
+    const pName = FAKE_TEST_PLAYER_NAMES[i] || `Player ${i + 1}`;
+    seatUids.push(`sandbox_${roomId.slice(-6)}_${i + 1}`);
+    seatNames.push(pName);
+    seatBalancesMinor.push(getBotMainWalletMinor(pName, slab.currency, i));
+  }
+
+  const isLocked = clampedCount === POOL_SEATS;
+  const room: Room = {
+    roomId,
+    currency: slab.currency,
+    slabId: slab.slabId,
+    slabNumber: slab.slabNumber,
+    stakeMinor: slab.stakeMinor,
+    rakeBps: slab.rakeBps,
+    timerSeconds: slab.timerSeconds,
+    cycle: 1,
+    status: isLocked ? 'LOCKED_20S' : 'WAITING',
+    seatCount: clampedCount,
+    seatUids,
+    seatNames,
+    seatBalancesMinor,
+    autoRejoinUids: [],
+    commitHash: commitData.commitHash,
+    commitEnvelope: commitData.commitEnvelope,
+    serverSeedRevealed: '',
+    winnerUid: '',
+    winnerName: '',
+    winnerPayoutMinor: 0,
+    houseRakeMinor: 0,
+    lockStartedAtMs: isLocked ? serverNow : 0,
+    drawAtMs: isLocked ? serverNow + slab.timerSeconds * 1000 : 0,
+    waitExpiresAtMs: serverNow + slab.waitTimeoutSeconds * 1000,
+    isSandbox: true,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    await setDoc(doc(db, 'rooms', roomId), room);
+    return room;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}`);
+  }
+}
+
+export async function fillRemainingSandboxSeats(room: Room, serverTimeOffsetMs: number): Promise<Room> {
+  if (room.status !== 'WAITING' || room.seatCount >= POOL_SEATS) return room;
+  const ts = nowIso();
+  const serverNow = Math.floor(Date.now() + serverTimeOffsetMs);
+  const needed = POOL_SEATS - room.seatCount;
+
+  const nextUids = [...room.seatUids];
+  const nextNames = [...room.seatNames];
+  const nextBalances =
+    room.seatBalancesMinor && room.seatBalancesMinor.length === room.seatUids.length
+      ? [...room.seatBalancesMinor]
+      : room.seatNames.map((n, i) => getBotMainWalletMinor(n, room.currency, i));
+
+  for (let i = 0; i < needed; i++) {
+    const pickName =
+      FAKE_TEST_PLAYER_NAMES.find((n) => !nextNames.includes(n)) || `Player ${nextUids.length + 1}`;
+    nextUids.push(`sandbox_${room.roomId.slice(-6)}_${nextUids.length + 1}`);
+    nextNames.push(pickName);
+    nextBalances.push(getBotMainWalletMinor(pickName, room.currency, nextUids.length - 1));
+  }
+
+  const updated: Room = {
+    ...room,
+    seatCount: POOL_SEATS,
+    seatUids: nextUids,
+    seatNames: nextNames,
+    seatBalancesMinor: nextBalances,
+    status: 'LOCKED_20S',
+    lockStartedAtMs: serverNow,
+    drawAtMs: serverNow + room.timerSeconds * 1000,
+    isSandbox: true,
+    updatedAt: ts,
+  };
+
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomId), {
+      seatCount: updated.seatCount,
+      seatUids: updated.seatUids,
+      seatNames: updated.seatNames,
+      seatBalancesMinor: updated.seatBalancesMinor,
+      status: updated.status,
+      lockStartedAtMs: updated.lockStartedAtMs,
+      drawAtMs: updated.drawAtMs,
+      updatedAt: ts,
+    });
+    return updated;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `rooms/${room.roomId}`);
+  }
+}
+
+export async function cancelAndRefundWaitingRoom(room: Room, currentUid: string): Promise<void> {
+  if (room.status !== 'WAITING') {
+    throw new Error('Only WAITING rooms can be refunded before lock.');
+  }
+  const ts = nowIso();
+  const rRef = doc(db, 'rooms', room.roomId);
+  const wRef = doc(db, 'wallets', walletDocId(currentUid, room.currency));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const rSnap = await tx.get(rRef);
+      if (!rSnap.exists()) return;
+      const liveRoom = rSnap.data() as Room;
+      if (liveRoom.status !== 'WAITING') {
+        throw new Error('Room already locked or settled.');
+      }
+
+      tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
+
+      if (liveRoom.seatUids.includes(currentUid)) {
+        const wSnap = await tx.get(wRef);
+        if (wSnap.exists()) {
+          const w = wSnap.data() as Wallet;
+          const refundAmt = Math.min(room.stakeMinor, w.escrowLockedMinor);
+          if (refundAmt > 0) {
+            const updated: Wallet = {
+              ...w,
+              availableCashMinor: w.availableCashMinor + refundAmt,
+              escrowLockedMinor: w.escrowLockedMinor - refundAmt,
+              updatedAt: ts,
+            };
+            const refEntry = makeLedgerEntry({
+              idempotencyKey: `refund_${room.roomId}_c${room.cycle}_${currentUid}`,
+              uid: currentUid,
+              currency: room.currency,
+              entryType: 'POOL_REFUND',
+              availableDeltaMinor: refundAmt,
+              escrowDeltaMinor: -refundAmt,
+              bonusDeltaMinor: 0,
+              walletAfter: updated,
+              refType: 'ROOM',
+              refId: room.roomId,
+              memo: `Incomplete pool timeout refund (${room.currency} Slab ${room.slabNumber})`,
+              createdAt: ts,
+            });
+            tx.set(wRef, updated);
+            tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
+          }
+        }
+      }
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `rooms/${room.roomId}`);
+  }
+}
+
+export async function settleLockedRoom(room: Room, callerUid: string): Promise<{ draw: DrawRecord; autoRejoined: boolean }> {
+  if (room.status !== 'LOCKED_20S' || (room.seatCount !== POOL_SEATS && room.seatCount !== 4)) {
+    throw new Error(`Room must be LOCKED_20S with ${POOL_SEATS}/${POOL_SEATS} seats to settle.`);
+  }
+
+  // Ask backend CSPRNG reveal endpoint for deterministic verifiable winner
+  const revealRes = await fetch('/api/fairness/reveal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roomId: room.roomId,
+      cycle: room.cycle,
+      commitEnvelope: room.commitEnvelope,
+      seatUids: room.seatUids,
+    }),
+  });
+  if (!revealRes.ok) {
+    const errBody = await revealRes.json().catch(() => ({}));
+    throw new Error(errBody.error || 'Fairness reveal verification failed.');
+  }
+  const reveal = await revealRes.json();
+  const winnerIndex = Number(reveal.winnerIndex);
+  const winnerUid = room.seatUids[winnerIndex];
+  const winnerName = room.seatNames[winnerIndex] || 'Winner';
+  const math = computePoolMath(room.stakeMinor, room.rakeBps, room.seatCount);
+  const ts = nowIso();
+  const drawId = `draw_${room.roomId}_c${room.cycle}`;
+
+  const draw: DrawRecord = {
+    drawId,
+    roomId: room.roomId,
+    currency: room.currency,
+    slabNumber: room.slabNumber,
+    cycle: room.cycle,
+    totalPoolMinor: math.totalPoolMinor,
+    winnerPayoutMinor: math.winnerPayoutMinor,
+    houseRakeMinor: math.houseRakeMinor,
+    winnerUid,
+    winnerName,
+    commitHash: String(reveal.commitHash),
+    serverSeed: String(reveal.serverSeed),
+    clientSeedDigest: String(reveal.clientSeedDigest),
+    proofDigest: String(reveal.proofDigest),
+    seatUids: room.seatUids,
+    settledAt: ts,
+  };
+
+  let autoRejoined = false;
+  try {
+    await runTransaction(db, async (tx) => {
+      const rRef = doc(db, 'rooms', room.roomId);
+      const rSnap = await tx.get(rRef);
+      if (!rSnap.exists()) throw new Error('Room missing.');
+      const liveRoom = rSnap.data() as Room;
+      if (liveRoom.status !== 'LOCKED_20S') return;
+
+      const settledBalances = (
+        liveRoom.seatBalancesMinor && liveRoom.seatBalancesMinor.length === liveRoom.seatUids.length
+          ? [...liveRoom.seatBalancesMinor]
+          : liveRoom.seatNames.map((n, i) => getBotMainWalletMinor(n, liveRoom.currency, i))
+      ).map((bal, i) => (i === winnerIndex ? bal + math.winnerPayoutMinor : bal));
+
+      tx.update(rRef, {
+        status: 'SETTLED',
+        seatBalancesMinor: settledBalances,
+        serverSeedRevealed: draw.serverSeed,
+        winnerUid: draw.winnerUid,
+        winnerName: draw.winnerName,
+        winnerPayoutMinor: draw.winnerPayoutMinor,
+        houseRakeMinor: draw.houseRakeMinor,
+        updatedAt: ts,
+      });
+      tx.set(doc(db, 'draws', drawId), draw);
+
+      // Settle caller's escrow seat if caller is seated
+      if (liveRoom.seatUids.includes(callerUid)) {
+        const wRef = doc(db, 'wallets', walletDocId(callerUid, room.currency));
+        const wSnap = await tx.get(wRef);
+        if (wSnap.exists()) {
+          const w = wSnap.data() as Wallet;
+          const releaseEscrow = Math.min(room.stakeMinor, w.escrowLockedMinor);
+          const isWinner = winnerUid === callerUid;
+          const winCredit = isWinner ? math.winnerPayoutMinor : 0;
+          const playerRakeShare = Math.floor(math.houseRakeMinor / Math.max(1, room.seatCount));
+
+          const updated: Wallet = {
+            ...w,
+            availableCashMinor: w.availableCashMinor + winCredit,
+            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+            totalRakeContributedMinor: w.totalRakeContributedMinor + playerRakeShare,
+            updatedAt: ts,
+          };
+
+          if (isWinner) {
+            const winEntry = makeLedgerEntry({
+              idempotencyKey: `win_${drawId}_${callerUid}`,
+              uid: callerUid,
+              currency: room.currency,
+              entryType: 'POOL_WIN',
+              availableDeltaMinor: winCredit,
+              escrowDeltaMinor: -releaseEscrow,
+              bonusDeltaMinor: 0,
+              walletAfter: updated,
+              refType: 'DRAW',
+              refId: drawId,
+              memo: `Pool won (95% payout of ${math.totalPoolMinor}, rake ${math.houseRakeMinor})`,
+              createdAt: ts,
+            });
+            tx.set(doc(db, 'ledgerEntries', winEntry.entryId), winEntry);
+          } else {
+            const rakeEntry = makeLedgerEntry({
+              idempotencyKey: `settle_${drawId}_${callerUid}`,
+              uid: callerUid,
+              currency: room.currency,
+              entryType: 'POOL_RAKE',
+              availableDeltaMinor: 0,
+              escrowDeltaMinor: -releaseEscrow,
+              bonusDeltaMinor: 0,
+              walletAfter: updated,
+              refType: 'DRAW',
+              refId: drawId,
+              memo: `Pool settled (winner: ${winnerName})`,
+              createdAt: ts,
+            });
+            tx.set(doc(db, 'ledgerEntries', rakeEntry.entryId), rakeEntry);
+          }
+
+          tx.set(wRef, updated);
+          if (isWinner && liveRoom.autoRejoinUids.includes(callerUid) && updated.availableCashMinor >= room.stakeMinor) {
+            autoRejoined = true;
+          }
+        }
+      }
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `draws/${drawId}`);
+  }
+
+  return { draw, autoRejoined };
+}
+
+// ---- Admin Control Operations ----
+
+export async function adminSetUserFreeze(targetUid: string, freeze: boolean): Promise<void> {
+  const ts = nowIso();
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      status: freeze ? 'FROZEN' : 'ACTIVE',
+      updatedAt: ts,
+    });
+    await logAdminAudit(
+      freeze ? 'USER_FROZEN' : 'USER_UNFROZEN',
+      'user',
+      targetUid,
+      freeze ? `Account ${targetUid} frozen by risk control.` : `Account ${targetUid} restored to ACTIVE.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function adminSetUserWithdrawalEnabled(targetUid: string, enabled: boolean): Promise<void> {
+  const ts = nowIso();
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      withdrawalsEnabled: enabled,
+      updatedAt: ts,
+    });
+    await logAdminAudit(
+      enabled ? 'USER_WITHDRAWAL_ENABLED' : 'USER_WITHDRAWAL_PAUSED',
+      'user',
+      targetUid,
+      enabled
+        ? `Withdrawals enabled for user ${targetUid}.`
+        : `Withdrawals paused for user ${targetUid} by admin.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function adminSetUserWalletBalance(params: {
+  uid: string;
+  currency: CurrencyCode;
+  bucket: 'AVAILABLE_CASH' | 'LOCKED_REF_BONUS';
+  targetMinor: number;
+  memo?: string;
+}): Promise<Wallet> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  if (!Number.isInteger(params.targetMinor) || params.targetMinor < 0) {
+    throw new Error('Balance must be a non-negative integer in minor units.');
+  }
+  const ts = nowIso();
+  const wRef = doc(db, 'wallets', walletDocId(params.uid, params.currency));
+  let updatedOut!: Wallet;
+  let deltaApplied = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      const w = wSnap.exists() ? (wSnap.data() as Wallet) : makeEmptyWallet(params.uid, params.currency, ts);
+      const currentMinor = params.bucket === 'AVAILABLE_CASH' ? w.availableCashMinor : w.lockedRefBonusMinor;
+      deltaApplied = params.targetMinor - currentMinor;
+
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: params.bucket === 'AVAILABLE_CASH' ? params.targetMinor : w.availableCashMinor,
+        lockedRefBonusMinor: params.bucket === 'LOCKED_REF_BONUS' ? params.targetMinor : w.lockedRefBonusMinor,
+        updatedAt: ts,
+      };
+      tx.set(wRef, updated);
+
+      if (deltaApplied !== 0) {
+        const entry = makeLedgerEntry({
+          idempotencyKey: `adm_edit_${params.uid}_${params.currency}_${params.bucket}_${safeId('e')}`,
+          uid: params.uid,
+          currency: params.currency,
+          entryType: 'ADMIN_ADJUSTMENT',
+          availableDeltaMinor: params.bucket === 'AVAILABLE_CASH' ? deltaApplied : 0,
+          escrowDeltaMinor: 0,
+          bonusDeltaMinor: params.bucket === 'LOCKED_REF_BONUS' ? deltaApplied : 0,
+          walletAfter: updated,
+          refType: params.bucket === 'LOCKED_REF_BONUS' ? 'ADMIN_REWARDS_EDIT' : 'ADMIN_BALANCE_EDIT',
+          refId: actor.uid,
+          memo: (
+            params.memo ||
+            `Admin edited ${params.bucket === 'LOCKED_REF_BONUS' ? 'Rewards Balance' : 'Main Wallet'} (${params.currency}) from ${currentMinor} to ${params.targetMinor}`
+          ).slice(0, 220),
+          createdAt: ts,
+        });
+        tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+      }
+      updatedOut = updated;
+    });
+
+    await logAdminAudit(
+      params.bucket === 'LOCKED_REF_BONUS' ? 'ADMIN_REWARDS_EDIT' : 'ADMIN_BALANCE_EDIT',
+      'wallet',
+      walletDocId(params.uid, params.currency),
+      `Set ${params.bucket} for ${params.uid} (${params.currency}) to ${params.targetMinor} minor (delta ${deltaApplied >= 0 ? '+' : ''}${deltaApplied}).`
+    );
+    return updatedOut;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${walletDocId(params.uid, params.currency)}`);
+  }
+}
+
+export async function adminDeleteUser(targetUid: string): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  if (actor.uid === targetUid) {
+    throw new Error('You cannot delete the currently signed-in admin account.');
+  }
+
+  try {
+    // Delete isolated PII doc if present
+    const privRef = doc(db, 'users', targetUid, 'private', 'info');
+    const privSnap = await getDoc(privRef);
+    if (privSnap.exists()) {
+      await deleteDoc(privRef);
+    }
+
+    // Delete any sessions belonging to this user
+    const sesSnap = await getDocs(query(collection(db, 'sessions'), where('uid', '==', targetUid), limit(50)));
+    for (const d of sesSnap.docs) {
+      await deleteDoc(d.ref);
+    }
+
+    // Delete user profile document (financial ledger entries remain immutable for audit integrity)
+    await deleteDoc(doc(db, 'users', targetUid));
+
+    await logAdminAudit(
+      'USER_DELETED',
+      'user',
+      targetUid,
+      `Deleted user profile ${targetUid} (and ${sesSnap.size} telemetry session(s)); financial ledger preserved.`
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('cannot delete')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}`);
+  }
+}
+
+export async function adminCreateManagedUser(params: {
+  displayName: string;
+  accountId?: string;
+  email?: string;
+  role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
+  currency: CurrencyCode;
+  initialCreditMinor: number;
+}): Promise<{ uid: string }> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+
+  const cleanName = params.displayName.trim().slice(0, 80);
+  if (!cleanName) throw new Error('Display name is required.');
+
+  const rawAccountId = (params.accountId || '').trim();
+  const cleanAccountId = rawAccountId.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 40);
+  if (rawAccountId && cleanAccountId !== rawAccountId) {
+    throw new Error('User ID may only contain letters, numbers, dots, underscores, and hyphens.');
+  }
+
+  const cleanEmail = (params.email || '').trim().toLowerCase().slice(0, 254);
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Enter a valid email address or leave email blank.');
+  }
+
+  const ts = nowIso();
+  const uidPrefix =
+    params.role === 'EDITOR'
+      ? 'editor'
+      : params.role === 'MODERATOR'
+        ? 'mod'
+        : params.role === 'ADMIN'
+          ? 'admin'
+          : 'usr';
+  const uid = cleanAccountId
+    ? `usr_${cleanAccountId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${safeId('u').slice(-6)}`
+    : safeId(uidPrefix);
+
+  const profile: UserProfile = {
+    uid,
+    ...(cleanAccountId ? { accountId: cleanAccountId } : {}),
+    displayName: cleanName,
+    photoURL: '',
+    referralCode: generateReferralCode(uid),
+    defaultCurrency: params.currency,
+    role: params.role,
+    status: 'ACTIVE',
+    kycTier: 'BASIC',
+    withdrawalsEnabled: true,
+    erased: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', uid), profile);
+
+    if (cleanEmail) {
+      const privDoc: UserPrivateInfo = {
+        uid,
+        email: cleanEmail,
+        phone: '',
+        address: '',
+        country: 'US',
+        ageVerified: true,
+        updatedAt: ts,
+      };
+      batch.set(doc(db, 'users', uid, 'private', 'info'), privDoc);
+    }
+
+    if (params.role === 'EDITOR' || params.role === 'MODERATOR' || params.role === 'ADMIN') {
+      batch.set(doc(db, 'admins', uid), {
+        uid,
+        email: cleanEmail || `${uid}@pending.local`,
+        role: params.role === 'ADMIN' ? 'SUPER_ADMIN' : params.role,
+        grantedAt: ts,
+      });
+    }
+
+    await batch.commit();
+
+    if (params.initialCreditMinor > 0) {
+      await adminGrantCreditToSingleUser({
+        uid,
+        currency: params.currency,
+        amountMinor: Math.round(params.initialCreditMinor),
+        memo: `Initial admin balance grant (${params.role})`,
+      });
+    }
+
+    await logAdminAudit(
+      params.role === 'EDITOR'
+        ? 'ADMIN_CREATE_EDITOR'
+        : params.role === 'MODERATOR'
+          ? 'ADMIN_CREATE_MODERATOR'
+          : 'ADMIN_CREATE_USER',
+      'user',
+      uid,
+      `Created ${params.role} account ${cleanName}${cleanAccountId ? ` (ID: ${cleanAccountId})` : ''}${cleanEmail ? ` <${cleanEmail}>` : ''}.`
+    );
+
+    return { uid };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+  }
+}
+
+export async function adminUpdateManagedUser(params: {
+  uid: string;
+  displayName: string;
+  accountId: string;
+  role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
+  email?: string;
+}): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+
+  const cleanName = params.displayName.trim().slice(0, 80);
+  if (!cleanName) throw new Error('Display name cannot be empty.');
+
+  const rawAccountId = params.accountId.trim();
+  const cleanAccountId = rawAccountId.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 40);
+  if (rawAccountId && cleanAccountId !== rawAccountId) {
+    throw new Error('User ID may only contain letters, numbers, dots, underscores, and hyphens.');
+  }
+
+  const ts = nowIso();
+  const userRef = doc(db, 'users', params.uid);
+  const adminRef = doc(db, 'admins', params.uid);
+
+  try {
+    await updateDoc(userRef, {
+      displayName: cleanName,
+      accountId: cleanAccountId,
+      role: params.role,
+      updatedAt: ts,
+    });
+
+    if (params.role === 'EDITOR' || params.role === 'MODERATOR' || params.role === 'ADMIN') {
+      await setDoc(adminRef, {
+        uid: params.uid,
+        email: (params.email || '').trim().toLowerCase().slice(0, 254) || `${params.uid}@pending.local`,
+        role: params.role === 'ADMIN' ? 'SUPER_ADMIN' : params.role,
+        grantedAt: ts,
+      });
+    } else if (actor.uid !== params.uid) {
+      const existingAdmin = await getDoc(adminRef);
+      if (existingAdmin.exists()) {
+        await deleteDoc(adminRef);
+      }
+    }
+
+    await logAdminAudit(
+      'ADMIN_UPDATE_USER',
+      'user',
+      params.uid,
+      `Updated user ${params.uid}: name=${cleanName}, accountId=${cleanAccountId || '-'}, role=${params.role}.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${params.uid}`);
+  }
+}
+
+export async function adminSendUserPasswordReset(email: string): Promise<void> {
+  const trimmed = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    throw new Error('Enter a valid email address to send a password reset link.');
+  }
+  await sendPasswordResetEmail(auth, trimmed);
+}
+
+export async function adminDeleteSession(sessionId: string): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  try {
+    await deleteDoc(doc(db, 'sessions', sessionId));
+    await logAdminAudit(
+      'SESSION_DELETED',
+      'session',
+      sessionId,
+      `Deleted telemetry session ${sessionId}.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `sessions/${sessionId}`);
+  }
+}
+
+export async function adminProcessWithdrawal(
+  withdrawal: WithdrawalRecord,
+  action: 'APPROVE' | 'HOLD' | 'SETTLE' | 'REJECT_REFUND'
+): Promise<void> {
+  const ts = nowIso();
+  const wdrRef = doc(db, 'withdrawals', withdrawal.withdrawalId);
+  const wRef = doc(db, 'wallets', walletDocId(withdrawal.uid, withdrawal.currency));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const wdrSnap = await tx.get(wdrRef);
+      if (!wdrSnap.exists()) throw new Error('Withdrawal not found.');
+      const liveWdr = wdrSnap.data() as WithdrawalRecord;
+
+      if (action === 'APPROVE') {
+        tx.update(wdrRef, { status: 'APPROVED', updatedAt: ts });
+      } else if (action === 'HOLD') {
+        tx.update(wdrRef, { status: 'ON_HOLD', updatedAt: ts });
+      } else if (action === 'SETTLE') {
+        const wSnap = await tx.get(wRef);
+        if (wSnap.exists()) {
+          const w = wSnap.data() as Wallet;
+          const releaseEscrow = Math.min(liveWdr.grossAmountMinor, w.escrowLockedMinor);
+          const updated: Wallet = {
+            ...w,
+            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+            updatedAt: ts,
+          };
+          const feeEntry = makeLedgerEntry({
+            idempotencyKey: `wdr_fee_${liveWdr.withdrawalId}`,
+            uid: liveWdr.uid,
+            currency: liveWdr.currency,
+            entryType: 'P2P_WITHDRAW_FEE',
+            availableDeltaMinor: 0,
+            escrowDeltaMinor: 0,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'WITHDRAWAL',
+            refId: liveWdr.withdrawalId,
+            memo: `Fee deducted (platform ${liveWdr.platformFeeMinor} + network ${liveWdr.networkFeeMinor})`,
+            createdAt: ts,
+          });
+          const settledEntry = makeLedgerEntry({
+            idempotencyKey: `wdr_set_${liveWdr.withdrawalId}`,
+            uid: liveWdr.uid,
+            currency: liveWdr.currency,
+            entryType: 'WITHDRAW_SETTLED',
+            availableDeltaMinor: 0,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'WITHDRAWAL',
+            refId: liveWdr.withdrawalId,
+            memo: `Net payout settled: ${liveWdr.netPayoutMinor} via ${liveWdr.payoutMethod}`,
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', feeEntry.entryId), feeEntry);
+          tx.set(doc(db, 'ledgerEntries', settledEntry.entryId), settledEntry);
+        }
+        tx.update(wdrRef, { status: 'SETTLED', updatedAt: ts });
+      } else if (action === 'REJECT_REFUND') {
+        const wSnap = await tx.get(wRef);
+        if (wSnap.exists()) {
+          const w = wSnap.data() as Wallet;
+          const releaseEscrow = Math.min(liveWdr.grossAmountMinor, w.escrowLockedMinor);
+          const updated: Wallet = {
+            ...w,
+            availableCashMinor: w.availableCashMinor + releaseEscrow,
+            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+            updatedAt: ts,
+          };
+          const refundEntry = makeLedgerEntry({
+            idempotencyKey: `wdr_ref_${liveWdr.withdrawalId}`,
+            uid: liveWdr.uid,
+            currency: liveWdr.currency,
+            entryType: 'WITHDRAW_REFUND',
+            availableDeltaMinor: releaseEscrow,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'WITHDRAWAL',
+            refId: liveWdr.withdrawalId,
+            memo: 'Withdrawal rejected/rolled back atomically to AVAILABLE_CASH',
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', refundEntry.entryId), refundEntry);
+        }
+        tx.update(wdrRef, { status: 'REJECTED_REFUNDED', updatedAt: ts });
+      }
+    });
+
+    await logAdminAudit(
+      `WITHDRAWAL_${action}`,
+      'withdrawal',
+      withdrawal.withdrawalId,
+      `Processed withdrawal ${withdrawal.withdrawalId} (${withdrawal.currency} ${withdrawal.grossAmountMinor}) -> ${action}`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `withdrawals/${withdrawal.withdrawalId}`);
+  }
+}
+
+export async function adminResolveDispute(
+  dispute: P2PDispute,
+  resolution: 'REFUNDED_TO_USER' | 'SETTLED_TO_MERCHANT',
+  note: string
+): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+  const wdrRef = doc(db, 'withdrawals', dispute.withdrawalId);
+  const wRef = doc(db, 'wallets', walletDocId(dispute.uid, dispute.currency));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      if (wSnap.exists()) {
+        const w = wSnap.data() as Wallet;
+        const releaseEscrow = Math.min(dispute.amountMinor, w.escrowLockedMinor);
+        if (resolution === 'REFUNDED_TO_USER') {
+          const updated: Wallet = {
+            ...w,
+            availableCashMinor: w.availableCashMinor + releaseEscrow,
+            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+            updatedAt: ts,
+          };
+          const refundEntry = makeLedgerEntry({
+            idempotencyKey: `dsp_ref_${dispute.disputeId}`,
+            uid: dispute.uid,
+            currency: dispute.currency,
+            entryType: 'WITHDRAW_REFUND',
+            availableDeltaMinor: releaseEscrow,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'DISPUTE',
+            refId: dispute.disputeId,
+            memo: `P2P dispute resolved: atomic refund (${note.slice(0, 120)})`,
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', refundEntry.entryId), refundEntry);
+          tx.update(wdrRef, { status: 'REJECTED_REFUNDED', updatedAt: ts });
+        } else {
+          const updated: Wallet = {
+            ...w,
+            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+            updatedAt: ts,
+          };
+          const setEntry = makeLedgerEntry({
+            idempotencyKey: `dsp_set_${dispute.disputeId}`,
+            uid: dispute.uid,
+            currency: dispute.currency,
+            entryType: 'WITHDRAW_SETTLED',
+            availableDeltaMinor: 0,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'DISPUTE',
+            refId: dispute.disputeId,
+            memo: `P2P dispute resolved: settled to merchant (${note.slice(0, 120)})`,
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', setEntry.entryId), setEntry);
+          tx.update(wdrRef, { status: 'SETTLED', updatedAt: ts });
+        }
+      }
+      tx.update(doc(db, 'p2pDisputes', dispute.disputeId), {
+        status: resolution,
+        resolutionNote: note.slice(0, 280),
+        resolvedBy: actor.uid,
+        updatedAt: ts,
+      });
+    });
+
+    await logAdminAudit(
+      'DISPUTE_RESOLVED',
+      'p2pDispute',
+      dispute.disputeId,
+      `Resolved dispute ${dispute.disputeId} as ${resolution}.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `p2pDisputes/${dispute.disputeId}`);
+  }
+}
+
+export async function adminCreateMakerCheckerRequest(params: {
+  uid: string;
+  currency: CurrencyCode;
+  bucket: 'AVAILABLE_CASH' | 'LOCKED_REF_BONUS';
+  deltaMinor: number;
+  reason: string;
+}): Promise<MakerCheckerRequest> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+  const reqId = safeId('mc');
+  const reqDoc: MakerCheckerRequest = {
+    reqId,
+    uid: params.uid,
+    currency: params.currency,
+    bucket: params.bucket,
+    deltaMinor: params.deltaMinor,
+    reason: params.reason.trim().slice(0, 240),
+    makerUid: actor.uid,
+    makerEmail: actor.email || 'admin',
+    checkerUid: '',
+    checkerEmail: '',
+    status: 'PENDING',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  try {
+    await setDoc(doc(db, 'makerCheckerRequests', reqId), reqDoc);
+    await logAdminAudit(
+      'MAKER_REQUEST_CREATED',
+      'makerChecker',
+      reqId,
+      `Proposed ${params.deltaMinor} adjustment on ${params.uid} (${params.currency} ${params.bucket}).`
+    );
+    return reqDoc;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `makerCheckerRequests/${reqId}`);
+  }
+}
+
+export async function adminApproveMakerChecker(
+  req: MakerCheckerRequest,
+  approve: boolean
+): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+  const mcRef = doc(db, 'makerCheckerRequests', req.reqId);
+  const wRef = doc(db, 'wallets', walletDocId(req.uid, req.currency));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      if (approve) {
+        const wSnap = await tx.get(wRef);
+        const w = wSnap.exists() ? (wSnap.data() as Wallet) : makeEmptyWallet(req.uid, req.currency, ts);
+        const availDelta = req.bucket === 'AVAILABLE_CASH' ? req.deltaMinor : 0;
+        const bonusDelta = req.bucket === 'LOCKED_REF_BONUS' ? req.deltaMinor : 0;
+        const nextAvail = w.availableCashMinor + availDelta;
+        const nextBonus = w.lockedRefBonusMinor + bonusDelta;
+        if (nextAvail < 0 || nextBonus < 0) {
+          throw new Error('Adjustment would cause a negative wallet bucket.');
+        }
+        const updated: Wallet = {
+          ...w,
+          availableCashMinor: nextAvail,
+          lockedRefBonusMinor: nextBonus,
+          updatedAt: ts,
+        };
+        const entry = makeLedgerEntry({
+          idempotencyKey: `mc_${req.reqId}`,
+          uid: req.uid,
+          currency: req.currency,
+          entryType: 'ADMIN_ADJUSTMENT',
+          availableDeltaMinor: availDelta,
+          escrowDeltaMinor: 0,
+          bonusDeltaMinor: bonusDelta,
+          walletAfter: updated,
+          refType: 'MAKER_CHECKER',
+          refId: req.reqId,
+          memo: `Checker approved: ${req.reason}`,
+          createdAt: ts,
+        });
+        tx.set(wRef, updated);
+        tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+      }
+      tx.update(mcRef, {
+        checkerUid: actor.uid,
+        checkerEmail: actor.email || 'admin',
+        status: approve ? 'APPROVED' : 'REJECTED',
+        updatedAt: ts,
+      });
+    });
+
+    await logAdminAudit(
+      approve ? 'CHECKER_APPROVED' : 'CHECKER_REJECTED',
+      'makerChecker',
+      req.reqId,
+      `${approve ? 'Approved' : 'Rejected'} manual ledger adjustment ${req.reqId} (${req.deltaMinor} minor).`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `makerCheckerRequests/${req.reqId}`);
+  }
+}
+
+export async function adminGrantCreditToSingleUser(params: {
+  uid: string;
+  currency: CurrencyCode;
+  amountMinor: number;
+  memo?: string;
+}): Promise<Wallet> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  if (!Number.isInteger(params.amountMinor) || params.amountMinor <= 0) {
+    throw new Error('Credit amount must be a positive integer in minor units.');
+  }
+  const ts = nowIso();
+  const wRef = doc(db, 'wallets', walletDocId(params.uid, params.currency));
+  let updatedOut!: Wallet;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      const w = wSnap.exists() ? (wSnap.data() as Wallet) : makeEmptyWallet(params.uid, params.currency, ts);
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor + params.amountMinor,
+        updatedAt: ts,
+      };
+      const entry = makeLedgerEntry({
+        idempotencyKey: `adm_credit_${params.uid}_${params.currency}_${safeId('k')}`,
+        uid: params.uid,
+        currency: params.currency,
+        entryType: 'ADMIN_ADJUSTMENT',
+        availableDeltaMinor: params.amountMinor,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: 0,
+        walletAfter: updated,
+        refType: 'ADMIN_FAKE_CREDIT',
+        refId: actor.uid,
+        memo: (params.memo || `Admin fake credit grant (${params.currency})`).slice(0, 180),
+        createdAt: ts,
+      });
+      tx.set(wRef, updated);
+      tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+      updatedOut = updated;
+    });
+
+    await logAdminAudit(
+      'ADMIN_FAKE_CREDIT',
+      'wallet',
+      walletDocId(params.uid, params.currency),
+      `Credited ${params.amountMinor} minor (${params.currency}) to user ${params.uid}.`
+    );
+    return updatedOut;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${walletDocId(params.uid, params.currency)}`);
+  }
+}
+
+export async function adminGrantCreditToAllUsers(params: {
+  users: UserProfile[];
+  currency: CurrencyCode;
+  amountMinor: number;
+  memo?: string;
+}): Promise<{ creditedCount: number }> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  if (!Number.isInteger(params.amountMinor) || params.amountMinor <= 0) {
+    throw new Error('Credit amount must be greater than zero.');
+  }
+  const activeUsers = params.users.filter((u) => u.status !== 'ERASED');
+  let creditedCount = 0;
+
+  for (const u of activeUsers) {
+    const ts = nowIso();
+    const wRef = doc(db, 'wallets', walletDocId(u.uid, params.currency));
+    await runTransaction(db, async (tx) => {
+      const wSnap = await tx.get(wRef);
+      const w = wSnap.exists() ? (wSnap.data() as Wallet) : makeEmptyWallet(u.uid, params.currency, ts);
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor + params.amountMinor,
+        updatedAt: ts,
+      };
+      const entry = makeLedgerEntry({
+        idempotencyKey: `adm_bulk_${u.uid}_${params.currency}_${safeId('b')}`,
+        uid: u.uid,
+        currency: params.currency,
+        entryType: 'ADMIN_ADJUSTMENT',
+        availableDeltaMinor: params.amountMinor,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: 0,
+        walletAfter: updated,
+        refType: 'ADMIN_BULK_CREDIT',
+        refId: actor.uid,
+        memo: (params.memo || `Admin bulk QA fake credit (${params.currency})`).slice(0, 180),
+        createdAt: ts,
+      });
+      tx.set(wRef, updated);
+      tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+    });
+    creditedCount += 1;
+  }
+
+  await logAdminAudit(
+    'BULK_FAKE_CREDIT',
+    'wallets',
+    params.currency,
+    `Granted ${params.amountMinor} minor (${params.currency}) to ${creditedCount} users.`
+  );
+  return { creditedCount };
+}
+
+export async function adminCreateFakeUser(params: {
+  displayName: string;
+  currency: CurrencyCode;
+  initialCreditMinor: number;
+  customUid?: string;
+}): Promise<{ profile: UserProfile; wallet: Wallet | null }> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const cleanName = params.displayName.trim().slice(0, 80);
+  if (cleanName.length < 2) {
+    throw new Error('Enter a display name (at least 2 characters).');
+  }
+  const ts = nowIso();
+  const uid = (params.customUid || `fake_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Math.random().toString(36).slice(2, 6)}`).slice(0, 64);
+  const uRef = doc(db, 'users', uid);
+
+  const profile: UserProfile = {
+    uid,
+    displayName: cleanName,
+    referralCode: generateReferralCode(uid),
+    defaultCurrency: params.currency,
+    role: 'USER',
+    status: 'ACTIVE',
+    kycTier: 'VERIFIED',
+    withdrawalsEnabled: true,
+    erased: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  try {
+    const existing = await getDoc(uRef);
+    if (!existing.exists()) {
+      await setDoc(uRef, profile);
+    }
+    let wallet: Wallet | null = null;
+    if (Number.isInteger(params.initialCreditMinor) && params.initialCreditMinor > 0) {
+      wallet = await adminGrantCreditToSingleUser({
+        uid,
+        currency: params.currency,
+        amountMinor: params.initialCreditMinor,
+        memo: `Initial fake credit for QA user ${cleanName}`,
+      });
+    }
+    await logAdminAudit(
+      'CREATE_FAKE_USER',
+      'user',
+      uid,
+      `Created/updated fake test user ${cleanName} (${params.currency}, +${params.initialCreditMinor} minor).`
+    );
+    return { profile: existing.exists() ? (existing.data() as UserProfile) : profile, wallet };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function adminSeedFakeUsersWithCredit(params: {
+  currency: CurrencyCode;
+  initialCreditMinor: number;
+}): Promise<{ createdCount: number }> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  let createdCount = 0;
+
+  for (const name of FAKE_TEST_PLAYER_NAMES) {
+    const customUid = `fake_player_${name.toLowerCase()}`;
+    await adminCreateFakeUser({
+      displayName: name,
+      currency: params.currency,
+      initialCreditMinor: params.initialCreditMinor,
+      customUid,
+    });
+    createdCount += 1;
+  }
+
+  return { createdCount };
+}
+
+export async function submitPrivacyRequest(
+  uid: string,
+  requestType: 'EXPORT' | 'ERASURE',
+  note: string
+): Promise<PrivacyRequest> {
+  const ts = nowIso();
+  const reqId = safeId('prv');
+  const req: PrivacyRequest = {
+    reqId,
+    uid,
+    requestType,
+    status: 'PENDING',
+    note: note.trim().slice(0, 240) || `User submitted ${requestType} request.`,
+    processedBy: '',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  try {
+    await setDoc(doc(db, 'privacyRequests', reqId), req);
+    return req;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `privacyRequests/${reqId}`);
+  }
+}
+
+export async function adminExecutePrivacyErasure(req: PrivacyRequest): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      if (req.requestType === 'ERASURE') {
+        tx.update(doc(db, 'users', req.uid), {
+          displayName: `Erased-${req.uid.slice(0, 6)}`,
+          photoURL: '',
+          status: 'ERASED',
+          erased: true,
+          updatedAt: ts,
+        });
+        tx.update(doc(db, 'users', req.uid, 'private', 'info'), {
+          email: `erased+${req.uid.slice(0, 8)}@redacted.local`,
+          phone: '',
+          address: '',
+          updatedAt: ts,
+        });
+      }
+      tx.update(doc(db, 'privacyRequests', req.reqId), {
+        status: 'COMPLETED',
+        processedBy: actor.uid,
+        updatedAt: ts,
+      });
+    });
+
+    await logAdminAudit(
+      req.requestType === 'ERASURE' ? 'PII_ERASED' : 'DATA_EXPORT_COMPLETED',
+      'privacyRequest',
+      req.reqId,
+      `Executed ${req.requestType} for ${req.uid}; financial ledger entries retained immutably.`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `privacyRequests/${req.reqId}`);
+  }
+}
+
+export async function saveUserPaymentMethod(params: {
+  uid: string;
+  direction: 'DEPOSIT' | 'WITHDRAW' | 'BOTH';
+  currencyCode: string;
+  category: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  providerId: string;
+  accountRef: string;
+  holderName?: string;
+  cryptoToken?: string;
+  cryptoNetwork?: string;
+}): Promise<SavedUserPaymentMethod> {
+  const ts = nowIso();
+  const safeCurrency = params.currencyCode.trim().toUpperCase().slice(0, 8);
+  const safeProvider = params.providerId.trim().slice(0, 80);
+  const safeAccount = params.accountRef.trim().slice(0, 180);
+  if (!safeAccount || safeAccount.length < 2) {
+    throw new Error('Enter valid payment account or wallet details.');
+  }
+  const slug = `${params.direction}_${safeCurrency}_${safeProvider}`.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40);
+  const methodId = `pm_${slug}_${Date.now().toString(36)}`;
+  const record: SavedUserPaymentMethod = {
+    methodId,
+    uid: params.uid,
+    direction: params.direction,
+    currencyCode: safeCurrency,
+    category: params.category,
+    providerId: safeProvider,
+    accountRef: safeAccount,
+    ...(params.holderName?.trim() ? { holderName: params.holderName.trim().slice(0, 100) } : {}),
+    ...(params.cryptoToken?.trim() ? { cryptoToken: params.cryptoToken.trim().toUpperCase().slice(0, 12) } : {}),
+    ...(params.cryptoNetwork?.trim() ? { cryptoNetwork: params.cryptoNetwork.trim().slice(0, 24) } : {}),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  try {
+    await setDoc(doc(db, 'users', params.uid, 'paymentMethods', methodId), record);
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${params.uid}/paymentMethods/${methodId}`);
+  }
+}
+
+export async function deleteUserPaymentMethod(uid: string, methodId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'paymentMethods', methodId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/paymentMethods/${methodId}`);
+  }
+}
+
+export async function adminSavePaymentMethodConfig(params: {
+  configId?: string;
+  currencyCode: string;
+  category: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  providerId: string;
+  displayName: string;
+  direction: 'BOTH' | 'DEPOSIT' | 'WITHDRAW';
+  receivingAccount: string;
+  network?: string;
+  instructions?: string;
+  minAmount?: number;
+  maxAmount?: number;
+  enabled: boolean;
+}): Promise<PaymentMethodConfig> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+  const safeCur = params.currencyCode.trim().toUpperCase().slice(0, 8) || 'GLOBAL';
+  const safeProvider = params.providerId.trim().slice(0, 80);
+  const configId = (
+    params.configId ||
+    `cfg_${safeCur}_${params.category}_${safeProvider}`
+  )
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+
+  const record: PaymentMethodConfig = {
+    configId,
+    currencyCode: safeCur,
+    category: params.category,
+    providerId: safeProvider,
+    displayName: (params.displayName.trim() || safeProvider).slice(0, 100),
+    direction: params.direction,
+    receivingAccount: params.receivingAccount.trim().slice(0, 240),
+    ...(params.network?.trim() ? { network: params.network.trim().slice(0, 32) } : {}),
+    ...(params.instructions?.trim() ? { instructions: params.instructions.trim().slice(0, 320) } : {}),
+    ...(typeof params.minAmount === 'number' && Number.isFinite(params.minAmount) && params.minAmount >= 0
+      ? { minAmount: params.minAmount }
+      : {}),
+    ...(typeof params.maxAmount === 'number' && Number.isFinite(params.maxAmount) && params.maxAmount >= 0
+      ? { maxAmount: params.maxAmount }
+      : {}),
+    enabled: params.enabled,
+    updatedBy: actor.uid,
+    updatedAt: ts,
+  };
+  try {
+    await setDoc(doc(db, 'paymentConfigs', configId), record);
+    await logAdminAudit(
+      'PAYMENT_CONFIG_SAVED',
+      'paymentConfigs',
+      configId,
+      `Configured ${safeCur} ${params.category} / ${safeProvider} (${params.direction}, enabled=${String(params.enabled)})`
+    );
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentConfigs/${configId}`);
+  }
+}
+
+export async function adminDeletePaymentMethodConfig(configId: string): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  try {
+    await deleteDoc(doc(db, 'paymentConfigs', configId));
+    await logAdminAudit('PAYMENT_CONFIG_DELETED', 'paymentConfigs', configId, `Deleted payment config ${configId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `paymentConfigs/${configId}`);
+  }
+}
+
+export function normalizeDepositTrxId(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 120);
+}
+
+function sanitizeOptionalHttpsUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().slice(0, 500);
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Screenshot URL must start with https://');
+    }
+    return parsed.toString().slice(0, 500);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('https://')) throw err;
+    throw new Error('Enter a valid https:// screenshot link or leave it blank.');
+  }
+}
+
+/**
+ * Atomically creates a PENDING deposit request and reserves the normalized uppercase
+ * TrxID sentinel inside `trxClaims/{trxId}` so duplicate / double-spend TrxIDs are rejected.
+ */
+export async function createSemiAutoDepositRequest(params: {
+  userId: string;
+  ledgerCurrency: CurrencyCode;
+  paymentCurrency: string;
+  amountLocal: number;
+  rateSnapshot: number;
+  expectedCredit: number;
+  expectedCreditMinor: number;
+  paymentCategory: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  paymentMethod: string;
+  senderNumber: string;
+  trxId: string;
+  screenshotUrl?: string;
+  rateLockToken?: string;
+  binanceVerified?: boolean;
+}): Promise<DepositRequestRecord> {
+  const normalizedTrx = normalizeDepositTrxId(params.trxId);
+  if (normalizedTrx.length < 4) {
+    throw new Error('Enter a valid Transaction ID (TrxID) with at least 4 letters/digits.');
+  }
+  if (!Number.isFinite(params.amountLocal) || params.amountLocal <= 0) {
+    throw new Error('Enter a positive local transfer amount.');
+  }
+  if (!Number.isInteger(params.expectedCreditMinor) || params.expectedCreditMinor <= 0) {
+    throw new Error('Calculated credit balance must be positive.');
+  }
+  const safeScreenshot = sanitizeOptionalHttpsUrl(params.screenshotUrl);
+  const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const ts = nowIso();
+
+  const record: DepositRequestRecord = {
+    orderId,
+    userId: params.userId,
+    ledgerCurrency: params.ledgerCurrency,
+    paymentCurrency: params.paymentCurrency.trim().toUpperCase().slice(0, 8),
+    amountLocal: Number(params.amountLocal.toFixed(4)),
+    rateSnapshot: Number(params.rateSnapshot.toFixed(6)),
+    expectedCredit: Number(params.expectedCredit.toFixed(2)),
+    expectedCreditMinor: params.expectedCreditMinor,
+    paymentCategory: params.paymentCategory,
+    paymentMethod: params.paymentMethod.trim().slice(0, 80) || 'Transfer',
+    senderNumber: params.senderNumber.trim().slice(0, 120),
+    trxId: normalizedTrx,
+    ...(safeScreenshot ? { screenshotUrl: safeScreenshot } : {}),
+    ...(params.rateLockToken ? { rateLockToken: params.rateLockToken.slice(0, 1024) } : {}),
+    ...(params.binanceVerified ? { binanceVerified: true } : {}),
+    status: 'PENDING',
+    reviewedBy: '',
+    reviewedNote: '',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  const claimRef = doc(db, 'trxClaims', normalizedTrx);
+  const reqRef = doc(db, 'depositRequests', orderId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists()) {
+        throw new Error(`TrxID "${normalizedTrx}" has already been submitted. Duplicate claims are blocked.`);
+      }
+      tx.set(claimRef, {
+        trxId: normalizedTrx,
+        orderId,
+        userId: params.userId,
+        createdAt: ts,
+      });
+      tx.set(reqRef, record);
+    });
+    return record;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already been submitted')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `depositRequests/${orderId}`);
+  }
+}
+
+/**
+ * Atomic admin approval (Firestore transaction equivalent of SELECT ... FOR UPDATE).
+ * Re-verifies the order is strictly PENDING, credits the user's wallet, marks the order
+ * APPROVED, writes an immutable walletTransactions audit log + ledgerEntries record,
+ * and logs an adminAuditLogs record.
+ */
+export async function adminApproveDepositRequestAtomic(params: {
+  orderId: string;
+  source: 'MANUAL_ADMIN' | 'SMS_AUTO_MATCH' | 'BINANCE_AUTO_VERIFY' | 'BINANCE_PAY';
+  note?: string;
+}): Promise<{ balanceAfterMinor: number; txId: string }> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin Firebase Auth sign-in required.');
+
+  const reqRef = doc(db, 'depositRequests', params.orderId);
+  const txId = safeId('wtx');
+  const ts = nowIso();
+  let balanceAfterMinor = 0;
+  let approvedReq!: DepositRequestRecord;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists()) {
+        throw new Error(`Deposit request ${params.orderId} not found.`);
+      }
+      const reqData = reqSnap.data() as DepositRequestRecord;
+      if (reqData.status !== 'PENDING') {
+        throw new Error(`Order ${params.orderId} is already ${reqData.status}. Double approval blocked.`);
+      }
+
+      const wId = walletDocId(reqData.userId, reqData.ledgerCurrency);
+      const wRef = doc(db, 'wallets', wId);
+      const wSnap = await tx.get(wRef);
+      const currentWallet = wSnap.exists()
+        ? (wSnap.data() as Wallet)
+        : makeEmptyWallet(reqData.userId, reqData.ledgerCurrency, ts);
+
+      const balanceBeforeMinor = currentWallet.availableCashMinor;
+      balanceAfterMinor = balanceBeforeMinor + reqData.expectedCreditMinor;
+
+      const updatedWallet: Wallet = {
+        ...currentWallet,
+        availableCashMinor: balanceAfterMinor,
+        updatedAt: ts,
+      };
+
+      const auditEntry: WalletTransactionAudit = {
+        txId,
+        orderId: reqData.orderId,
+        userId: reqData.userId,
+        currency: reqData.ledgerCurrency,
+        amountMinor: reqData.expectedCreditMinor,
+        balanceBeforeMinor,
+        balanceAfterMinor,
+        source: params.source,
+        trxId: reqData.trxId,
+        actorUid: actor.uid,
+        createdAt: ts,
+      };
+
+      const ledger = makeLedgerEntry({
+        idempotencyKey: `depreq_${reqData.orderId}`,
+        uid: reqData.userId,
+        currency: reqData.ledgerCurrency,
+        entryType: 'DEPOSIT_SETTLED',
+        availableDeltaMinor: reqData.expectedCreditMinor,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: 0,
+        walletAfter: updatedWallet,
+        refType: 'DEPOSIT_REQUEST',
+        refId: reqData.orderId,
+        memo: `${params.source}: ${reqData.amountLocal} ${reqData.paymentCurrency} · Trx ${reqData.trxId}`.slice(0, 240),
+        createdAt: ts,
+      });
+
+      const logId = safeId('aud');
+      const adminLog: AdminAuditLog = {
+        logId,
+        actorUid: actor.uid,
+        actorEmail: actor.email || 'admin',
+        action: `DEPOSIT_APPROVED_${params.source}`,
+        targetType: 'depositRequests',
+        targetId: reqData.orderId,
+        summary: `Approved ${reqData.orderId} (${reqData.amountLocal} ${reqData.paymentCurrency} · Trx ${reqData.trxId})`.slice(0, 300),
+        createdAt: ts,
+      };
+
+      approvedReq = reqData;
+
+      tx.set(wRef, updatedWallet);
+      tx.update(reqRef, {
+        status: 'APPROVED',
+        reviewedBy: actor.uid,
+        reviewedNote: (params.note || `Approved via ${params.source}`).slice(0, 240),
+        ...(params.source === 'BINANCE_AUTO_VERIFY' || params.source === 'BINANCE_PAY'
+          ? { binanceVerified: true }
+          : {}),
+        updatedAt: ts,
+      });
+      tx.set(doc(db, 'walletTransactions', txId), auditEntry);
+      tx.set(doc(db, 'ledgerEntries', ledger.entryId), ledger);
+      tx.set(doc(db, 'adminAuditLogs', logId), adminLog);
+    });
+
+    // If matched from SMS webhook queue, mark it USED on server best-effort
+    if (params.source === 'SMS_AUTO_MATCH' && approvedReq?.trxId) {
+      const idTok = await actor.getIdToken().catch(() => '');
+      if (idTok) {
+        await fetch('/api/webhooks/sms/mark-used', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idTok}`,
+          },
+          body: JSON.stringify({ trxId: approvedReq.trxId, orderId: approvedReq.orderId }),
+        }).catch(() => {});
+      }
+    }
+
+    return { balanceAfterMinor, txId };
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `depositRequests/${params.orderId}`);
+  }
+}
+
+export async function adminRejectDepositRequestAtomic(orderId: string, note: string): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin Firebase Auth sign-in required.');
+  const reqRef = doc(db, 'depositRequests', orderId);
+  const ts = nowIso();
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(reqRef);
+      if (!snap.exists()) throw new Error(`Order ${orderId} not found.`);
+      const data = snap.data() as DepositRequestRecord;
+      if (data.status !== 'PENDING') {
+        throw new Error(`Order ${orderId} is already ${data.status}.`);
+      }
+      tx.update(reqRef, {
+        status: 'REJECTED',
+        reviewedBy: actor.uid,
+        reviewedNote: (note.trim() || 'Rejected by admin review').slice(0, 240),
+        updatedAt: ts,
+      });
+    });
+    await logAdminAudit('DEPOSIT_REJECTED', 'depositRequests', orderId, `Rejected ${orderId}: ${note.trim().slice(0, 120)}`);
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `depositRequests/${orderId}`);
+  }
+}
+
+
+

@@ -1,0 +1,6 @@
+{
+  "name": "Earning Pool",
+  "description": "Multi-currency escrow-backed 6-seat pool platform with immutable double-entry ledger, provably fair 20s draws, winner board, P2P withdrawals, referrals, and separated admin control panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

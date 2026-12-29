@@ -1,0 +1,939 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  RecaptchaVerifier,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPhoneNumber,
+  type ConfirmationResult,
+} from 'firebase/auth';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  Mail,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { auth } from '../lib/firebase';
+
+export interface EmailOtpSession {
+  token: string;
+  expiresAtMs: number;
+  user: {
+    uid: string;
+    email: string;
+    displayName: string;
+    role?: 'USER' | 'ADMIN';
+    provider: 'email';
+  };
+}
+
+export type AuthModalTab = 'password' | 'phone';
+type PopupView = 'entry' | 'email_verify' | 'phone_verify' | 'success';
+
+interface AuthModalProps {
+  open: boolean;
+  defaultTab?: AuthModalTab;
+  defaultMode?: 'signin' | 'signup';
+  onClose: () => void;
+  onGoogleSignIn: () => Promise<void>;
+  onEmailAuthenticated: (session: EmailOtpSession) => void;
+  onPasswordAuthenticated?: (email: string) => void;
+  onPhoneAuthenticated: () => void;
+  onVerifiedComplete?: () => void;
+  onNotify: (kind: 'ok' | 'err', msg: string) => void;
+}
+
+function normalizePhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[^\d+]/g, '');
+  if (cleaned.startsWith('+')) return cleaned;
+  if (cleaned.length >= 10) return `+${cleaned}`;
+  return cleaned;
+}
+
+function mapFirebaseEmailPasswordError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email & Password sign-in is not enabled yet. Enable Email/Password in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email or password. Double-check your details or switch to Create Account.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Switch to Sign In instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Choose a stronger password (at least 6 characters).';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a few minutes and try again.';
+  }
+  return err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
+}
+
+function mapFirebasePhoneError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Phone sign-in is not enabled yet. Enable Phone in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/billing-not-enabled') {
+    return 'SMS verification requires enabling billing or test phone numbers in Firebase Console.';
+  }
+  if (code === 'auth/invalid-phone-number') {
+    return 'Enter a valid phone number with country code (for example, +15550109999).';
+  }
+  if (code === 'auth/invalid-verification-code') {
+    return 'Incorrect 6-digit code. Please check the SMS and try again.';
+  }
+  if (code === 'auth/code-expired') {
+    return 'Verification code expired. Please request a new SMS code.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a few minutes and try again.';
+  }
+  if (code === 'auth/captcha-check-failed' || code === 'auth/app-not-authorized' || code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain verification failed. Add "${host}" to Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  return err instanceof Error ? err.message : 'Phone verification failed.';
+}
+
+function mapFirebaseGoogleError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Google Sign-In is blocked on "${host}" because it is not listed under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google Sign-In is not enabled yet. Enable Google in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and tap Continue with Google again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in popup was closed before completing. Please try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google. Check your connection and try again.';
+  }
+  return err instanceof Error ? err.message : 'Google sign-in failed.';
+}
+
+export function AuthModal({
+  open,
+  defaultTab = 'password',
+  defaultMode = 'signup',
+  onClose,
+  onGoogleSignIn,
+  onEmailAuthenticated,
+  onPasswordAuthenticated,
+  onPhoneAuthenticated,
+  onVerifiedComplete,
+  onNotify,
+}: AuthModalProps) {
+  const [tab, setTab] = useState<AuthModalTab>(defaultTab);
+  const [view, setView] = useState<PopupView>('entry');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [otpNeedsConfig, setOtpNeedsConfig] = useState(false);
+  const [pwNeedsEnable, setPwNeedsEnable] = useState(false);
+
+  // Email & Password state
+  const [pwEmail, setPwEmail] = useState('');
+  const [pwValue, setPwValue] = useState('');
+  const [pwMode, setPwMode] = useState<'signin' | 'signup'>(defaultMode);
+
+  // Email 6-digit verification state (2nd popup step)
+  const [verifyEmailAddr, setVerifyEmailAddr] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [emailCooldown, setEmailCooldown] = useState(0);
+  const [linkSentFallback, setLinkSentFallback] = useState(false);
+
+  // Phone SMS verification state (2nd popup step)
+  const [phone, setPhone] = useState('');
+  const [phoneCode, setPhoneCode] = useState('');
+  const [successDetail, setSuccessDetail] = useState('');
+
+  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
+  const confirmationRef = useRef<ConfirmationResult | null>(null);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearRecaptcha = () => {
+    try {
+      recaptchaRef.current?.clear();
+    } catch {
+      // ignore cleanup errors
+    }
+    recaptchaRef.current = null;
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setTab(defaultTab);
+      setPwMode(defaultMode);
+      setView('entry');
+      setErrorMsg(null);
+      setInfoMsg(null);
+      setOtpNeedsConfig(false);
+      setPwNeedsEnable(false);
+      setEmailCode('');
+      setPhoneCode('');
+      setLinkSentFallback(false);
+      setSuccessDetail('');
+    } else if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
+  }, [open, defaultTab, defaultMode]);
+
+  useEffect(() => {
+    if (!open) {
+      clearRecaptcha();
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      clearRecaptcha();
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current);
+        successTimerRef.current = null;
+      }
+    };
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (emailCooldown <= 0) return;
+    const id = setTimeout(() => setEmailCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(id);
+  }, [emailCooldown]);
+
+  if (!open) return null;
+
+  const completeAndShowSuccess = (detail: string) => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setSuccessDetail(detail);
+    setView('success');
+    if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    successTimerRef.current = setTimeout(() => {
+      onVerifiedComplete?.();
+      onClose();
+    }, 1700);
+  };
+
+  const switchTab = (next: AuthModalTab) => {
+    setTab(next);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setOtpNeedsConfig(false);
+    setPwNeedsEnable(false);
+    if (next !== 'phone') clearRecaptcha();
+  };
+
+  const requestEmailCode = async (targetEmail: string): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/auth/email/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: targetEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.needsConfig) {
+          setOtpNeedsConfig(true);
+        }
+        setErrorMsg(data.error || 'Could not send 6-digit verification code.');
+        return false;
+      }
+      setOtpNeedsConfig(false);
+      setEmailCooldown(Number(data.cooldownSec || 30));
+      setInfoMsg(`A 6-digit verification code was sent to ${targetEmail}.`);
+      onNotify('ok', `6-digit code sent to ${targetEmail}.`);
+      return true;
+    } catch {
+      setErrorMsg('Network error while sending verification code.');
+      return false;
+    }
+  };
+
+  const handlePasswordSubmit = async () => {
+    const trimmed = pwEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setErrorMsg('Enter a valid email address.');
+      return;
+    }
+    if (pwValue.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+    setBusy('pw_submit');
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setPwNeedsEnable(false);
+    setOtpNeedsConfig(false);
+
+    try {
+      if (pwMode === 'signin') {
+        const cred = await signInWithEmailAndPassword(auth, trimmed, pwValue);
+        onPasswordAuthenticated?.(trimmed);
+        setPwValue('');
+        if (cred.user.emailVerified) {
+          completeAndShowSuccess(`Welcome back! Signed in as ${trimmed}.`);
+          return;
+        }
+        // Account exists but email isn't verified yet -> open verification popup step
+        setVerifyEmailAddr(trimmed);
+        setEmailCode('');
+        setLinkSentFallback(true);
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // ignore rate limit
+        }
+        setView('email_verify');
+        await requestEmailCode(trimmed);
+      } else {
+        const cred = await createUserWithEmailAndPassword(auth, trimmed, pwValue);
+        onPasswordAuthenticated?.(trimmed);
+        setPwValue('');
+        setVerifyEmailAddr(trimmed);
+        setEmailCode('');
+        setLinkSentFallback(true);
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // continue into verification popup step
+        }
+        // Transition to dedicated 2nd popup step for 6-digit email verification code
+        setView('email_verify');
+        await requestEmailCode(trimmed);
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setPwNeedsEnable(true);
+      }
+      setErrorMsg(mapFirebaseEmailPasswordError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const trimmed = pwEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setErrorMsg('Enter your email address first to reset your password.');
+      return;
+    }
+    setBusy('pw_reset');
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await sendPasswordResetEmail(auth, trimmed);
+      setInfoMsg(`Password reset email sent to ${trimmed}.`);
+      onNotify('ok', `Password reset link sent to ${trimmed}.`);
+    } catch (err) {
+      setErrorMsg(mapFirebaseEmailPasswordError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVerifyEmailCode = async () => {
+    const cleanCode = emailCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setErrorMsg('Enter the 6-digit verification code.');
+      return;
+    }
+    setBusy('email_verify');
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/auth/email/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: verifyEmailAddr, code: cleanCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token || !data.user) {
+        setErrorMsg(data.error || 'Invalid or expired verification code.');
+        return;
+      }
+      onEmailAuthenticated(data as EmailOtpSession);
+      onNotify('ok', `Email verified for ${data.user.email}.`);
+      completeAndShowSuccess(`${data.user.email} is verified. Taking you to your Profile...`);
+    } catch {
+      setErrorMsg('Network error while verifying code. Please try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCheckEmailLinkVerified = async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      setErrorMsg('Please sign in again to check your email verification status.');
+      return;
+    }
+    setBusy('link_check');
+    setErrorMsg(null);
+    try {
+      await current.reload();
+      if (auth.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
+        onPasswordAuthenticated?.(verifyEmailAddr || current.email || '');
+        onNotify('ok', 'Email verified successfully!');
+        completeAndShowSuccess(`${current.email || verifyEmailAddr} is verified. Taking you to your Profile...`);
+      } else {
+        setErrorMsg('Email link not clicked yet. Open the verification email in your inbox or spam folder, click the link, then tap Verify again.');
+      }
+    } catch {
+      setErrorMsg('Could not refresh email verification status.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleResendEmailCode = async () => {
+    if (!verifyEmailAddr) return;
+    setBusy('email_resend');
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      if (auth.currentUser && !auth.currentUser.emailVerified) {
+        try {
+          await sendEmailVerification(auth.currentUser);
+          setLinkSentFallback(true);
+        } catch {
+          // ignore rate limit
+        }
+      }
+      await requestEmailCode(verifyEmailAddr);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSendPhoneCode = async () => {
+    const formatted = normalizePhone(phone);
+    if (!/^\+\d{7,15}$/.test(formatted)) {
+      setErrorMsg('Enter a valid phone number with country code (e.g. +15550109999).');
+      return;
+    }
+    setBusy('phone_send');
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      clearRecaptcha();
+      const container = recaptchaContainerRef.current;
+      if (!container) {
+        setErrorMsg('Security verification container is not ready. Please try again.');
+        return;
+      }
+      const verifier = new RecaptchaVerifier(auth, container, { size: 'invisible' });
+      recaptchaRef.current = verifier;
+      const result = await signInWithPhoneNumber(auth, formatted, verifier);
+      confirmationRef.current = result;
+      setPhone(formatted);
+      setPhoneCode('');
+      setView('phone_verify');
+      setInfoMsg(`A 6-digit SMS code was sent to ${formatted}.`);
+      onNotify('ok', `SMS code sent to ${formatted}.`);
+    } catch (err) {
+      clearRecaptcha();
+      setErrorMsg(mapFirebasePhoneError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVerifyPhoneCode = async () => {
+    const cleanCode = phoneCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setErrorMsg('Enter the 6-digit SMS code.');
+      return;
+    }
+    if (!confirmationRef.current) {
+      setErrorMsg('Please request a new SMS verification code first.');
+      setView('entry');
+      setTab('phone');
+      return;
+    }
+    setBusy('phone_verify');
+    setErrorMsg(null);
+    try {
+      await confirmationRef.current.confirm(cleanCode);
+      confirmationRef.current = null;
+      clearRecaptcha();
+      onPhoneAuthenticated();
+      completeAndShowSuccess(`${phone} is verified. Taking you to your Profile...`);
+    } catch (err) {
+      setErrorMsg(mapFirebasePhoneError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    setBusy('google');
+    setErrorMsg(null);
+    try {
+      await onGoogleSignIn();
+      completeAndShowSuccess('Google account connected. Taking you to your Profile...');
+    } catch (err) {
+      setErrorMsg(mapFirebaseGoogleError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+    >
+      <div className="relative w-full max-w-md rounded-3xl bg-[#0F1014] border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-white/10 bg-gradient-to-b from-[#171922] to-[#0F1014]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center shrink-0">
+              {view === 'success' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+              ) : view === 'email_verify' ? (
+                <Mail className="w-5 h-5 text-[#FDE047]" />
+              ) : view === 'phone_verify' ? (
+                <Smartphone className="w-5 h-5 text-[#FDE047]" />
+              ) : (
+                <ShieldCheck className="w-5 h-5 text-[#FDE047]" />
+              )}
+            </div>
+            <div>
+              <h2 id="auth-modal-title" className="text-base font-extrabold text-[#FFF7DC]">
+                {view === 'success'
+                  ? 'Verification Successful!'
+                  : view === 'email_verify'
+                  ? 'Verify Your Email'
+                  : view === 'phone_verify'
+                  ? 'Verify Phone Number'
+                  : pwMode === 'signup' && tab === 'password'
+                  ? 'Create Your Account'
+                  : 'Welcome to Earning Pool'}
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {view === 'success'
+                  ? 'Your account is now verified'
+                  : view === 'email_verify'
+                  ? 'Step 2 of 2 · Enter your 6-digit email code'
+                  : view === 'phone_verify'
+                  ? 'Step 2 of 2 · Enter your 6-digit SMS code'
+                  : 'Email, Phone SMS, or Google sign-in'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close sign in dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {/* SUCCESS SCREEN */}
+          {view === 'success' && (
+            <div className="py-5 text-center space-y-4">
+              <div className="w-16 h-16 mx-auto rounded-full bg-emerald-500/15 border-2 border-emerald-400 flex items-center justify-center shadow-[0_0_28px_rgba(52,211,153,0.35)]">
+                <CheckCircle2 className="w-9 h-9 text-emerald-400" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-lg font-extrabold text-white flex items-center justify-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[#FDE047]" />
+                  <span>Verification Successful</span>
+                </div>
+                <p className="text-xs text-slate-300 max-w-xs mx-auto leading-relaxed">
+                  {successDetail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (successTimerRef.current) clearTimeout(successTimerRef.current);
+                  onVerifiedComplete?.();
+                  onClose();
+                }}
+                className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer"
+              >
+                Go to Profile
+              </button>
+            </div>
+          )}
+
+          {/* STEP 2 POPUP: EMAIL 6-DIGIT CODE VERIFICATION */}
+          {view === 'email_verify' && (
+            <div className="space-y-4">
+              {errorMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed">
+                  {errorMsg}
+                </div>
+              )}
+              {infoMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-xs text-emerald-100 leading-relaxed">
+                  {infoMsg}
+                </div>
+              )}
+
+              <div className="text-xs text-slate-300 bg-[#07060A] border border-slate-800 rounded-xl p-3">
+                We sent a verification code to{' '}
+                <span className="font-mono font-bold text-[#FDE08D]">{verifyEmailAddr}</span>.
+                Enter the 6-digit code below and click Verify.
+              </div>
+
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleVerifyEmailCode();
+                }}
+              >
+                <input
+                  id="auth-email-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={emailCode}
+                  onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full min-h-[52px] px-4 py-2 rounded-xl bg-[#07060A] border border-[#C5912C]/50 text-center font-mono text-2xl font-bold tracking-[0.45em] text-[#FFF7DC] outline-none focus:border-[#EAB308]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy !== null || emailCode.length !== 6}
+                  className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {busy === 'email_verify' ? 'Verifying...' : 'Verify Code'}
+                </button>
+              </form>
+
+              {(linkSentFallback || otpNeedsConfig) && (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleCheckEmailLinkVerified()}
+                  className="w-full min-h-[42px] rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-xs font-bold text-[#FDE08D] cursor-pointer disabled:opacity-50"
+                >
+                  {busy === 'link_check' ? 'Checking...' : "I've Clicked the Email Verification Link"}
+                </button>
+              )}
+
+              <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('entry');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={emailCooldown > 0 || busy !== null}
+                  onClick={() => void handleResendEmailCode()}
+                  className="hover:text-[#FDE08D] disabled:opacity-50 cursor-pointer underline"
+                >
+                  {emailCooldown > 0 ? `Resend in ${emailCooldown}s` : 'Resend code'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 2 POPUP: PHONE 6-DIGIT SMS VERIFICATION */}
+          {view === 'phone_verify' && (
+            <div className="space-y-4">
+              {errorMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed">
+                  {errorMsg}
+                </div>
+              )}
+              {infoMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-xs text-emerald-100 leading-relaxed">
+                  {infoMsg}
+                </div>
+              )}
+
+              <div className="text-xs text-slate-300 bg-[#07060A] border border-slate-800 rounded-xl p-3">
+                Enter the 6-digit SMS code sent to{' '}
+                <span className="font-mono font-bold text-[#FDE08D]">{phone}</span>.
+              </div>
+
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleVerifyPhoneCode();
+                }}
+              >
+                <input
+                  id="auth-phone-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={phoneCode}
+                  onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full min-h-[52px] px-4 py-2 rounded-xl bg-[#07060A] border border-[#C5912C]/50 text-center font-mono text-2xl font-bold tracking-[0.45em] text-[#FFF7DC] outline-none focus:border-[#EAB308]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy !== null || phoneCode.length !== 6}
+                  className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {busy === 'phone_verify' ? 'Verifying...' : 'Verify Phone'}
+                </button>
+              </form>
+
+              <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearRecaptcha();
+                    setView('entry');
+                    setTab('phone');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Change number</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleSendPhoneCode()}
+                  className="hover:text-[#FDE08D] disabled:opacity-50 cursor-pointer underline"
+                >
+                  Resend SMS
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 1: 3 CLEAN USER OPTIONS (Email & Password, Phone SMS, Google) */}
+          {view === 'entry' && (
+            <>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#07060A] border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => switchTab('password')}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                    tab === 'password'
+                      ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>Email &amp; Password</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchTab('phone')}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                    tab === 'phone'
+                      ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  <span>Phone SMS</span>
+                </button>
+              </div>
+
+              {errorMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed space-y-2">
+                  <p>{errorMsg}</p>
+                  {pwNeedsEnable && (
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleClick()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-[11px] font-bold cursor-pointer hover:bg-emerald-400"
+                    >
+                      Continue with Google
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {infoMsg && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-xs text-emerald-100 leading-relaxed">
+                  {infoMsg}
+                </div>
+              )}
+
+              {tab === 'password' && (
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handlePasswordSubmit();
+                  }}
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-300">
+                      {pwMode === 'signup' ? 'Option 1 · Create account with email' : 'Sign in with email & password'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPwMode(pwMode === 'signin' ? 'signup' : 'signin');
+                        setErrorMsg(null);
+                      }}
+                      className="text-[#FDE08D] hover:underline font-semibold cursor-pointer"
+                    >
+                      {pwMode === 'signin' ? 'Create account' : 'Already registered?'}
+                    </button>
+                  </div>
+                  <div>
+                    <label htmlFor="auth-pw-email" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Email address
+                    </label>
+                    <input
+                      id="auth-pw-email"
+                      type="email"
+                      autoComplete="email"
+                      value={pwEmail}
+                      onChange={(e) => setPwEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="auth-pw-input" className="block text-xs font-semibold text-slate-300">
+                        Password
+                      </label>
+                      {pwMode === 'signin' && (
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleForgotPassword()}
+                          className="text-[11px] text-slate-400 hover:text-[#FDE08D] cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="auth-pw-input"
+                      type="password"
+                      autoComplete={pwMode === 'signin' ? 'current-password' : 'new-password'}
+                      value={pwValue}
+                      onChange={(e) => setPwValue(e.target.value)}
+                      placeholder={pwMode === 'signup' ? 'Create a password (6+ chars)' : 'Enter password'}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy !== null}
+                    className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {busy === 'pw_submit'
+                      ? pwMode === 'signup'
+                        ? 'Creating Account...'
+                        : 'Signing In...'
+                      : pwMode === 'signup'
+                      ? 'Create Account & Send Verification Code'
+                      : 'Sign In'}
+                  </button>
+                </form>
+              )}
+
+              {tab === 'phone' && (
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSendPhoneCode();
+                  }}
+                >
+                  <p className="text-xs text-slate-400">
+                    Option 2 · Verify your phone number with a 6-digit SMS code.
+                  </p>
+                  <div>
+                    <label htmlFor="auth-phone-input" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Phone number (with country code)
+                    </label>
+                    <input
+                      id="auth-phone-input"
+                      type="tel"
+                      autoComplete="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+1 555 010 9999"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy !== null}
+                    className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {busy === 'phone_send' ? 'Sending SMS Code...' : 'Send Verification Code'}
+                  </button>
+                </form>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <div className="h-px flex-1 bg-slate-800" />
+                <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                  or option 3
+                </span>
+                <div className="h-px flex-1 bg-slate-800" />
+              </div>
+
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleGoogleClick()}
+                className="w-full min-h-[46px] rounded-xl bg-[#16171E] hover:bg-[#1E202B] border border-slate-700 text-sm font-bold text-white cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {busy === 'google' ? 'Connecting Google...' : 'Continue with Google'}
+              </button>
+            </>
+          )}
+
+          {/* Invisible reCAPTCHA mount point for Firebase Phone Auth */}
+          <div ref={recaptchaContainerRef} />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1017 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { ChevronDown, Crown, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX } from 'lucide-react';
+import {
+  isSoundMuted,
+  sfxClick,
+  stopBackgroundAmbience,
+  toggleSoundMute,
+  unlockAndStartAudio,
+} from './lib/audio';
+import { AuthModal, type AuthModalTab, type EmailOtpSession } from './components/AuthModal';
+import { AdminPanel } from './components/AdminPanel';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { HowToPlayModal } from './components/HowToPlayModal';
+import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
+import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
+import { UserLiveChatView } from './components/SupportChatView';
+import { WalletView } from './components/WalletView';
+import { WinnersView } from './components/WinnersView';
+import {
+  buildDefaultCurrencies,
+  buildDefaultReserves,
+  buildDefaultSlabs,
+  buildDefaultSystemFlags,
+  CURRENCY_ORDER,
+  formatMinor,
+  isHighUnitCurrency,
+} from './lib/config';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import { applySiteLanguage, getSavedSiteLanguage } from './lib/languages';
+import {
+  fetchServerTimeOffsetMs,
+  fillRemainingSandboxSeats,
+  spawnFakePlayersRoom,
+  submitAndVerifyDeposit,
+  syncUserAccountAndTelemetry,
+} from './lib/ledgerEngine';
+import type {
+  CurrencyCode,
+  CurrencyConfig,
+  DepositRecord,
+  DepositRequestRecord,
+  DrawRecord,
+  LedgerEntry,
+  PaymentMethodConfig,
+  ReferralRecord,
+  Room,
+  SavedUserPaymentMethod,
+  SlabConfig,
+  SystemFlags,
+  TreasuryReserve,
+  UserPrivateInfo,
+  UserProfile,
+  UserSessionTelemetry,
+  Wallet,
+  WithdrawalRecord,
+} from './types/platform';
+
+type UserTab = 'pools' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
+
+const INITIAL_DEMO_CREDITS: Record<CurrencyCode, number> = {
+  USD: 100000,
+  EUR: 100000,
+  GBP: 100000,
+  INR: 8500000,
+  BRL: 600000,
+  BDT: 12000000,
+  RUB: 9800000,
+  USDT: 100000,
+};
+
+function readIsPortraitMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerHeight > window.innerWidth && window.innerWidth <= 900;
+}
+
+function PlatformShell() {
+  const [authReady, setAuthReady] = useState(false);
+  const [fbUser, setFbUser] = useState<User | null>(null);
+  const [verifyTick, setVerifyTick] = useState(0);
+  const [emailSession, setEmailSession] = useState<EmailOtpSession | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('password');
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signup');
+  const [howToPlayOpen, setHowToPlayOpen] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  const [mode, setMode] = useState<'user' | 'admin'>(() =>
+    window.location.hash === '#/admin' ? 'admin' : 'user'
+  );
+  const [userTab, setUserTab] = useState<UserTab>('pools');
+  const [currency, setCurrency] = useState<CurrencyCode>('USD');
+  const [selectedSlabNum, setSelectedSlabNum] = useState<number>(10);
+  const [autoRejoin, setAutoRejoin] = useState<boolean>(false);
+  const [forceFastForward, setForceFastForward] = useState<boolean>(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(0);
+
+  const [configPersisted, setConfigPersisted] = useState(false);
+  const [currencies, setCurrencies] = useState<CurrencyConfig[]>(() => buildDefaultCurrencies());
+  const [slabs, setSlabs] = useState<SlabConfig[]>(() => buildDefaultSlabs());
+  const [flags, setFlags] = useState<SystemFlags>(() => buildDefaultSystemFlags());
+  const [reserves, setReserves] = useState<TreasuryReserve[]>(() => buildDefaultReserves());
+  const [configTick, setConfigTick] = useState(0);
+
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [draws, setDraws] = useState<DrawRecord[]>([]);
+  const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [deposits, setDeposits] = useState<DepositRecord[]>([]);
+  const [depositRequests, setDepositRequests] = useState<DepositRequestRecord[]>([]);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
+  const [sessions, setSessions] = useState<UserSessionTelemetry[]>([]);
+  const [paymentConfigs, setPaymentConfigs] = useState<PaymentMethodConfig[]>([]);
+  const [savedMethods, setSavedMethods] = useState<SavedUserPaymentMethod[]>([]);
+
+  // Local guest/sandbox demo state lifted so Profile Game Table Settings control the live board
+  const [demoCreditsByCurrency, setDemoCreditsByCurrency] =
+    useState<Record<CurrencyCode, number>>(INITIAL_DEMO_CREDITS);
+  const [demoRoomsByKey, setDemoRoomsByKey] = useState<Record<string, Room>>({});
+  const [demoDraws, setDemoDraws] = useState<DrawRecord[]>([]);
+
+  // Orientation, fullscreen & audio state
+  const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() => readIsPortraitMobile());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => isSoundMuted());
+
+  // Auto-hide header on game board
+  const [headerVisible, setHeaderVisible] = useState<boolean>(true);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
+
+  const notify = useCallback((kind: 'ok' | 'err', msg: string) => {
+    setNotice({ kind, msg });
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  useEffect(() => {
+    const onHash = () => setMode(window.location.hash === '#/admin' ? 'admin' : 'user');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Track viewport orientation for mobile landscape enforcement (User App only)
+  useEffect(() => {
+    const handleResize = () => setIsPortraitMobile(readIsPortraitMobile());
+    const handleFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleFs);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      document.removeEventListener('fullscreenchange', handleFs);
+    };
+  }, []);
+
+  // Lock to landscape only on the Play game board; allow portrait mode on Profile & Admin
+  useEffect(() => {
+    const orientation = (screen as Screen & { orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void } }).orientation;
+    if (!orientation) return;
+    if (mode === 'user' && userTab === 'pools') {
+      orientation.lock?.('landscape').catch(() => {
+        // Browsers typically require fullscreen/gesture; CSS rotation handles fallback automatically.
+      });
+    } else {
+      orientation.unlock?.();
+    }
+  }, [mode, userTab]);
+
+  const scheduleHeaderHide = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (userTab !== 'pools') return;
+    hideTimerRef.current = setTimeout(() => {
+      setHeaderVisible(false);
+    }, 2200);
+  }, [userTab]);
+
+  useEffect(() => {
+    setHeaderVisible(true);
+    if (userTab === 'pools') {
+      scheduleHeaderHide();
+    } else if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+    };
+  }, [userTab, scheduleHeaderHide]);
+
+  const revealHeader = useCallback(() => {
+    setHeaderVisible(true);
+    scheduleHeaderHide();
+  }, [scheduleHeaderHide]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        if (userTab === 'pools') {
+          const orientation = (screen as Screen & { orientation?: { lock?: (m: string) => Promise<void> } }).orientation;
+          orientation?.lock?.('landscape').catch(() => {});
+        }
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fullscreen may be restricted inside some sandboxed iframes
+    }
+  };
+
+  const switchMode = (next: 'user' | 'admin') => {
+    setMode(next);
+    window.location.hash = next === 'admin' ? '#/admin' : '#/';
+  };
+
+  useEffect(() => {
+    fetchServerTimeOffsetMs().then(setServerTimeOffsetMs);
+    const id = setInterval(() => {
+      fetchServerTimeOffsetMs().then(setServerTimeOffsetMs);
+    }, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const saved = getSavedSiteLanguage();
+    if (saved && saved !== 'en') {
+      void applySiteLanguage(saved);
+    }
+  }, []);
+
+  // Unlock velvet background lounge ambience on first gesture and play tactile click SFX on buttons
+  useEffect(() => {
+    const onFirstGesture = () => {
+      unlockAndStartAudio();
+    };
+    const onDocClick = (e: MouseEvent) => {
+      unlockAndStartAudio();
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest('button, [role="button"]') as HTMLButtonElement | null;
+      if (!btn || btn.disabled || btn.dataset.silentClick === 'true') return;
+      sfxClick();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+    window.addEventListener('keydown', onFirstGesture, { once: true });
+    document.addEventListener('click', onDocClick, true);
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+      document.removeEventListener('click', onDocClick, true);
+      stopBackgroundAmbience();
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setFbUser(u);
+      if (u) {
+        try {
+          const refParam = new URLSearchParams(window.location.search).get('ref') || undefined;
+          const synced = await syncUserAccountAndTelemetry(u, refParam);
+          setProfile(synced.profile);
+          setPrivateInfo(synced.privateInfo);
+          setIsAdmin(synced.isAdmin);
+          if (synced.profile.defaultCurrency) {
+            setCurrency(synced.profile.defaultCurrency);
+          }
+        } catch (err) {
+          console.error('Account sync error:', err);
+          notify('err', 'Failed to synchronize account profile.');
+        }
+      } else {
+        setProfile(null);
+        setPrivateInfo(null);
+        setIsAdmin(false);
+        setWallets([]);
+        setLedgerEntries([]);
+        setDeposits([]);
+        setDepositRequests([]);
+        setWithdrawals([]);
+        setReferrals([]);
+        setSessions([]);
+        setSavedMethods([]);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [notify]);
+
+  useEffect(() => {
+    const uCur = onSnapshot(
+      query(collection(db, 'currencies'), limit(20)),
+      (snap) => {
+        if (!snap.empty) {
+          const loaded = snap.docs.map((d) => d.data() as CurrencyConfig);
+          loaded.sort((a, b) => CURRENCY_ORDER.indexOf(a.code) - CURRENCY_ORDER.indexOf(b.code));
+          setCurrencies(loaded);
+          setConfigPersisted(true);
+        }
+      },
+      (err) => console.warn('Currencies read skipped:', err.message)
+    );
+    const uSlab = onSnapshot(
+      query(collection(db, 'slabConfigs'), limit(100)),
+      (snap) => {
+        if (!snap.empty) {
+          setSlabs(snap.docs.map((d) => d.data() as SlabConfig));
+        }
+      },
+      (err) => console.warn('Slabs read skipped:', err.message)
+    );
+    const uFlags = onSnapshot(
+      query(collection(db, 'systemFlags'), limit(2)),
+      (snap) => {
+        const g = snap.docs.find((d) => d.id === 'global');
+        if (g) {
+          setFlags(g.data() as SystemFlags);
+          setConfigPersisted(true);
+        }
+      },
+      (err) => console.warn('Flags read skipped:', err.message)
+    );
+    const uRooms = onSnapshot(
+      query(collection(db, 'rooms'), limit(60)),
+      (snap) => setRooms(snap.docs.map((d) => d.data() as Room)),
+      (err) => console.warn('Rooms read skipped:', err.message)
+    );
+    const uDraws = onSnapshot(
+      query(collection(db, 'draws'), limit(60)),
+      (snap) => setDraws(snap.docs.map((d) => d.data() as DrawRecord)),
+      (err) => console.warn('Draws read skipped:', err.message)
+    );
+    const uPayCfg = onSnapshot(
+      query(collection(db, 'paymentConfigs'), limit(100)),
+      (snap) => setPaymentConfigs(snap.docs.map((d) => d.data() as PaymentMethodConfig)),
+      (err) => console.warn('Payment configs read skipped:', err.message)
+    );
+
+    return () => {
+      uCur();
+      uSlab();
+      uFlags();
+      uRooms();
+      uDraws();
+      uPayCfg();
+    };
+  }, [configTick]);
+
+  useEffect(() => {
+    if (!authReady || !isAdmin) return;
+    const unsub = onSnapshot(
+      query(collection(db, 'treasuryReserves'), limit(20)),
+      (snap) => {
+        if (!snap.empty) {
+          setReserves(snap.docs.map((d) => d.data() as TreasuryReserve));
+        }
+      },
+      (err) => console.warn('Reserves listener skipped:', err.message)
+    );
+    return unsub;
+  }, [authReady, isAdmin, configTick]);
+
+  const uid = fbUser?.uid || null;
+  const isAccountVerified = Boolean(fbUser?.emailVerified || fbUser?.phoneNumber || verifyTick > 0 && auth.currentUser?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !uid || !isAccountVerified) return;
+    const uW = onSnapshot(
+      query(collection(db, 'wallets'), where('uid', '==', uid), limit(20)),
+      (snap) => setWallets(snap.docs.map((d) => d.data() as Wallet)),
+      (err) => console.warn('Wallets read skipped:', err.message)
+    );
+    const uL = onSnapshot(
+      query(collection(db, 'ledgerEntries'), where('uid', '==', uid), limit(80)),
+      (snap) => setLedgerEntries(snap.docs.map((d) => d.data() as LedgerEntry)),
+      (err) => console.warn('Ledger read skipped:', err.message)
+    );
+    const uD = onSnapshot(
+      query(collection(db, 'deposits'), where('uid', '==', uid), limit(40)),
+      (snap) => setDeposits(snap.docs.map((d) => d.data() as DepositRecord)),
+      (err) => console.warn('Deposits read skipped:', err.message)
+    );
+    const uDR = onSnapshot(
+      query(collection(db, 'depositRequests'), where('userId', '==', uid), limit(40)),
+      (snap) => setDepositRequests(snap.docs.map((d) => d.data() as DepositRequestRecord)),
+      (err) => console.warn('Deposit requests read skipped:', err.message)
+    );
+    const uWd = onSnapshot(
+      query(collection(db, 'withdrawals'), where('uid', '==', uid), limit(40)),
+      (snap) => setWithdrawals(snap.docs.map((d) => d.data() as WithdrawalRecord)),
+      (err) => console.warn('Withdrawals read skipped:', err.message)
+    );
+    const uRef = onSnapshot(
+      query(collection(db, 'referrals'), where('referrerUid', '==', uid), limit(40)),
+      (snap) => setReferrals(snap.docs.map((d) => d.data() as ReferralRecord)),
+      (err) => console.warn('Referrals read skipped:', err.message)
+    );
+    const uSes = onSnapshot(
+      query(collection(db, 'sessions'), where('uid', '==', uid), limit(20)),
+      (snap) => setSessions(snap.docs.map((d) => d.data() as UserSessionTelemetry)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
+    );
+    const uSavedMethods = onSnapshot(
+      query(collection(db, 'users', uid, 'paymentMethods'), limit(40)),
+      (snap) => setSavedMethods(snap.docs.map((d) => d.data() as SavedUserPaymentMethod)),
+      (err) => console.warn('Saved payment methods read skipped:', err.message)
+    );
+    return () => {
+      uW();
+      uL();
+      uD();
+      uDR();
+      uWd();
+      uRef();
+      uSes();
+      uSavedMethods();
+    };
+  }, [authReady, uid, isAccountVerified, verifyTick]);
+
+  const activeCurrencyConfig = useMemo(
+    () => currencies.find((c) => c.code === currency) || currencies[0],
+    [currencies, currency]
+  );
+  const activeWallet = useMemo(
+    () => wallets.find((w) => w.currency === currency) || null,
+    [wallets, currency]
+  );
+  const currencySlabs = useMemo(
+    () =>
+      slabs
+        .filter((s) => s.currency === currency && s.enabled)
+        .sort((a, b) => a.slabNumber - b.slabNumber),
+    [slabs, currency]
+  );
+  const activeSlab = useMemo(
+    () => currencySlabs.find((s) => s.slabNumber === selectedSlabNum) || currencySlabs[0] || null,
+    [currencySlabs, selectedSlabNum]
+  );
+  const activeDemoRoom = activeSlab ? demoRoomsByKey[activeSlab.slabId] || null : null;
+  const activeDemoCredits = demoCreditsByCurrency[currency] ?? 100000;
+  const combinedDraws = useMemo(() => [...demoDraws, ...draws], [demoDraws, draws]);
+  const myEffectiveUid = uid || 'demo_you';
+  const hasRealDeposit = useMemo(
+    () =>
+      Boolean(
+        uid &&
+          isAccountVerified &&
+          (wallets.some((w) => w.availableCashMinor > 0 || w.escrowLockedMinor > 0) ||
+            deposits.some((d) => d.status === 'SETTLED'))
+      ),
+    [uid, isAccountVerified, wallets, deposits]
+  );
+
+  const handleUpdateDemoCredits = useCallback(
+    (nextMinor: number) => {
+      setDemoCreditsByCurrency((prev) => ({ ...prev, [currency]: nextMinor }));
+    },
+    [currency]
+  );
+
+  const handleUpdateDemoRoom = useCallback((slabId: string, room: Room | null) => {
+    setDemoRoomsByKey((prev) => {
+      if (!room) {
+        const next = { ...prev };
+        delete next[slabId];
+        return next;
+      }
+      return { ...prev, [slabId]: room };
+    });
+  }, []);
+
+  const handleRecordDemoDraw = useCallback((draw: DrawRecord) => {
+    setDemoDraws((prev) => [draw, ...prev].slice(0, 60));
+  }, []);
+
+  const handleSpawnFakePlayers = async () => {
+    if (!activeSlab) return;
+    setBusyAction('spawn');
+    try {
+      if (!uid) {
+        const fresh = makeLocalSandboxRoom(activeSlab, 5);
+        handleUpdateDemoRoom(activeSlab.slabId, fresh);
+        notify('ok', `5 fake players joined Slab ${activeSlab.slabNumber}. Open Play to take Seat 6!`);
+        return;
+      }
+      const openRoom = rooms.find(
+        (r) =>
+          r.slabId === activeSlab.slabId &&
+          r.currency === currency &&
+          (r.status === 'WAITING' || r.status === 'LOCKED_20S')
+      );
+      if (openRoom && openRoom.seatCount < 6) {
+        await fillRemainingSandboxSeats(openRoom, serverTimeOffsetMs);
+        notify('ok', 'Remaining seats filled with fake players. Draw timer active!');
+      } else {
+        await spawnFakePlayersRoom(activeSlab, serverTimeOffsetMs, 5);
+        notify('ok', `5 fake players joined Slab ${activeSlab.slabNumber}. Open Play to take Seat 6!`);
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to spawn fake players.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddCustomBalance = useCallback(
+    async (amountMinor: number) => {
+      if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
+        notify('err', 'Please enter a valid positive amount.');
+        return;
+      }
+      setBusyAction('credit');
+      try {
+        if (!uid || !hasRealDeposit) {
+          handleUpdateDemoCredits(activeDemoCredits + amountMinor);
+          notify('ok', `Added ${formatMinor(amountMinor, currency, false)} demo credit.`);
+          return;
+        }
+        await submitAndVerifyDeposit({
+          uid,
+          currency,
+          amountMinor,
+          txHash: `table_topup_${Date.now()}`,
+          binanceAddress: flags.binanceUsdtAddress || undefined,
+          binanceNetwork: flags.binanceUsdtNetwork || 'TRC20',
+        });
+        notify('ok', `Credited ${formatMinor(amountMinor, currency, false)} to your ${currency} wallet.`);
+      } catch (err) {
+        notify('err', err instanceof Error ? err.message : 'Failed to add balance.');
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [uid, hasRealDeposit, currency, activeDemoCredits, flags.binanceUsdtAddress, flags.binanceUsdtNetwork, handleUpdateDemoCredits, notify]
+  );
+
+  const handleAddTestCredit = async () => {
+    const amountMinor = isHighUnitCurrency(currency) ? 10000000 : currency === 'BRL' ? 600000 : 100000;
+    await handleAddCustomBalance(amountMinor);
+  };
+
+  const handleSkipTimer = () => {
+    setForceFastForward(true);
+    setUserTab('pools');
+    notify('ok', 'Timer skipped — drawing winner on the table.');
+  };
+
+  const handleOpenAuthModal = useCallback((tab?: AuthModalTab, modeOpt: 'signin' | 'signup' = 'signup') => {
+    const validTab: AuthModalTab = tab === 'phone' ? 'phone' : 'password';
+    setAuthModalTab(validTab);
+    setAuthModalMode(modeOpt);
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleRequireAuth = useCallback(() => {
+    setAuthModalTab('password');
+    setAuthModalMode('signup');
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleEnterDemoPlayground = useCallback(() => {
+    if (activeSlab) {
+      handleUpdateDemoRoom(activeSlab.slabId, makeLocalSandboxRoom(activeSlab, 5));
+    }
+    setHowToPlayOpen(false);
+    setUserTab('pools');
+  }, [activeSlab, handleUpdateDemoRoom]);
+
+  const handleGoToDeposit = useCallback(() => {
+    setHowToPlayOpen(false);
+    if (!fbUser && !emailSession) {
+      handleRequireAuth();
+      return;
+    }
+    setUserTab('wallet');
+  }, [fbUser, emailSession, handleRequireAuth]);
+
+  const handleGoogleSignIn = async () => {
+    await signInWithPopup(auth, googleProvider);
+    setEmailSession(null);
+    notify('ok', 'Signed in securely with Google.');
+  };
+
+  const handleEmailAuthenticated = (session: EmailOtpSession) => {
+    setEmailSession(session);
+  };
+
+  const handleAdminAuthenticated = (session: EmailOtpSession) => {
+    setEmailSession(session);
+    switchMode('admin');
+  };
+
+  const adminEmailSessionActive = emailSession?.user.role === 'ADMIN';
+
+  const handleSignOut = async () => {
+    if (emailSession) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${emailSession.token}` },
+        });
+      } catch {
+        // ignore network error during logout
+      }
+      setEmailSession(null);
+    }
+    if (fbUser) {
+      await signOut(auth);
+    }
+    setVerifyTick(0);
+    switchMode('user');
+    setUserTab('pools');
+    notify('ok', 'Signed out.');
+  };
+
+  const isGeoBlocked =
+    privateInfo?.country && flags.restrictedCountries.includes(privateInfo.country.toUpperCase());
+
+  // Admin Console: unlocked in BOTH Portrait and Landscape
+  if (mode === 'admin') {
+    return (
+      <>
+        {notice && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-xl text-sm font-medium border shadow-2xl ${
+              notice.kind === 'ok'
+                ? 'bg-emerald-950 border-emerald-700 text-emerald-100'
+                : 'bg-red-950 border-red-700 text-red-100'
+            }`}
+          >
+            {notice.msg}
+          </div>
+        )}
+        <AdminPanel
+          isAdmin={isAdmin}
+          adminEmailSessionActive={adminEmailSessionActive}
+          adminSessionToken={adminEmailSessionActive ? emailSession?.token || null : null}
+          onAdminSessionRotated={(next) => setEmailSession(next)}
+          configPersisted={configPersisted}
+          currencies={currencies}
+          slabs={slabs}
+          flags={flags}
+          reserves={reserves}
+          onAdminAuthenticated={handleAdminAuthenticated}
+          onOpenAuthModal={(tab) => handleOpenAuthModal(tab || 'password')}
+          onGoogleSignIn={handleGoogleSignIn}
+          onExitAdmin={() => switchMode('user')}
+          onRefreshConfig={() => setConfigTick((t) => t + 1)}
+          onNotify={notify}
+        />
+        <AuthModal
+          open={authModalOpen}
+          defaultTab={authModalTab}
+          defaultMode={authModalMode}
+          onClose={() => setAuthModalOpen(false)}
+          onGoogleSignIn={handleGoogleSignIn}
+          onEmailAuthenticated={handleEmailAuthenticated}
+          onPasswordAuthenticated={() => setEmailSession(null)}
+          onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
+          onVerifiedComplete={() => setUserTab('profile')}
+          onNotify={notify}
+        />
+      </>
+    );
+  }
+
+  // Only force landscape on mobile when viewing Play (the game board); Profile stays in portrait
+  const isBoard = userTab === 'pools';
+  const forceLandscape = isBoard && isPortraitMobile;
+
+  return (
+    <div
+      className={`bg-[#07060A] text-slate-100 flex flex-col ${
+        forceLandscape ? 'mobile-landscape-force' : 'min-h-[100dvh] h-[100dvh] w-full overflow-hidden'
+      }`}
+    >
+      {/* Top-edge hover/touch zone to reveal auto-hidden menu on game board */}
+      {isBoard && !headerVisible && (
+        <>
+          <div
+            className="fixed top-0 left-0 right-0 h-5 z-40"
+            onMouseEnter={revealHeader}
+            onTouchStart={revealHeader}
+          />
+          <button
+            type="button"
+            onClick={revealHeader}
+            aria-label="Show menu"
+            className="fixed top-1.5 right-2 sm:top-2.5 sm:right-3 z-50 flex items-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-[#0D0B12]/90 hover:bg-[#16131E] border border-[#C5912C]/50 text-[10px] sm:text-[11px] font-bold text-[#FDE08D] backdrop-blur-md shadow-lg transition-opacity cursor-pointer"
+          >
+            <span>Menu</span>
+            <ChevronDown className="w-3 h-3" />
+          </button>
+        </>
+      )}
+
+      {/* Header-only Navigation: ONLY Play and Profile buttons + Fullscreen toggle */}
+      <header
+        onMouseEnter={() => {
+          if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+        }}
+        onMouseLeave={() => {
+          if (isBoard) scheduleHeaderHide();
+        }}
+        className={`fixed top-0 left-0 right-0 z-40 h-12 sm:h-14 bg-[#09080C]/92 backdrop-blur-md border-b border-[#C5912C]/35 transition-all duration-300 ${
+          isBoard && !headerVisible
+            ? '-translate-y-full opacity-0 pointer-events-none'
+            : 'translate-y-0 opacity-100'
+        }`}
+      >
+        <div className="w-full h-full px-3 sm:px-6 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setUserTab('pools')}
+            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+          >
+            <Crown className="w-4 h-4 sm:w-5 sm:h-5 text-[#EAB308] shrink-0" />
+            <span>Earning Pool</span>
+          </button>
+
+          <nav className="flex items-center gap-2 shrink-0" aria-label="Main navigation">
+            <button
+              type="button"
+              onClick={() => setUserTab('pools')}
+              className={`min-h-[34px] px-3.5 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                isBoard
+                  ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
+                  : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!fbUser && !emailSession) {
+                  handleRequireAuth();
+                } else {
+                  setUserTab('profile');
+                }
+              }}
+              className={`min-h-[34px] px-3.5 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                !isBoard
+                  ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
+                  : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
+              }`}
+            >
+              <UserCircle2 className="w-4 h-4" />
+              <span>Profile</span>
+            </button>
+
+            <button
+              type="button"
+              data-silent-click="true"
+              onClick={() => {
+                const next = toggleSoundMute();
+                setSoundMuted(next);
+                if (!next) sfxClick();
+              }}
+              title={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
+              aria-label={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
+              className="min-h-[34px] w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+            >
+              {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              className="min-h-[34px] w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {isBoard ? (
+        <main className="relative flex-1 w-full h-full min-h-0 overflow-hidden bg-[#07060A]">
+          {isGeoBlocked && (
+            <div className="fixed top-14 left-1/2 -translate-x-1/2 z-30 bg-red-950/90 border border-red-700 rounded-xl px-4 py-2 text-xs text-red-100 font-medium shadow-xl">
+              Real-money pool operations are restricted in your jurisdiction ({privateInfo?.country}).
+            </div>
+          )}
+          <PoolBoard
+            uid={uid}
+            displayName={profile?.displayName || fbUser?.displayName || emailSession?.user.displayName || 'Player'}
+            currency={currency}
+            slabs={slabs}
+            selectedSlabNum={selectedSlabNum}
+            autoRejoin={autoRejoin}
+            forceFastForward={forceFastForward}
+            rooms={rooms}
+            wallet={activeWallet}
+            flags={flags}
+            serverTimeOffsetMs={serverTimeOffsetMs}
+            demoCreditsMinor={activeDemoCredits}
+            demoRoom={activeDemoRoom}
+            onUpdateDemoCredits={handleUpdateDemoCredits}
+            onUpdateDemoRoom={handleUpdateDemoRoom}
+            onRecordDemoDraw={handleRecordDemoDraw}
+            onAddCustomBalance={handleAddCustomBalance}
+            onSelectSlab={setSelectedSlabNum}
+            onClearFastForward={() => setForceFastForward(false)}
+            onNotify={notify}
+            hasRealDeposit={hasRealDeposit}
+            onOpenHowToPlay={() => setHowToPlayOpen(true)}
+            onGoToDeposit={handleGoToDeposit}
+          />
+        </main>
+      ) : (
+        <main className="flex-1 w-full min-h-0 overflow-y-auto bg-[#07060A]">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-16 sm:pt-20 pb-12 space-y-5">
+            {fbUser && !isAccountVerified && fbUser.email && (
+              <div className="bg-amber-950/60 border border-amber-500/45 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
+                <div className="space-y-0.5 max-w-xl">
+                  <div className="font-bold text-amber-200">Verify your email address</div>
+                  <div className="text-amber-100/80">
+                    Click the verification link sent to <span className="font-mono">{fbUser.email}</span> to unlock your wallet, pools, and live support chat.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await sendEmailVerification(fbUser);
+                        notify('ok', `Verification link re-sent to ${fbUser.email}.`);
+                      } catch {
+                        notify('err', 'Please wait a moment before requesting another verification email.');
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold hover:bg-amber-300 cursor-pointer"
+                  >
+                    Resend Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await fbUser.reload();
+                        if (auth.currentUser?.emailVerified) {
+                          await auth.currentUser.getIdToken(true);
+                          setVerifyTick((t) => t + 1);
+                          notify('ok', 'Email verified! Your account is now unlocked.');
+                        } else {
+                          notify('err', 'Email is not verified yet. Check your inbox and spam folder.');
+                        }
+                      } catch {
+                        notify('err', 'Could not refresh verification status.');
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white font-semibold hover:bg-slate-700 cursor-pointer"
+                  >
+                    I&apos;ve Verified
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isGeoBlocked && (
+              <div className="bg-red-950/60 border border-red-800 rounded-2xl p-4 text-sm text-red-200 font-medium">
+                Real-money pool operations are restricted in your detected jurisdiction ({privateInfo?.country}).
+              </div>
+            )}
+
+            {userTab === 'profile' && (
+              <ProfileView
+                profile={profile}
+                privateInfo={privateInfo}
+                currency={currency}
+                slabs={slabs}
+                selectedSlabNum={selectedSlabNum}
+                autoRejoin={autoRejoin}
+                wallet={activeWallet}
+                demoCreditsMinor={activeDemoCredits}
+                isAdmin={isAdmin}
+                adminEmailSessionActive={adminEmailSessionActive}
+                sessions={sessions}
+                ledgerEntries={ledgerEntries}
+                busyAction={busyAction}
+                onChangeCurrency={setCurrency}
+                onChangeSlab={setSelectedSlabNum}
+                onToggleAutoRejoin={setAutoRejoin}
+                onSpawnFakePlayers={handleSpawnFakePlayers}
+                onAddTestCredit={handleAddTestCredit}
+                onSkipTimer={handleSkipTimer}
+                onNavigate={(tab) => setUserTab(tab)}
+                onOpenAdmin={() => switchMode('admin')}
+                onSignOut={handleSignOut}
+                onNotify={notify}
+                onRequireAuth={handleRequireAuth}
+                hasRealDeposit={hasRealDeposit}
+                onOpenHowToPlay={() => setHowToPlayOpen(true)}
+                emailSessionUser={emailSession?.user || null}
+              />
+            )}
+
+            {userTab === 'wallet' && (
+              <WalletView
+                uid={uid}
+                currencyConfig={activeCurrencyConfig}
+                currencies={currencies}
+                wallets={wallets}
+                wallet={activeWallet}
+                deposits={deposits}
+                depositRequests={depositRequests}
+                withdrawals={withdrawals}
+                ledgerEntries={ledgerEntries}
+                flags={flags}
+                paymentConfigs={paymentConfigs}
+                savedMethods={savedMethods}
+                onChangeCurrency={setCurrency}
+                onBackToProfile={() => setUserTab('profile')}
+                onRequireAuth={handleRequireAuth}
+                onNotify={notify}
+              />
+            )}
+
+            {userTab === 'referrals' && (
+              <ReferralsView
+                profile={profile}
+                currency={currency}
+                wallet={activeWallet}
+                referrals={referrals}
+                flags={flags}
+                onBackToProfile={() => setUserTab('profile')}
+                onRequireAuth={handleRequireAuth}
+                onNotify={notify}
+              />
+            )}
+
+            {userTab === 'winners' && (
+              <WinnersView
+                currency={currency}
+                draws={combinedDraws}
+                myEffectiveUid={myEffectiveUid}
+                onBackToProfile={() => setUserTab('profile')}
+                onPlayNow={() => setUserTab('pools')}
+              />
+            )}
+
+            {userTab === 'support' && (
+              <UserLiveChatView
+                profile={profile}
+                onBackToProfile={() => setUserTab('profile')}
+                onRequireAuth={handleRequireAuth}
+                onNotify={notify}
+              />
+            )}
+          </div>
+        </main>
+      )}
+
+      {/* Toast Notification */}
+      {notice && (
+        <div
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-5 z-50 max-w-sm px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border shadow-2xl ${
+            notice.kind === 'ok'
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+              : 'bg-red-950/95 border-red-500/50 text-red-100'
+          }`}
+        >
+          {notice.msg}
+        </div>
+      )}
+      <AuthModal
+        open={authModalOpen}
+        defaultTab={authModalTab}
+        defaultMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onGoogleSignIn={handleGoogleSignIn}
+        onEmailAuthenticated={handleEmailAuthenticated}
+        onPasswordAuthenticated={() => setEmailSession(null)}
+        onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
+        onVerifiedComplete={() => setUserTab('profile')}
+        onNotify={notify}
+      />
+      <HowToPlayModal
+        open={howToPlayOpen}
+        onClose={() => setHowToPlayOpen(false)}
+        onEnterDemoPlayground={handleEnterDemoPlayground}
+        onGoToDeposit={handleGoToDeposit}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <PlatformShell />
+    </ErrorBoundary>
+  );
+}
