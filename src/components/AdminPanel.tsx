@@ -19,29 +19,25 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, ShieldCheck, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import { AdminLoginPage } from './AdminLoginPage';
+import { ConfigurationBarsPanel } from './ConfigurationBarsPanel';
 import { DepositAutomationAdminPanel } from './DepositAutomationAdminPanel';
-import { PaymentMethodsConfigPanel } from './PaymentMethodsConfigPanel';
+import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
 import { AdminSupportChatPanel } from './SupportChatView';
 import { BOOTSTRAP_ADMIN_EMAIL, countryCodeToName, formatMinor } from '../lib/config';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
-  adminApproveMakerChecker,
-  adminCreateFakeUser,
   adminCreateManagedUser,
-  adminCreateMakerCheckerRequest,
   adminDeleteSession,
   adminDeleteUser,
-  adminExecutePrivacyErasure,
   adminGrantCreditToAllUsers,
   adminGrantCreditToSingleUser,
-  adminProcessWithdrawal,
-  adminResolveDispute,
   adminSeedFakeUsersWithCredit,
   adminSendUserPasswordReset,
+  adminSetSystemUserStatus,
   adminSetUserFreeze,
+  adminSetUserPermissions,
   adminSetUserWalletBalance,
   adminSetUserWithdrawalEnabled,
   adminUpdateManagedUser,
@@ -49,28 +45,35 @@ import {
   logAdminAudit,
 } from '../lib/ledgerEngine';
 import { runMustPassQASuite } from '../lib/qaTests';
-import type {
-  AdminAuditLog,
-  CurrencyCode,
-  CurrencyConfig,
-  DepositRequestRecord,
-  MakerCheckerRequest,
-  P2PDispute,
-  PaymentMethodConfig,
-  PrivacyRequest,
-  QATestResult,
-  SlabConfig,
-  SystemFlags,
-  TreasuryReserve,
-  UserProfile,
-  UserSessionTelemetry,
-  Wallet,
-  WalletTransactionAudit,
-  WithdrawalRecord,
+import {
+  ALL_ADMIN_PERMISSIONS,
+  type AdminAuditLog,
+  type AdminPermissionKey,
+  type CurrencyCode,
+  type CurrencyConfig,
+  type DepositRequestRecord,
+  type MakerCheckerRequest,
+  type P2PDispute,
+  type PaymentMethodConfig,
+  type PrivacyRequest,
+  type QATestResult,
+  type SlabConfig,
+  type SystemAccountStatus,
+  type SystemFlags,
+  type TreasuryReserve,
+  type UserProfile,
+  type UserSessionTelemetry,
+  type Wallet,
+  type WalletTransactionAudit,
+  type WithdrawalRecord,
 } from '../types/platform';
+
+export type AdminTab = 'treasury' | 'deposits' | 'withdrawals' | 'telemetry' | 'support' | 'config' | 'qa';
 
 interface AdminPanelProps {
   isAdmin: boolean;
+  userPermissions?: AdminPermissionKey[];
+  initialTab?: AdminTab;
   adminEmailSessionActive?: boolean;
   adminSessionToken?: string | null;
   onAdminSessionRotated?: (session: {
@@ -95,10 +98,10 @@ interface AdminPanelProps {
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
 
-type AdminTab = 'telemetry' | 'treasury' | 'deposits' | 'operations' | 'support' | 'config' | 'qa';
-
 export function AdminPanel({
   isAdmin,
+  userPermissions = [],
+  initialTab,
   adminEmailSessionActive = false,
   adminSessionToken = null,
   onAdminSessionRotated,
@@ -114,7 +117,43 @@ export function AdminPanel({
   onRefreshConfig,
   onNotify,
 }: AdminPanelProps) {
-  const [tab, setTab] = useState<AdminTab>('treasury');
+  const hasPerm = (perm: AdminPermissionKey): boolean =>
+    isAdmin || userPermissions.includes(perm);
+
+  const visibleTabs = useMemo(() => {
+    const all: Array<{ id: AdminTab; label: string; perm: AdminPermissionKey }> = [
+      { id: 'treasury', label: 'Treasury', perm: 'manage_treasury' },
+      { id: 'deposits', label: 'Deposit Maintenance', perm: 'manage_deposits' },
+      { id: 'withdrawals', label: 'Withdrawal Maintenance', perm: 'manage_withdrawals' },
+      { id: 'telemetry', label: 'Users & Credits', perm: 'manage_users' },
+      { id: 'support', label: 'Live Chat', perm: 'manage_support' },
+      { id: 'config', label: 'Configuration', perm: 'manage_config' },
+      { id: 'qa', label: 'QA Suite', perm: 'manage_qa' },
+    ];
+    if (isAdmin || adminEmailSessionActive) return all;
+    return all.filter((t) => userPermissions.includes(t.perm));
+  }, [isAdmin, adminEmailSessionActive, userPermissions]);
+
+  const [tab, setTab] = useState<AdminTab>(() => {
+    if (initialTab) return initialTab;
+    if (isAdmin || adminEmailSessionActive) return 'treasury';
+    if (userPermissions.includes('manage_deposits')) return 'deposits';
+    if (userPermissions.includes('manage_withdrawals')) return 'withdrawals';
+    if (userPermissions.includes('manage_users')) return 'telemetry';
+    if (userPermissions.includes('manage_config')) return 'config';
+    if (userPermissions.includes('manage_support')) return 'support';
+    if (userPermissions.includes('manage_qa')) return 'qa';
+    return 'treasury';
+  });
+
+  useEffect(() => {
+    if (initialTab && visibleTabs.some((t) => t.id === initialTab)) {
+      setTab(initialTab);
+    } else if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === tab)) {
+      setTab(visibleTabs[0].id);
+    }
+  }, [initialTab, visibleTabs, tab]);
+
   const [loading, setLoading] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [sessions, setSessions] = useState<UserSessionTelemetry[]>([]);
@@ -128,26 +167,7 @@ export function AdminPanel({
   const [depositRequests, setDepositRequests] = useState<DepositRequestRecord[]>([]);
   const [walletTransactions, setWalletTransactions] = useState<WalletTransactionAudit[]>([]);
 
-  // Maker-checker form
-  const [mcUid, setMcUid] = useState('');
-  const [mcCurrency, setMcCurrency] = useState<CurrencyCode>('USD');
-  const [mcBucket, setMcBucket] = useState<'AVAILABLE_CASH' | 'LOCKED_REF_BONUS'>('AVAILABLE_CASH');
-  const [mcDelta, setMcDelta] = useState('1000');
-  const [mcReason, setMcReason] = useState('Goodwill reconciliation credit');
-
-  // Config form
-  const [restrictedText, setRestrictedText] = useState(flags.restrictedCountries.join(', '));
-  const [rakeBpsInput, setRakeBpsInput] = useState(String(flags.defaultRakeBps));
-  const [timerSecInput, setTimerSecInput] = useState(String(flags.defaultTimerSeconds));
-  const [refPoolsInput, setRefPoolsInput] = useState(String(flags.referralMinPools));
-  const [binanceAddrInput, setBinanceAddrInput] = useState(flags.binanceUsdtAddress || '');
-  const [binanceNetInput, setBinanceNetInput] = useState<'TRC20' | 'BEP20' | 'ERC20'>(
-    flags.binanceUsdtNetwork || 'TRC20'
-  );
-  useEffect(() => {
-    setBinanceAddrInput(flags.binanceUsdtAddress || '');
-    setBinanceNetInput(flags.binanceUsdtNetwork || 'TRC20');
-  }, [flags.binanceUsdtAddress, flags.binanceUsdtNetwork]);
+  const [simDepositTargetUid, setSimDepositTargetUid] = useState<string>('');
 
   // Reserve editor
   const [editReserveCur, setEditReserveCur] = useState<CurrencyCode>('USD');
@@ -158,25 +178,34 @@ export function AdminPanel({
   const [qaResults, setQaResults] = useState<QATestResult[] | null>(null);
   const [qaRunning, setQaRunning] = useState(false);
 
-  // Admin Managed User / Editor / Moderator creation & inline editing state
-  const [newRoleInput, setNewRoleInput] = useState<'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN'>('EDITOR');
+  // Admin Managed User / System Account creation & inline editing state
+  const [newRoleInput, setNewRoleInput] = useState<'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN'>('USER');
   const [newAccountIdInput, setNewAccountIdInput] = useState('');
   const [newUserEmailInput, setNewUserEmailInput] = useState('');
+  const [newIsSystemAccount, setNewIsSystemAccount] = useState(false);
+  const [newSystemStatus, setNewSystemStatus] = useState<SystemAccountStatus>('PENDING');
   const [editingUser, setEditingUser] = useState<{
     uid: string;
     displayName: string;
     accountId: string;
     role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
   } | null>(null);
+  const [permModalUser, setPermModalUser] = useState<{
+    user: UserProfile;
+    selected: AdminPermissionKey[];
+  } | null>(null);
   const [resetEmailInput, setResetEmailInput] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
   const [rowResetPw, setRowResetPw] = useState<{ uid: string; email: string } | null>(null);
 
-  // User table filter controls (for support lookups)
+  // User table filter controls
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'ALL' | 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN'>('ALL');
   const [userStatusFilter, setUserStatusFilter] = useState<'ALL' | 'ACTIVE' | 'FROZEN' | 'ERASED'>('ALL');
   const [userWithdrawalFilter, setUserWithdrawalFilter] = useState<'ALL' | 'ON' | 'OFF'>('ALL');
+  const [userAccountTypeFilter, setUserAccountTypeFilter] = useState<
+    'ALL' | 'REAL' | 'SYSTEM' | 'SYSTEM_PENDING' | 'SYSTEM_APPROVED'
+  >('ALL');
 
   // Admin Fake Users & Credit Controls
   const [fakeCurrency, setFakeCurrency] = useState<CurrencyCode>('USD');
@@ -193,88 +222,93 @@ export function AdminPanel({
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
-  // Admin password change state (for server admin session)
-  const [curAdminPw, setCurAdminPw] = useState('');
-  const [newAdminPw, setNewAdminPw] = useState('');
-  const [pwChangeBusy, setPwChangeBusy] = useState(false);
-
-  const handleChangeAdminPassword = async () => {
-    if (!adminSessionToken) {
-      onNotify('err', 'Sign in on the Admin tab first.');
-      return;
-    }
-    if (!curAdminPw) {
-      onNotify('err', 'Enter your current admin password.');
-      return;
-    }
-    if (newAdminPw.length < 8) {
-      onNotify('err', 'New password must be at least 8 characters.');
-      return;
-    }
-    setPwChangeBusy(true);
-    try {
-      const res = await fetch('/api/auth/admin/change-password', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminSessionToken}`,
-        },
-        body: JSON.stringify({ currentPassword: curAdminPw, newPassword: newAdminPw }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.token || !data.user) {
-        onNotify('err', data.error || 'Could not update admin password.');
-        return;
-      }
-      onAdminSessionRotated?.({
-        token: data.token,
-        expiresAtMs: data.expiresAtMs,
-        user: data.user,
-      });
-      setCurAdminPw('');
-      setNewAdminPw('');
-      onNotify('ok', 'Admin password updated successfully.');
-    } catch {
-      onNotify('err', 'Network error while updating admin password.');
-    } finally {
-      setPwChangeBusy(false);
-    }
-  };
+  const hasAnyStaffAccess = isAdmin || userPermissions.length > 0;
 
   const loadAdminData = async () => {
-    if (!isAdmin) return;
+    if (!hasAnyStaffAccess) return;
     setLoading(true);
     try {
-      const [uSnap, sSnap, wSnap, wdSnap, dSnap, mcSnap, pSnap, aSnap, pcSnap, drSnap, wtSnap] = await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(50))),
-        getDocs(query(collection(db, 'sessions'), limit(50))),
-        getDocs(query(collection(db, 'wallets'), limit(100))),
-        getDocs(query(collection(db, 'withdrawals'), limit(50))),
-        getDocs(query(collection(db, 'p2pDisputes'), limit(50))),
-        getDocs(query(collection(db, 'makerCheckerRequests'), limit(50))),
-        getDocs(query(collection(db, 'privacyRequests'), limit(50))),
-        getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(40))),
-        getDocs(query(collection(db, 'paymentConfigs'), limit(100))),
-        getDocs(query(collection(db, 'depositRequests'), limit(80))),
-        getDocs(query(collection(db, 'walletTransactions'), limit(80))),
-      ]);
-      const loadedUsers = uSnap.docs.map((d) => d.data() as UserProfile);
-      setUsers(loadedUsers);
-      if (!mcUid && loadedUsers.length > 0) setMcUid(loadedUsers[0].uid);
-      setSessions(sSnap.docs.map((d) => d.data() as UserSessionTelemetry));
-      setWallets(wSnap.docs.map((d) => d.data() as Wallet));
-      setWithdrawals(wdSnap.docs.map((d) => d.data() as WithdrawalRecord));
-      setDisputes(dSnap.docs.map((d) => d.data() as P2PDispute));
-      setMcRequests(mcSnap.docs.map((d) => d.data() as MakerCheckerRequest));
-      setPrivacyReqs(pSnap.docs.map((d) => d.data() as PrivacyRequest));
-      setAuditLogs(aSnap.docs.map((d) => d.data() as AdminAuditLog));
-      setPaymentConfigs(pcSnap.docs.map((d) => d.data() as PaymentMethodConfig));
-      setDepositRequests(drSnap.docs.map((d) => d.data() as DepositRequestRecord));
-      setWalletTransactions(
-        wtSnap.docs
-          .map((d) => d.data() as WalletTransactionAudit)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      const canUsers = isAdmin || userPermissions.includes('manage_users');
+      const canDeposits = isAdmin || userPermissions.includes('manage_deposits');
+      const canWithdrawals = isAdmin || userPermissions.includes('manage_withdrawals');
+      const canTreasury = isAdmin || userPermissions.includes('manage_treasury');
+      const canConfig = isAdmin || userPermissions.includes('manage_config');
+
+      const tasks: Promise<void>[] = [];
+
+      if (canUsers || canDeposits) {
+        tasks.push(
+          getDocs(query(collection(db, 'users'), limit(100))).then((snap) =>
+            setUsers(snap.docs.map((d) => d.data() as UserProfile))
+          )
+        );
+      }
+      if (isAdmin) {
+        tasks.push(
+          getDocs(query(collection(db, 'sessions'), limit(50))).then((snap) =>
+            setSessions(snap.docs.map((d) => d.data() as UserSessionTelemetry))
+          )
+        );
+      }
+      if (canUsers || canDeposits || canWithdrawals || canTreasury) {
+        tasks.push(
+          getDocs(query(collection(db, 'wallets'), limit(150))).then((snap) =>
+            setWallets(snap.docs.map((d) => d.data() as Wallet))
+          )
+        );
+      }
+      if (canWithdrawals || canTreasury) {
+        tasks.push(
+          getDocs(query(collection(db, 'withdrawals'), limit(80))).then((snap) =>
+            setWithdrawals(snap.docs.map((d) => d.data() as WithdrawalRecord))
+          )
+        );
+      }
+      if (canWithdrawals) {
+        tasks.push(
+          getDocs(query(collection(db, 'p2pDisputes'), limit(50))).then((snap) =>
+            setDisputes(snap.docs.map((d) => d.data() as P2PDispute))
+          ),
+          getDocs(query(collection(db, 'makerCheckerRequests'), limit(50))).then((snap) =>
+            setMcRequests(snap.docs.map((d) => d.data() as MakerCheckerRequest))
+          )
+        );
+      }
+      if (canConfig) {
+        tasks.push(
+          getDocs(query(collection(db, 'privacyRequests'), limit(50))).then((snap) =>
+            setPrivacyReqs(snap.docs.map((d) => d.data() as PrivacyRequest))
+          ),
+          getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(40))).then((snap) =>
+            setAuditLogs(snap.docs.map((d) => d.data() as AdminAuditLog))
+          )
+        );
+      }
+      tasks.push(
+        getDocs(query(collection(db, 'paymentConfigs'), limit(100))).then((snap) =>
+          setPaymentConfigs(snap.docs.map((d) => d.data() as PaymentMethodConfig))
+        )
       );
+      if (canDeposits) {
+        tasks.push(
+          getDocs(query(collection(db, 'depositRequests'), limit(100))).then((snap) =>
+            setDepositRequests(snap.docs.map((d) => d.data() as DepositRequestRecord))
+          ),
+          getDocs(query(collection(db, 'walletTransactions'), limit(100))).then((snap) =>
+            setWalletTransactions(
+              snap.docs
+                .map((d) => d.data() as WalletTransactionAudit)
+                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            )
+          )
+        );
+      }
+
+      const settled = await Promise.allSettled(tasks);
+      const rejected = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (rejected) {
+        console.warn('Partial admin fetch skipped:', rejected.reason);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'admin_console');
     } finally {
@@ -283,11 +317,11 @@ export function AdminPanel({
   };
 
   useEffect(() => {
-    if (isAdmin) {
+    if (hasAnyStaffAccess) {
       void loadAdminData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin]);
+  }, [isAdmin, userPermissions.join(',')]);
 
   useEffect(() => {
     const r = reserves.find((x) => x.currency === editReserveCur);
@@ -336,19 +370,34 @@ export function AdminPanel({
       const withdrawalsOn = u.withdrawalsEnabled !== false;
       if (userWithdrawalFilter === 'ON' && !withdrawalsOn) return false;
       if (userWithdrawalFilter === 'OFF' && withdrawalsOn) return false;
+      if (userAccountTypeFilter === 'REAL' && u.isSystemAccount) return false;
+      if (userAccountTypeFilter === 'SYSTEM' && !u.isSystemAccount) return false;
+      if (
+        userAccountTypeFilter === 'SYSTEM_PENDING' &&
+        (!u.isSystemAccount || u.systemAccountStatus === 'APPROVED')
+      ) {
+        return false;
+      }
+      if (
+        userAccountTypeFilter === 'SYSTEM_APPROVED' &&
+        (!u.isSystemAccount || u.systemAccountStatus !== 'APPROVED')
+      ) {
+        return false;
+      }
       if (q) {
-        const hay = `${u.displayName} ${u.accountId || ''} ${u.uid} ${u.defaultCurrency} ${u.role}`.toLowerCase();
+        const hay = `${u.displayName} ${u.accountId || ''} ${u.uid} ${u.defaultCurrency} ${u.role} ${u.isSystemAccount ? 'system' : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [users, userSearchFilter, userRoleFilter, userStatusFilter, userWithdrawalFilter]);
+  }, [users, userSearchFilter, userRoleFilter, userStatusFilter, userWithdrawalFilter, userAccountTypeFilter]);
 
   const hasActiveUserFilters =
     userSearchFilter.trim().length > 0 ||
     userRoleFilter !== 'ALL' ||
     userStatusFilter !== 'ALL' ||
-    userWithdrawalFilter !== 'ALL';
+    userWithdrawalFilter !== 'ALL' ||
+    userAccountTypeFilter !== 'ALL';
 
   const handleToggleGlobalFlag = async (key: keyof Pick<SystemFlags, 'depositsEnabled' | 'withdrawalsEnabled' | 'poolSpawningEnabled' | 'maintenanceMode'>) => {
     if (!configPersisted) {
@@ -427,38 +476,24 @@ export function AdminPanel({
     }
   };
 
-  const handleSaveGlobalConfig = async () => {
-    if (!isAdmin) {
-      onNotify('err', `Sign in with Google or Firebase Auth (${BOOTSTRAP_ADMIN_EMAIL}) to save rules.`);
+  const handleSaveGlobalConfigPatch = async (patch: Partial<SystemFlags>) => {
+    if (!hasPerm('manage_config')) {
+      onNotify('err', 'Configuration permission required to update global rules.');
       return;
     }
     if (!configPersisted) {
       onNotify('err', 'Initialize platform config first.');
       return;
     }
-    const restrictedCountries = restrictedText
-      .split(',')
-      .map((s) => s.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2))
-      .filter(Boolean);
     try {
       await updateDoc(doc(db, 'systemFlags', 'global'), {
-        restrictedCountries,
-        defaultRakeBps: Math.min(2000, Math.max(0, Math.round(Number(rakeBpsInput) || 500))),
-        defaultTimerSeconds: Math.min(300, Math.max(5, Math.round(Number(timerSecInput) || 20))),
-        referralMinPools: Math.min(1000, Math.max(0, Math.round(Number(refPoolsInput) || 3))),
-        binanceUsdtAddress: binanceAddrInput.trim().slice(0, 160),
-        binanceUsdtNetwork: binanceNetInput,
+        ...patch,
         updatedAt: new Date().toISOString(),
       });
-      await logAdminAudit(
-        'CONFIG_UPDATED',
-        'systemFlags',
-        'global',
-        `Updated rake=${rakeBpsInput}bps, timer=${timerSecInput}s, binance=${binanceNetInput}, geo=${restrictedCountries.join(',')}`
-      );
+      await logAdminAudit('CONFIG_UPDATED', 'systemFlags', 'global', `Updated flags: ${Object.keys(patch).join(', ')}`);
       onRefreshConfig();
       await loadAdminData();
-      onNotify('ok', 'Global rules & Binance USDT wallet saved.');
+      onNotify('ok', 'Platform configuration saved.');
     } catch (e) {
       handleFirestoreError(e, OperationType.UPDATE, 'systemFlags/global');
     }
@@ -477,7 +512,7 @@ export function AdminPanel({
     }
   };
 
-  if (!isAdmin && !adminEmailSessionActive) {
+  if (!hasAnyStaffAccess && !adminEmailSessionActive) {
     return (
       <AdminLoginPage
         onAdminAuthenticated={(session) => onAdminAuthenticated?.(session)}
@@ -493,21 +528,26 @@ export function AdminPanel({
     <div className="min-h-screen bg-[#0B1120] text-slate-100">
       {/* Separated Admin Header (Strict 3-zone contract) */}
       <header className="border-b border-slate-800 bg-[#0F172A]/95 sticky top-0 z-20 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            Earning Pool Admin
-          </span>
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
+              {isAdmin || adminEmailSessionActive ? (
+                <>
+                  <span className="notranslate" translate="no">Earning Pool</span> Admin
+                </>
+              ) : (
+                'Maintenance Console'
+              )}
+            </span>
+            {!isAdmin && !adminEmailSessionActive && userPermissions.length > 0 && (
+              <span className="px-2 py-0.5 rounded bg-sky-950 border border-sky-700 font-mono text-[10px] font-bold text-sky-300">
+                DELEGATED
+              </span>
+            )}
+          </div>
 
-          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium">
-            {([
-              ['treasury', 'Treasury'],
-              ['deposits', 'Deposits & API'],
-              ['telemetry', 'Users & Credits'],
-              ['support', 'Live Chat'],
-              ['operations', 'Operations'],
-              ['config', 'Config'],
-              ['qa', 'QA Suite'],
-            ] as [AdminTab, string][]).map(([id, label]) => (
+          <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium">
+            {visibleTabs.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
@@ -848,15 +888,20 @@ export function AdminPanel({
                           displayName: fakeNameInput.trim(),
                           accountId: newAccountIdInput.trim() || undefined,
                           email: newUserEmailInput.trim() || undefined,
-                          role: newRoleInput,
+                          role: isAdmin ? newRoleInput : 'USER',
                           currency: fakeCurrency,
                           initialCreditMinor: amountMinor,
+                          isSystemAccount: newIsSystemAccount,
+                          systemAccountStatus: newSystemStatus,
                         });
                         setFakeNameInput('');
                         setNewAccountIdInput('');
                         setNewUserEmailInput('');
                         await loadAdminData();
-                        onNotify('ok', `Created ${newRoleInput} account${amountMinor > 0 ? ` with +${formatMinor(amountMinor, fakeCurrency)}` : ''}.`);
+                        onNotify(
+                          'ok',
+                          `Created ${newIsSystemAccount ? `System User (${newSystemStatus})` : newRoleInput} account${amountMinor > 0 ? ` with +${formatMinor(amountMinor, fakeCurrency)}` : ''}.`
+                        );
                       } catch (e) {
                         onNotify('err', e instanceof Error ? e.message : 'Failed to create account.');
                       } finally {
@@ -866,9 +911,35 @@ export function AdminPanel({
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    {fakeBusy === 'single' ? 'Creating...' : `Create ${newRoleInput}`}
+                    {fakeBusy === 'single'
+                      ? 'Creating...'
+                      : newIsSystemAccount
+                        ? 'Create System User'
+                        : `Create ${newRoleInput}`}
                   </button>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/80 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-amber-200 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={newIsSystemAccount}
+                    onChange={(e) => setNewIsSystemAccount(e.target.checked)}
+                    className="accent-amber-500 w-4 h-4 rounded"
+                  />
+                  Mark as System User Account
+                </label>
+                {newIsSystemAccount && (
+                  <select
+                    value={newSystemStatus}
+                    onChange={(e) => setNewSystemStatus(e.target.value as SystemAccountStatus)}
+                    className="px-2.5 py-1.5 bg-slate-950 border border-amber-700/70 rounded-lg text-amber-200 text-xs font-semibold"
+                  >
+                    <option value="PENDING">PENDING (Requires Admin Approval)</option>
+                    <option value="APPROVED">APPROVED (Active System Account)</option>
+                  </select>
+                )}
               </div>
 
               {/* Send Firebase Password Reset Link */}
@@ -1028,6 +1099,22 @@ export function AdminPanel({
                     <option value="ON">Withdraw ON</option>
                     <option value="OFF">Withdraw OFF</option>
                   </select>
+                  <select
+                    aria-label="Filter by account type"
+                    value={userAccountTypeFilter}
+                    onChange={(e) =>
+                      setUserAccountTypeFilter(
+                        e.target.value as 'ALL' | 'REAL' | 'SYSTEM' | 'SYSTEM_PENDING' | 'SYSTEM_APPROVED'
+                      )
+                    }
+                    className="min-h-[36px] px-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white"
+                  >
+                    <option value="ALL">All Account Types</option>
+                    <option value="REAL">Real Accounts</option>
+                    <option value="SYSTEM">All System Accounts</option>
+                    <option value="SYSTEM_PENDING">System · Pending</option>
+                    <option value="SYSTEM_APPROVED">System · Approved</option>
+                  </select>
                   {hasActiveUserFilters && (
                     <button
                       type="button"
@@ -1036,6 +1123,7 @@ export function AdminPanel({
                         setUserRoleFilter('ALL');
                         setUserStatusFilter('ALL');
                         setUserWithdrawalFilter('ALL');
+                        setUserAccountTypeFilter('ALL');
                       }}
                       className="min-h-[36px] px-3 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
                     >
@@ -1152,6 +1240,22 @@ export function AdminPanel({
                                 >
                                   {u.role}
                                 </span>
+                                {u.isSystemAccount && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                      u.systemAccountStatus === 'APPROVED'
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                        : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                    }`}
+                                  >
+                                    SYSTEM · {u.systemAccountStatus || 'PENDING'}
+                                  </span>
+                                )}
+                                {u.permissions && u.permissions.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-950 text-sky-300 border border-sky-700">
+                                    {u.permissions.length} perm{u.permissions.length > 1 ? 's' : ''}
+                                  </span>
+                                )}
                                 {u.uid.startsWith('fake_') && (
                                   <span className="text-[10px] font-mono text-amber-400">(FAKE)</span>
                                 )}
@@ -1518,6 +1622,79 @@ export function AdminPanel({
                             {u.status !== 'ERASED' && (
                               <button
                                 type="button"
+                                disabled={fakeBusy !== null}
+                                onClick={async () => {
+                                  setFakeBusy(`sys_${u.uid}`);
+                                  try {
+                                    if (!u.isSystemAccount) {
+                                      await adminSetSystemUserStatus({
+                                        uid: u.uid,
+                                        isSystemAccount: true,
+                                        systemAccountStatus: 'PENDING',
+                                      });
+                                      onNotify('ok', `Marked ${u.displayName} as System User Account (PENDING).`);
+                                    } else if (u.systemAccountStatus !== 'APPROVED') {
+                                      await adminSetSystemUserStatus({
+                                        uid: u.uid,
+                                        isSystemAccount: true,
+                                        systemAccountStatus: 'APPROVED',
+                                      });
+                                      onNotify('ok', `Approved System User Account: ${u.displayName}.`);
+                                    } else {
+                                      await adminSetSystemUserStatus({
+                                        uid: u.uid,
+                                        isSystemAccount: false,
+                                        systemAccountStatus: 'PENDING',
+                                      });
+                                      onNotify('ok', `Reverted ${u.displayName} to standard account.`);
+                                    }
+                                    await loadAdminData();
+                                  } catch (e) {
+                                    onNotify('err', e instanceof Error ? e.message : 'System status update failed.');
+                                  } finally {
+                                    setFakeBusy(null);
+                                  }
+                                }}
+                                className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline cursor-pointer disabled:opacity-50"
+                              >
+                                {!u.isSystemAccount
+                                  ? 'Mark System'
+                                  : u.systemAccountStatus !== 'APPROVED'
+                                    ? 'Approve System'
+                                    : 'Revoke System'}
+                              </button>
+                            )}
+                            {u.status !== 'ERASED' && hasPerm('manage_deposits') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSimDepositTargetUid(u.uid);
+                                  setTab('deposits');
+                                }}
+                                className="inline-flex items-center gap-0.5 text-xs font-semibold text-purple-300 hover:text-purple-200 underline cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Sim Deposit
+                              </button>
+                            )}
+                            {isAdmin && u.status !== 'ERASED' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPermModalUser({
+                                    user: u,
+                                    selected: Array.isArray(u.permissions) ? [...u.permissions] : [],
+                                  })
+                                }
+                                className="inline-flex items-center gap-0.5 text-xs font-semibold text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                Permissions
+                              </button>
+                            )}
+                            {u.status !== 'ERASED' && (
+                              <button
+                                type="button"
                                 onClick={async () => {
                                   await adminSetUserFreeze(u.uid, u.status !== 'FROZEN');
                                   await loadAdminData();
@@ -1673,619 +1850,45 @@ export function AdminPanel({
           </div>
         )}
 
-        {/* TAB 3: FINANCIAL CONTROLS & MAKER-CHECKER */}
-        {tab === 'operations' && (
-          <div className="space-y-6">
-            {/* Global Kill Switches */}
-            <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {([
-                ['depositsEnabled', 'Global Deposits'],
-                ['withdrawalsEnabled', 'Global Withdrawals'],
-                ['poolSpawningEnabled', 'Pool Auto-Spawning'],
-                ['maintenanceMode', 'Maintenance Mode'],
-              ] as const).map(([key, label]) => {
-                const active = flags[key];
-                const isDanger = key === 'maintenanceMode' ? active : !active;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleToggleGlobalFlag(key)}
-                    className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
-                      isDanger
-                        ? 'bg-red-950/50 border-red-800 text-red-100'
-                        : 'bg-slate-900 border-slate-800 text-white hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-xs text-slate-400">{label}</div>
-                    <div className={`text-base font-semibold mt-1 ${isDanger ? 'text-red-300' : 'text-emerald-400'}`}>
-                      {active ? 'Enabled' : 'Paused'}
-                    </div>
-                  </button>
-                );
-              })}
-            </section>
-
-            {/* Per-Currency Switches */}
-            <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800">
-                <h3 className="text-sm font-semibold text-white">Per-Currency Kill Switches</h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="px-6 py-3">Currency</th>
-                      <th className="px-4 py-3">Deposits</th>
-                      <th className="px-4 py-3">Withdrawals</th>
-                      <th className="px-6 py-3 text-right">Fees</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {currencies.map((c) => (
-                      <tr key={c.code}>
-                        <td className="px-6 py-3 font-mono font-semibold text-white">{c.code}</td>
-                        <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCurrencyFlag(c, 'depositsEnabled')}
-                            className={`underline cursor-pointer ${c.depositsEnabled ? 'text-emerald-400' : 'text-red-400'}`}
-                          >
-                            {c.depositsEnabled ? 'Active' : 'Paused'}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCurrencyFlag(c, 'withdrawalsEnabled')}
-                            className={`underline cursor-pointer ${c.withdrawalsEnabled ? 'text-emerald-400' : 'text-red-400'}`}
-                          >
-                            {c.withdrawalsEnabled ? 'Active' : 'Paused'}
-                          </button>
-                        </td>
-                        <td className="px-6 py-3 text-right font-mono text-slate-400">
-                          {(c.platformFeeBps / 100).toFixed(2)}% + {formatMinor(c.networkFeeMinor, c.code, false)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            {/* Withdrawals Queue */}
-            <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800">
-                <h3 className="text-sm font-semibold text-white">Withdrawal Approval Queue</h3>
-              </div>
-              {withdrawals.length === 0 ? (
-                <div className="p-6 text-xs text-slate-400">No withdrawal requests recorded.</div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
-                      <tr>
-                        <th className="px-6 py-3">ID</th>
-                        <th className="px-4 py-3">Method &amp; Destination</th>
-                        <th className="px-4 py-3 text-right">Local Payout</th>
-                        <th className="px-4 py-3 text-right">USDT Equiv.</th>
-                        <th className="px-4 py-3">Status</th>
-                        <th className="px-6 py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {withdrawals.map((w) => (
-                        <tr key={w.withdrawalId}>
-                          <td className="px-6 py-3 font-mono text-white">{w.withdrawalId}</td>
-                          <td className="px-4 py-3 text-slate-300 max-w-[260px]">
-                            <div className="font-semibold text-slate-100 flex flex-wrap items-center gap-1.5">
-                              <span>{w.payoutProvider || w.payoutMethod}</span>
-                              {w.paymentCategory && (
-                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                                  {w.paymentCategory}
-                                </span>
-                              )}
-                            </div>
-                            {(w.cryptoToken || w.cryptoNetwork) && (
-                              <div className="text-[10px] font-mono text-amber-300 mt-0.5">
-                                {w.cryptoToken || 'CRYPTO'} · {w.cryptoNetwork || ''}
-                              </div>
-                            )}
-                            <div className="font-mono text-[11px] text-slate-400 truncate">
-                              {w.destination}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-emerald-400 whitespace-nowrap">
-                            <div>{formatMinor(w.netPayoutMinor, w.currency)}</div>
-                            {typeof w.localAmount === 'number' &&
-                              w.paymentCurrency &&
-                              w.paymentCurrency !== w.currency && (
-                                <div className="text-[10px] text-sky-300">
-                                  ≈ {w.localAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} {w.paymentCurrency}
-                                </div>
-                              )}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-amber-300 whitespace-nowrap">
-                            {typeof w.usdtEquivalentMinor === 'number'
-                              ? formatMinor(w.usdtEquivalentMinor, 'USDT')
-                              : '—'}
-                            {typeof w.marketRateUsed === 'number' && w.currency !== 'USDT' && (
-                              <div className="text-[10px] text-slate-400">
-                                1₮ = {w.marketRateUsed} {w.currency}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-slate-300">{w.status}</td>
-                          <td className="px-6 py-3 text-right space-x-2 whitespace-nowrap">
-                            {!['SETTLED', 'REJECTED_REFUNDED'].includes(w.status) && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminProcessWithdrawal(w, 'APPROVE');
-                                    await loadAdminData();
-                                  }}
-                                  className="text-emerald-400 underline cursor-pointer"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminProcessWithdrawal(w, 'SETTLE');
-                                    await loadAdminData();
-                                  }}
-                                  className="text-sky-400 underline cursor-pointer"
-                                >
-                                  Settle
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminProcessWithdrawal(w, 'HOLD');
-                                    await loadAdminData();
-                                  }}
-                                  className="text-amber-400 underline cursor-pointer"
-                                >
-                                  Hold
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await adminProcessWithdrawal(w, 'REJECT_REFUND');
-                                    await loadAdminData();
-                                  }}
-                                  className="text-red-400 underline cursor-pointer"
-                                >
-                                  Reject & Refund
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-
-            {/* P2P Disputes & Maker-Checker */}
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <h3 className="text-sm font-semibold text-white">P2P Escrow Disputes</h3>
-                {disputes.length === 0 ? (
-                  <p className="text-xs text-slate-400">No open disputes.</p>
-                ) : (
-                  <div className="divide-y divide-slate-800 text-xs">
-                    {disputes.map((d) => (
-                      <div key={d.disputeId} className="py-3 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="font-mono text-white">{d.disputeId} · {formatMinor(d.amountMinor, d.currency)}</div>
-                          <div className="text-slate-400 truncate">{d.reason}</div>
-                          <div className="text-slate-500 mt-0.5">Status: {d.status}</div>
-                        </div>
-                        {d.status === 'OPEN' && (
-                          <div className="flex flex-col gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await adminResolveDispute(d, 'REFUNDED_TO_USER', 'Escrow refunded atomically.');
-                                await loadAdminData();
-                              }}
-                              className="text-emerald-400 underline cursor-pointer"
-                            >
-                              Refund User
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await adminResolveDispute(d, 'SETTLED_TO_MERCHANT', 'Merchant proof verified.');
-                                await loadAdminData();
-                              }}
-                              className="text-amber-400 underline cursor-pointer"
-                            >
-                              Settle Merchant
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <h3 className="text-sm font-semibold text-white">Maker-Checker Ledger Adjustments</h3>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <input
-                    value={mcUid}
-                    onChange={(e) => setMcUid(e.target.value)}
-                    placeholder="Target UID"
-                    className="col-span-2 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                  />
-                  <select
-                    value={mcCurrency}
-                    onChange={(e) => setMcCurrency(e.target.value as CurrencyCode)}
-                    className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white"
-                  >
-                    {currencies.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
-                  </select>
-                  <select
-                    value={mcBucket}
-                    onChange={(e) => setMcBucket(e.target.value as 'AVAILABLE_CASH' | 'LOCKED_REF_BONUS')}
-                    className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white"
-                  >
-                    <option value="AVAILABLE_CASH">AVAILABLE_CASH</option>
-                    <option value="LOCKED_REF_BONUS">LOCKED_REF_BONUS</option>
-                  </select>
-                  <input
-                    type="number"
-                    value={mcDelta}
-                    onChange={(e) => setMcDelta(e.target.value)}
-                    placeholder="Delta (minor)"
-                    className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                  />
-                  <input
-                    value={mcReason}
-                    onChange={(e) => setMcReason(e.target.value)}
-                    placeholder="Reason"
-                    className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const delta = Math.round(Number(mcDelta) || 0);
-                    if (!mcUid || delta === 0) return;
-                    await adminCreateMakerCheckerRequest({
-                      uid: mcUid.trim(),
-                      currency: mcCurrency,
-                      bucket: mcBucket,
-                      deltaMinor: delta,
-                      reason: mcReason,
-                    });
-                    await loadAdminData();
-                    onNotify('ok', 'Maker adjustment proposal queued for Checker approval.');
-                  }}
-                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-500 cursor-pointer"
-                >
-                  Submit Maker Proposal
-                </button>
-                <div className="divide-y divide-slate-800 text-xs pt-2">
-                  {mcRequests.map((mc) => (
-                    <div key={mc.reqId} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-mono text-white">
-                          {mc.deltaMinor > 0 ? `+${mc.deltaMinor}` : mc.deltaMinor} {mc.currency} · {mc.bucket}
-                        </div>
-                        <div className="text-slate-400">{mc.status} · {mc.reason}</div>
-                      </div>
-                      {mc.status === 'PENDING' && (
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await adminApproveMakerChecker(mc, true);
-                              await loadAdminData();
-                              onNotify('ok', `Checker approved ${mc.reqId}.`);
-                            }}
-                            className="text-emerald-400 underline cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await adminApproveMakerChecker(mc, false);
-                              await loadAdminData();
-                            }}
-                            className="text-red-400 underline cursor-pointer"
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-          </div>
+        {/* TAB 3: WITHDRAWAL MAINTENANCE */}
+        {tab === 'withdrawals' && (
+          <WithdrawalMaintenancePanel
+            canWrite={hasPerm('manage_withdrawals')}
+            flags={flags}
+            currencies={currencies}
+            withdrawals={withdrawals}
+            disputes={disputes}
+            mcRequests={mcRequests}
+            onToggleGlobalWithdrawals={() => handleToggleGlobalFlag('withdrawalsEnabled')}
+            onToggleCurrencyWithdrawals={(cur) => handleToggleCurrencyFlag(cur, 'withdrawalsEnabled')}
+            onOpenConfig={() => setTab('config')}
+            onRefresh={loadAdminData}
+            onNotify={onNotify}
+          />
         )}
 
-        {/* TAB 4: CONFIG, PRIVACY & AUDIT LOGS */}
+        {/* TAB 4: CONFIGURATION (SEPARATED BARS WITH SETUP LINKS) */}
         {tab === 'config' && (
-          <div className="space-y-6">
-            {/* Firebase Connection Summary & Admin Password */}
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-white">Firebase Connection &amp; Admin Access</h3>
-                  <span
-                    className={`text-[11px] font-mono px-2 py-0.5 rounded-md border ${
-                      isAdmin
-                        ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
-                        : 'bg-amber-950 text-amber-300 border-amber-700'
-                    }`}
-                  >
-                    {isAdmin ? 'Connected' : 'Link Required'}
-                  </span>
-                </div>
-                <dl className="grid grid-cols-1 gap-2 text-xs">
-                  <div className="flex justify-between gap-4 border-b border-slate-800 pb-2">
-                    <dt className="text-slate-400">Project ID</dt>
-                    <dd className="font-mono text-slate-100 truncate">{firebaseConfig.projectId}</dd>
-                  </div>
-                  <div className="flex justify-between gap-4 border-b border-slate-800 pb-2">
-                    <dt className="text-slate-400">Firestore Database</dt>
-                    <dd className="font-mono text-slate-100 truncate">{firebaseConfig.firestoreDatabaseId}</dd>
-                  </div>
-                  <div className="flex justify-between gap-4 border-b border-slate-800 pb-2">
-                    <dt className="text-slate-400">Auth Domain</dt>
-                    <dd className="font-mono text-slate-100 truncate">{firebaseConfig.authDomain}</dd>
-                  </div>
-                  <div className="flex justify-between gap-4 border-b border-slate-800 pb-2">
-                    <dt className="text-slate-400">Bootstrap Admin Email</dt>
-                    <dd className="font-mono text-emerald-300 truncate">{BOOTSTRAP_ADMIN_EMAIL}</dd>
-                  </div>
-                  <div className="flex justify-between gap-4">
-                    <dt className="text-slate-400">Active Firebase User</dt>
-                    <dd className="font-mono text-slate-200 truncate">
-                      {auth.currentUser?.email || 'Not signed in'}
-                    </dd>
-                  </div>
-                </dl>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  For security, Firebase credentials cannot be edited directly from the browser UI. To switch projects, reconfigure Firebase in AI Studio&apos;s project setup or replace <span className="font-mono text-slate-300">firebase-applet-config.json</span>.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {onGoogleSignIn && (
-                    <button
-                      type="button"
-                      onClick={() => void onGoogleSignIn()}
-                      className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-500 cursor-pointer"
-                    >
-                      {auth.currentUser ? 'Switch Google Account' : 'Connect Google Account'}
-                    </button>
-                  )}
-                  {onOpenAuthModal && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAuthModal('password')}
-                      className="px-3.5 py-2 text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-700 rounded-lg hover:bg-slate-700 cursor-pointer"
-                    >
-                      Firebase Email Sign-In
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <h3 className="text-sm font-semibold text-white">Server Admin Password</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Change the server admin password used on the <span className="font-semibold text-slate-200">Sign In → Admin</span> tab. For permanent storage across server restarts, set <span className="font-mono text-slate-200">ADMIN_PASSWORD</span> in Settings → Secrets.
-                </p>
-                {adminEmailSessionActive && adminSessionToken ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleChangeAdminPassword();
-                    }}
-                    className="space-y-3"
-                  >
-                    <input
-                      type="password"
-                      autoComplete="current-password"
-                      value={curAdminPw}
-                      onChange={(e) => setCurAdminPw(e.target.value)}
-                      placeholder="Current admin password"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white outline-none focus:border-emerald-500"
-                    />
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={newAdminPw}
-                      onChange={(e) => setNewAdminPw(e.target.value)}
-                      placeholder="New admin password (8+ chars)"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={pwChangeBusy}
-                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                    >
-                      {pwChangeBusy ? 'Updating Password...' : 'Update Admin Password'}
-                    </button>
-                  </form>
-                ) : (
-                  <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg p-3.5 space-y-2">
-                    <p>
-                      To change the server admin password, sign in with your administrator email and password on the dedicated <span className="font-mono text-amber-300">#/admin</span> login portal.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <h3 className="text-sm font-semibold text-white">Global Parameters & Geo-Fencing</h3>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="text-slate-400 block mb-1">Default Rake (bps, 500 = 5%)</label>
-                    <input
-                      type="number"
-                      value={rakeBpsInput}
-                      onChange={(e) => setRakeBpsInput(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-400 block mb-1">Draw Timer (seconds)</label>
-                    <input
-                      type="number"
-                      value={timerSecInput}
-                      onChange={(e) => setTimerSecInput(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-400 block mb-1">Referral Min Pools</label>
-                    <input
-                      type="number"
-                      value={refPoolsInput}
-                      onChange={(e) => setRefPoolsInput(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-slate-400 block mb-1">Restricted Countries (ISO-2)</label>
-                    <input
-                      value={restrictedText}
-                      onChange={(e) => setRestrictedText(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono uppercase"
-                    />
-                  </div>
-                  <div className="col-span-2 pt-2 border-t border-slate-800">
-                    <label className="text-amber-300 font-semibold block mb-1">
-                      Binance USDT Receiving Address (Auto-used on all customer deposits)
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        value={binanceAddrInput}
-                        onChange={(e) => setBinanceAddrInput(e.target.value)}
-                        placeholder="T... or 0x... Binance USDT address"
-                        className="sm:col-span-2 w-full px-3 py-2 bg-slate-950 border border-amber-500/40 rounded-lg text-white font-mono"
-                      />
-                      <select
-                        value={binanceNetInput}
-                        onChange={(e) =>
-                          setBinanceNetInput(e.target.value as 'TRC20' | 'BEP20' | 'ERC20')
-                        }
-                        className="w-full px-3 py-2 bg-slate-950 border border-amber-500/40 rounded-lg text-white font-mono"
-                      >
-                        <option value="TRC20">TRC20 (Tron)</option>
-                        <option value="BEP20">BEP20 (BNB)</option>
-                        <option value="ERC20">ERC20 (ETH)</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveGlobalConfig}
-                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-500 cursor-pointer"
-                >
-                  Save Rules &amp; Wallet
-                </button>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-                <h3 className="text-sm font-semibold text-white">Privacy & PII Erasure Queue</h3>
-                <p className="text-xs text-slate-400">
-                  Anonymizes email, phone, address, and display name while retaining immutable financial ledger records.
-                </p>
-                {privacyReqs.length === 0 ? (
-                  <div className="text-xs text-slate-500">No privacy requests pending.</div>
-                ) : (
-                  <div className="divide-y divide-slate-800 text-xs">
-                    {privacyReqs.map((p) => (
-                      <div key={p.reqId} className="py-2.5 flex items-center justify-between gap-2">
-                        <div>
-                          <div className="font-mono text-white">{p.requestType} · {p.uid.slice(0, 12)}</div>
-                          <div className="text-slate-400">{p.status} · {p.note}</div>
-                        </div>
-                        {p.status === 'PENDING' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await adminExecutePrivacyErasure(p);
-                              await loadAdminData();
-                              onNotify('ok', `Executed ${p.requestType} while preserving financial ledger.`);
-                            }}
-                            className="text-red-400 underline cursor-pointer shrink-0"
-                          >
-                            Execute
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-
-            {/* Global 184-Currency Payment Methods Configuration */}
-            <PaymentMethodsConfigPanel
-              isAdmin={isAdmin}
-              configs={paymentConfigs}
-              onChanged={loadAdminData}
-              onNotify={onNotify}
-            />
-
-            {/* Slab Overview */}
-            <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-white">Configured Currency Slabs</h3>
-                <span className="text-xs font-mono text-slate-400">{slabs.length} slabs active</span>
-              </div>
-              <p className="text-xs text-slate-400">
-                10 slabs (10–100) are isolated per currency to avoid FX distortion.
-              </p>
-            </section>
-
-            {/* Audit Logs */}
-            <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800">
-                <h3 className="text-sm font-semibold text-white">Immutable Admin Audit Trail</h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="px-6 py-3">Action</th>
-                      <th className="px-4 py-3">Actor</th>
-                      <th className="px-4 py-3">Summary</th>
-                      <th className="px-6 py-3 text-right">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {auditLogs.map((l) => (
-                      <tr key={l.logId}>
-                        <td className="px-6 py-3 font-mono text-emerald-400 whitespace-nowrap">{l.action}</td>
-                        <td className="px-4 py-3 text-slate-300 whitespace-nowrap">{l.actorEmail}</td>
-                        <td className="px-4 py-3 text-slate-300">{l.summary}</td>
-                        <td className="px-6 py-3 text-right font-mono text-slate-500 whitespace-nowrap">
-                          {new Date(l.createdAt).toLocaleTimeString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
+          <ConfigurationBarsPanel
+            isAdmin={isAdmin}
+            canEditConfig={hasPerm('manage_config')}
+            adminEmailSessionActive={adminEmailSessionActive}
+            adminSessionToken={adminSessionToken}
+            flags={flags}
+            currencies={currencies}
+            slabs={slabs}
+            paymentConfigs={paymentConfigs}
+            privacyReqs={privacyReqs}
+            auditLogs={auditLogs}
+            onRefresh={loadAdminData}
+            onRefreshConfig={onRefreshConfig}
+            onSaveGlobalConfig={handleSaveGlobalConfigPatch}
+            onToggleCurrency={handleToggleCurrencyFlag}
+            onOpenAuthModal={onOpenAuthModal}
+            onGoogleSignIn={onGoogleSignIn}
+            onAdminSessionRotated={onAdminSessionRotated}
+            onNotify={onNotify}
+          />
         )}
 
         {/* TAB 5: MUST-PASS QA SUITE */}
@@ -2341,13 +1944,21 @@ export function AdminPanel({
             )}
           </div>
         )}
-        {/* TAB: DEPOSITS, BINANCE API & SMS WEBHOOK */}
+        {/* TAB: DEPOSIT MAINTENANCE */}
         {tab === 'deposits' && (
           <DepositAutomationAdminPanel
             isAdmin={isAdmin}
+            canWrite={hasPerm('manage_deposits')}
             adminSessionToken={adminSessionToken}
+            flags={flags}
+            currencies={currencies}
+            users={users}
+            preselectedUserId={simDepositTargetUid || undefined}
             depositRequests={depositRequests}
             walletTransactions={walletTransactions}
+            onToggleGlobalDeposits={() => handleToggleGlobalFlag('depositsEnabled')}
+            onToggleCurrencyDeposits={(cur) => handleToggleCurrencyFlag(cur, 'depositsEnabled')}
+            onOpenConfig={() => setTab('config')}
             onRefreshFirestore={loadAdminData}
             onNotify={onNotify}
           />
@@ -2356,7 +1967,7 @@ export function AdminPanel({
         {/* TAB: LIVE SUPPORT CHAT INBOX */}
         {tab === 'support' && (
           <AdminSupportChatPanel
-            isAdmin={isAdmin}
+            isAdmin={hasPerm('manage_support')}
             onJumpToUser={(targetUid) => {
               setUserSearchFilter(targetUid);
               setUserRoleFilter('ALL');
@@ -2368,6 +1979,109 @@ export function AdminPanel({
           />
         )}
       </main>
+
+      {/* Delegated User Panel Permissions Modal (Full Admin Only) */}
+      {isAdmin && permModalUser && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-sky-400" />
+                  Delegated Maintenance Permissions
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Grant <strong className="text-white">{permModalUser.user.displayName}</strong> access to maintain selected options from their User Panel.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPermModalUser(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close permissions modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
+              {ALL_ADMIN_PERMISSIONS.map((p) => {
+                const checked = permModalUser.selected.includes(p.key);
+                return (
+                  <label
+                    key={p.key}
+                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                      checked
+                        ? 'bg-sky-950/40 border-sky-600/70'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked
+                          ? Array.from(new Set([...permModalUser.selected, p.key]))
+                          : permModalUser.selected.filter((x) => x !== p.key);
+                        setPermModalUser({ ...permModalUser, selected: next });
+                      }}
+                      className="mt-0.5 accent-sky-500 w-4 h-4"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-white">{p.label}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{p.description}</div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPermModalUser(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={fakeBusy !== null}
+                onClick={async () => {
+                  setFakeBusy('save_perms');
+                  try {
+                    let storedEmail = '';
+                    try {
+                      const privSnap = await getDoc(doc(db, 'users', permModalUser.user.uid, 'private', 'info'));
+                      if (privSnap.exists()) {
+                        storedEmail = String((privSnap.data() as { email?: string }).email || '');
+                      }
+                    } catch {
+                      // optional email lookup
+                    }
+                    await adminSetUserPermissions({
+                      uid: permModalUser.user.uid,
+                      email: storedEmail || undefined,
+                      currentRole: permModalUser.user.role,
+                      permissions: permModalUser.selected,
+                    });
+                    setPermModalUser(null);
+                    await loadAdminData();
+                    onNotify('ok', `Saved permissions for ${permModalUser.user.displayName}.`);
+                  } catch (e) {
+                    onNotify('err', e instanceof Error ? e.message : 'Failed to update permissions.');
+                  } finally {
+                    setFakeBusy(null);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-sky-600 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer disabled:opacity-50"
+              >
+                {fakeBusy === 'save_perms' ? 'Saving...' : 'Save Permissions'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

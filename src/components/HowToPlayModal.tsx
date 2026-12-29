@@ -100,7 +100,7 @@ export function HowToPlayModal({
             </div>
             <div>
               <h2 id="how-to-play-title" className="text-base font-extrabold text-[#FFF7DC]">
-                How to Play Earning Pool
+                How to Play <span className="notranslate" translate="no">Earning Pool</span>
               </h2>
               <p className="text-[11px] text-slate-400">{current.badge}</p>
             </div>

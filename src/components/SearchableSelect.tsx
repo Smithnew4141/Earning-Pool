@@ -25,6 +25,7 @@ interface SearchableSelectProps {
   align?: 'left' | 'right';
   prefix?: ReactNode;
   noTranslateButton?: boolean;
+  noTranslateDropdown?: boolean;
 }
 
 export function SearchableSelect({
@@ -43,6 +44,7 @@ export function SearchableSelect({
   align = 'left',
   prefix,
   noTranslateButton = false,
+  noTranslateDropdown = false,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -109,7 +111,10 @@ export function SearchableSelect({
           'w-full min-h-[42px] px-3 py-2 text-xs font-bold bg-[#07060A] border border-slate-700 hover:border-[#C5912C]/70 text-white rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors'
         }
       >
-        <span className={`flex items-center gap-1.5 min-w-0 truncate ${noTranslateButton ? 'notranslate' : ''}`}>
+        <span
+          className={`flex items-center gap-1.5 min-w-0 truncate ${noTranslateButton ? 'notranslate' : ''}`}
+          translate={noTranslateButton ? 'no' : undefined}
+        >
           {prefix}
           {selected?.badge && (
             <span className="font-mono text-[#FDE08D] shrink-0">{selected.badge}</span>
@@ -183,7 +188,10 @@ export function SearchableSelect({
             )}
           </div>
 
-          <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60">
+          <div
+            className={`max-h-64 overflow-y-auto divide-y divide-slate-800/60 ${noTranslateDropdown ? 'notranslate' : ''}`}
+            translate={noTranslateDropdown ? 'no' : undefined}
+          >
             {filtered.length === 0 ? (
               <div className="px-3 py-6 text-center text-xs text-slate-400">
                 No matching option found.

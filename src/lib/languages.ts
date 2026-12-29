@@ -298,39 +298,89 @@ const RTL_LANGS = new Set([
   'bal',
 ]);
 
+const ORIGINAL_TITLE = 'Earning Pool — Multi-Currency Round Pool Platform';
+
+function getDomainVariants(): string[] {
+  const host = window.location.hostname;
+  const variants = new Set<string>(['', host]);
+  if (host.includes('.')) {
+    variants.add(`.${host}`);
+    const parts = host.split('.');
+    for (let i = 1; i < parts.length - 1; i += 1) {
+      const parent = parts.slice(i).join('.');
+      if (parent.includes('.')) {
+        variants.add(parent);
+        variants.add(`.${parent}`);
+      }
+    }
+  }
+  return Array.from(variants);
+}
+
+function clearAllGoogleTranslateCookies() {
+  const expiry = 'Thu, 01 Jan 1970 00:00:00 UTC';
+  const isHttps = window.location.protocol === 'https:';
+  const domains = getDomainVariants();
+  const attrSets = isHttps
+    ? ['path=/', 'path=/; SameSite=None; Secure', 'path=/; SameSite=Lax']
+    : ['path=/', 'path=/; SameSite=Lax'];
+
+  for (const domain of domains) {
+    const domPart = domain ? `; domain=${domain}` : '';
+    for (const attrs of attrSets) {
+      document.cookie = `googtrans=; expires=${expiry}; ${attrs}${domPart}`;
+    }
+  }
+}
+
 function setGoogleTranslateCookie(langCode: string) {
   const safeCode = langCode.replace(/[^a-zA-Z0-9-]/g, '');
-  const host = window.location.hostname;
+  // Always wipe stale cookies first so switching languages never hits a duplicate cookie
+  clearAllGoogleTranslateCookies();
   if (!safeCode || safeCode === 'en') {
-    document.cookie = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
-    if (host.includes('.')) {
-      document.cookie = `googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=.${host}`;
-    }
     return;
   }
   const value = `/en/${safeCode}`;
   const isHttps = window.location.protocol === 'https:';
-  const attrs = isHttps ? 'path=/; SameSite=None; Secure' : 'path=/';
-  document.cookie = `googtrans=${value}; path=/`;
+  const host = window.location.hostname;
+  const baseAttrs = isHttps ? 'path=/; SameSite=None; Secure' : 'path=/';
+  document.cookie = `googtrans=${value}; ${baseAttrs}`;
   if (isHttps) {
-    document.cookie = `googtrans=${value}; ${attrs}`;
+    document.cookie = `googtrans=${value}; path=/`;
   }
   if (host.includes('.')) {
-    document.cookie = `googtrans=${value}; domain=.${host}; ${attrs}`;
+    document.cookie = `googtrans=${value}; domain=.${host}; ${baseAttrs}`;
   }
 }
 
 let scriptPromise: Promise<void> | null = null;
 let retryTimer: number | null = null;
+let restoreCheckTimer: number | null = null;
+let titleGuardObserver: MutationObserver | null = null;
+
+function ensureBrandTitleGuard() {
+  if (titleGuardObserver || typeof document === 'undefined') return;
+  const titleEl = document.querySelector('title');
+  if (!titleEl) return;
+  titleEl.textContent = ORIGINAL_TITLE;
+  titleGuardObserver = new MutationObserver(() => {
+    if (document.title !== ORIGINAL_TITLE) {
+      document.title = ORIGINAL_TITLE;
+    }
+  });
+  titleGuardObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
+}
 
 function ensureHiddenContainer(): HTMLElement {
   let el = document.getElementById('google_translate_element');
   if (!el) {
     el = document.createElement('div');
     el.id = 'google_translate_element';
+    el.className = 'notranslate';
+    el.setAttribute('translate', 'no');
     el.style.position = 'fixed';
-    el.style.right = '0';
-    el.style.bottom = '0';
+    el.style.top = '-9999px';
+    el.style.left = '-9999px';
     el.style.width = '1px';
     el.style.height = '1px';
     el.style.opacity = '0';
@@ -343,6 +393,7 @@ function ensureHiddenContainer(): HTMLElement {
 }
 
 export function loadGoogleTranslateScript(): Promise<void> {
+  ensureBrandTitleGuard();
   if (scriptPromise) return scriptPromise;
   ensureHiddenContainer();
 
@@ -354,7 +405,6 @@ export function loadGoogleTranslateScript(): Promise<void> {
             {
               pageLanguage: 'en',
               autoDisplay: false,
-              multilanguagePage: true,
             },
             'google_translate_element'
           );
@@ -385,30 +435,141 @@ export function loadGoogleTranslateScript(): Promise<void> {
   return scriptPromise;
 }
 
-function triggerCombo(langCode: string): boolean {
-  const combo = document.querySelector<HTMLSelectElement>('.goog-te-combo');
-  if (!combo || combo.options.length <= 1) return false;
-  if (langCode === 'en') {
-    combo.value = '';
-    combo.dispatchEvent(new Event('change', { bubbles: true }));
+export function preloadGoogleTranslate(): void {
+  if (typeof window === 'undefined') return;
+  ensureBrandTitleGuard();
+  const saved = getSavedSiteLanguage();
+  if (saved && saved !== 'en') {
+    void applySiteLanguage(saved);
+    return;
+  }
+  // Preload silently so first language switch is instant
+  const start = () => {
+    void loadGoogleTranslateScript();
+  };
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(start, { timeout: 1800 });
+  } else {
+    globalThis.setTimeout(start, 600);
+  }
+}
+
+function isPageCurrentlyTranslated(): boolean {
+  const html = document.documentElement;
+  if (html.classList.contains('translated-ltr') || html.classList.contains('translated-rtl')) {
     return true;
   }
-  const lower = langCode.toLowerCase();
-  const exactOpt = Array.from(combo.options).find((opt) => opt.value.toLowerCase() === lower);
-  if (exactOpt) {
-    combo.value = exactOpt.value;
-    combo.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+  return Boolean(document.querySelector('font[style*="vertical-align"]'));
+}
+
+function tryClickBannerRestore(): boolean {
+  const frames = Array.from(
+    document.querySelectorAll<HTMLIFrameElement>(
+      'iframe.goog-te-banner-frame, iframe.VIpgJd-ZVi9od-ORHb-OEVmcd, iframe.skiptranslate'
+    )
+  );
+  for (const frame of frames) {
+    try {
+      const doc = frame.contentDocument || frame.contentWindow?.document;
+      if (!doc) continue;
+      const restoreBtn = doc.querySelector<HTMLElement>(
+        'button[id$=".restore"], a[id$=".restore"], [id=":1.restore"], [id=":0.restore"], button[id*="restore"], a[id*="restore"]'
+      );
+      if (restoreBtn) {
+        restoreBtn.click();
+        return true;
+      }
+      const buttons = Array.from(doc.querySelectorAll<HTMLElement>('button, a'));
+      const fallback = buttons.find((el) => /show original|original|restore/i.test(el.textContent || ''));
+      if (fallback) {
+        fallback.click();
+        return true;
+      }
+    } catch {
+      // Cross-origin frame, ignore and use reload fallback
+    }
   }
-  // Fallback to base language code (e.g., pt-PT -> pt)
-  const base = lower.split('-')[0];
-  const baseOpt = base ? Array.from(combo.options).find((opt) => opt.value.toLowerCase() === base) : null;
-  if (baseOpt) {
-    combo.value = baseOpt.value;
-    combo.dispatchEvent(new Event('change', { bubbles: true }));
+  // Also check top-level restore buttons in case newer widget renders inline
+  const topRestore = document.querySelector<HTMLElement>(
+    'button[id$=".restore"], a[id$=".restore"], [id=":1.restore"], [id=":0.restore"]'
+  );
+  if (topRestore) {
+    topRestore.click();
     return true;
   }
   return false;
+}
+
+function resolveComboOptionValue(combo: HTMLSelectElement, langCode: string): string | null {
+  const lower = langCode.toLowerCase();
+  const exactOpt = Array.from(combo.options).find((opt) => opt.value.toLowerCase() === lower);
+  if (exactOpt) return exactOpt.value;
+  const base = lower.split('-')[0];
+  const baseOpt = base ? Array.from(combo.options).find((opt) => opt.value.toLowerCase() === base) : null;
+  return baseOpt ? baseOpt.value : null;
+}
+
+function dispatchComboChange(combo: HTMLSelectElement, value: string) {
+  combo.value = value;
+  combo.dispatchEvent(new Event('input', { bubbles: true }));
+  combo.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function triggerCombo(langCode: string): boolean {
+  const combo = document.querySelector<HTMLSelectElement>('.goog-te-combo');
+  if (langCode === 'en') {
+    const clickedRestore = tryClickBannerRestore();
+    if (combo) {
+      dispatchComboChange(combo, '');
+    }
+    document.documentElement.classList.remove('translated-ltr', 'translated-rtl');
+    return clickedRestore || !isPageCurrentlyTranslated();
+  }
+  if (!combo || combo.options.length <= 1) return false;
+  const targetValue = resolveComboOptionValue(combo, langCode);
+  if (!targetValue) return false;
+
+  // If combo already holds the same value, bounce through restore/change so widget re-scans immediately
+  if (combo.value === targetValue) {
+    tryClickBannerRestore();
+    dispatchComboChange(combo, '');
+    window.setTimeout(() => {
+      dispatchComboChange(combo, targetValue);
+      ensureBrandTitleGuard();
+    }, 30);
+  } else {
+    dispatchComboChange(combo, targetValue);
+  }
+  return true;
+}
+
+export function syncActiveLanguageForNewView(): void {
+  const active = getSavedSiteLanguage();
+  if (!active || active === 'en') return;
+  const combo = document.querySelector<HTMLSelectElement>('.goog-te-combo');
+  if (!combo || combo.options.length <= 1) return;
+  const targetValue = resolveComboOptionValue(combo, active);
+  if (!targetValue) return;
+  // Wait a frame for React to finish committing the new view before nudging Google Translate
+  window.requestAnimationFrame(() => {
+    window.setTimeout(() => {
+      dispatchComboChange(combo, targetValue);
+      if (document.title !== ORIGINAL_TITLE) {
+        document.title = ORIGINAL_TITLE;
+      }
+    }, 60);
+  });
+}
+
+function notifyLanguageListeners(langCode: string) {
+  try {
+    window.dispatchEvent(new CustomEvent('ep-language-change', { detail: langCode }));
+  } catch {
+    // ignore
+  }
 }
 
 export async function applySiteLanguage(langCode: string): Promise<boolean> {
@@ -421,15 +582,58 @@ export async function applySiteLanguage(langCode: string): Promise<boolean> {
   document.documentElement.lang = clean;
   document.documentElement.dir = RTL_LANGS.has(clean) ? 'rtl' : 'ltr';
   setGoogleTranslateCookie(clean);
+  ensureBrandTitleGuard();
+  notifyLanguageListeners(clean);
 
   if (retryTimer !== null) {
     window.clearInterval(retryTimer);
     retryTimer = null;
   }
+  if (restoreCheckTimer !== null) {
+    window.clearTimeout(restoreCheckTimer);
+    restoreCheckTimer = null;
+  }
+
+  // Instant restore to English
+  if (clean === 'en') {
+    const wasTranslated = isPageCurrentlyTranslated();
+    tryClickBannerRestore();
+    const combo = document.querySelector<HTMLSelectElement>('.goog-te-combo');
+    if (combo) {
+      dispatchComboChange(combo, '');
+    }
+    if (wasTranslated) {
+      // Confirm in-place restore actually cleared translated nodes; otherwise reload cleanly
+      return new Promise<boolean>((resolve) => {
+        restoreCheckTimer = window.setTimeout(() => {
+          restoreCheckTimer = null;
+          const stillTranslated = isPageCurrentlyTranslated();
+          if (stillTranslated) {
+            try {
+              window.dispatchEvent(new CustomEvent('ep-before-lang-reload'));
+            } catch {
+              // ignore
+            }
+            clearAllGoogleTranslateCookies();
+            window.location.reload();
+            resolve(true);
+            return;
+          }
+          document.title = ORIGINAL_TITLE;
+          resolve(true);
+        }, 320);
+      });
+    }
+    document.title = ORIGINAL_TITLE;
+    return true;
+  }
 
   await loadGoogleTranslateScript();
 
-  if (triggerCombo(clean)) return true;
+  if (triggerCombo(clean)) {
+    document.title = ORIGINAL_TITLE;
+    return true;
+  }
 
   // Retry while Google Translate populates the hidden select options
   return new Promise<boolean>((resolve) => {
@@ -441,6 +645,7 @@ export async function applySiteLanguage(langCode: string): Promise<boolean> {
           window.clearInterval(retryTimer);
           retryTimer = null;
         }
+        document.title = ORIGINAL_TITLE;
         resolve(true);
       } else if (attempts >= 24) {
         if (retryTimer !== null) {
@@ -449,6 +654,6 @@ export async function applySiteLanguage(langCode: string): Promise<boolean> {
         }
         resolve(false);
       }
-    }, 250);
+    }, 150);
   });
 }

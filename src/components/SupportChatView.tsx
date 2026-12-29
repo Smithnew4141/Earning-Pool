@@ -10,7 +10,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { ArrowLeft, CheckCircle2, MessageCircle, Search, Send, ShieldCheck, UserCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, MessageCircle, Search, Send, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { safeId } from '../lib/config';
 import { auth, db } from '../lib/firebase';
 import type {
@@ -48,6 +48,8 @@ interface UserLiveChatViewProps {
   onBackToProfile: () => void;
   onRequireAuth: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
+  compact?: boolean;
+  onClose?: () => void;
 }
 
 export function UserLiveChatView({
@@ -55,6 +57,8 @@ export function UserLiveChatView({
   onBackToProfile,
   onRequireAuth,
   onNotify,
+  compact = false,
+  onClose,
 }: UserLiveChatViewProps) {
   const uid = auth.currentUser?.uid || null;
   const [thread, setThread] = useState<SupportChatThread | null>(null);
@@ -177,59 +181,87 @@ export function UserLiveChatView({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBackToProfile}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F1014] border border-[#2C2D33] text-xs font-semibold text-slate-200 hover:border-[#C5912C]/60 cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Profile
-        </button>
-        {thread && (
-          <span
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
-              thread.status === 'OPEN'
-                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
-                : 'bg-slate-900 text-slate-400 border-slate-700'
-            }`}
+    <div className={compact ? 'h-full flex flex-col' : 'space-y-4'}>
+      {!compact && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onBackToProfile}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F1014] border border-[#2C2D33] text-xs font-semibold text-slate-200 hover:border-[#C5912C]/60 cursor-pointer"
           >
-            {thread.status === 'OPEN' ? 'Ticket Open' : 'Resolved'} · {TOPIC_LABELS[thread.topic]}
-          </span>
-        )}
-      </div>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Profile
+          </button>
+          {thread && (
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                thread.status === 'OPEN'
+                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-900 text-slate-400 border-slate-700'
+              }`}
+            >
+              {thread.status === 'OPEN' ? 'Ticket Open' : 'Resolved'} · {TOPIC_LABELS[thread.topic]}
+            </span>
+          )}
+        </div>
+      )}
 
-      <section className="bg-[#0F1014] border border-[#C5912C]/45 rounded-3xl overflow-hidden flex flex-col min-h-[520px] max-h-[75vh]">
-        <div className="px-5 py-4 border-b border-slate-800 bg-gradient-to-r from-[#0F3325] to-[#0F1014] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
-              <MessageCircle className="w-5 h-5 text-emerald-400" />
+      <section
+        className={`bg-[#0F1014] border border-[#C5912C]/55 rounded-3xl overflow-hidden flex flex-col ${
+          compact ? 'h-full shadow-2xl' : 'min-h-[520px] max-h-[75vh]'
+        }`}
+      >
+        <div
+          className={`${
+            compact ? 'px-4 py-3' : 'px-5 py-4'
+          } border-b border-slate-800 bg-gradient-to-r from-[#0F3325] to-[#0F1014] flex flex-wrap items-center justify-between gap-2.5 shrink-0`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`${compact ? 'w-9 h-9' : 'w-10 h-10'} rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0`}>
+              <MessageCircle className={`${compact ? 'w-4 h-4' : 'w-5 h-5'} text-emerald-400`} />
             </div>
-            <div>
-              <h2 className="text-base font-extrabold text-[#FFF7DC]">Customer Service Live Chat</h2>
-              <p className="text-[11px] text-slate-300">
-                Chat directly with our Admin, Editor &amp; Moderator support team
+            <div className="min-w-0">
+              <h2 className={`${compact ? 'text-sm' : 'text-base'} font-extrabold text-[#FFF7DC] truncate`}>
+                Customer Service
+              </h2>
+              <p className="text-[11px] text-slate-300 truncate">
+                {thread
+                  ? `${thread.status === 'OPEN' ? 'Open' : 'Resolved'} · ${TOPIC_LABELS[thread.topic]}`
+                  : 'Live support chat'}
               </p>
             </div>
           </div>
 
-          <select
-            aria-label="Support topic"
-            value={topic}
-            onChange={(e) => setTopic(e.target.value as SupportTopic)}
-            className="min-h-[38px] px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs font-semibold text-white outline-none focus:border-[#EAB308]"
-          >
-            {(Object.keys(TOPIC_LABELS) as SupportTopic[]).map((k) => (
-              <option key={k} value={k}>
-                {TOPIC_LABELS[k]}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              aria-label="Support topic"
+              value={topic}
+              onChange={(e) => setTopic(e.target.value as SupportTopic)}
+              className={`${
+                compact ? 'min-h-[34px] px-2 text-[11px] max-w-[130px]' : 'min-h-[38px] px-3 text-xs'
+              } rounded-xl bg-[#07060A] border border-slate-700 font-semibold text-white outline-none focus:border-[#EAB308]`}
+            >
+              {(Object.keys(TOPIC_LABELS) as SupportTopic[]).map((k) => (
+                <option key={k} value={k}>
+                  {TOPIC_LABELS[k]}
+                </option>
+              ))}
+            </select>
+            {compact && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close Customer Service"
+                className="w-8 h-8 rounded-xl bg-[#07060A]/80 border border-slate-700 text-slate-300 hover:text-white hover:border-[#C5912C]/60 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {!uid || !profile ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+          <div className={`flex-1 flex flex-col items-center justify-center ${compact ? 'p-6' : 'p-8'} text-center space-y-4`}>
             <ShieldCheck className="w-9 h-9 text-amber-400" />
             <div className="space-y-1 max-w-sm">
               <h3 className="text-base font-bold text-white">Sign in to start live chat</h3>

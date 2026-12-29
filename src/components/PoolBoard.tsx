@@ -1020,7 +1020,8 @@ export function PoolBoard({
                 if (winnerBanner && (payoutPhase === 'announce' || payoutPhase === 'flying')) {
                   return (
                     <span
-                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.06] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap select-none pointer-events-none"
+                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.06] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap select-none pointer-events-none notranslate"
+                      translate="no"
                       aria-hidden="true"
                     >
                       Earning Pool
@@ -1031,7 +1032,8 @@ export function PoolBoard({
                 if (!showDrawTimer && !showFillTimer) {
                   return (
                     <span
-                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.15] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap select-none pointer-events-none"
+                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.15] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap select-none pointer-events-none notranslate"
+                      translate="no"
                       aria-hidden="true"
                     >
                       Earning Pool
@@ -1059,7 +1061,8 @@ export function PoolBoard({
                 return (
                   <div className="relative z-10 flex items-center justify-center pointer-events-none select-none">
                     <span
-                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.06] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap"
+                      className="font-serif font-extrabold uppercase tracking-[0.16em] sm:tracking-[0.24em] text-[#FDE68A]/[0.06] text-lg sm:text-4xl md:text-5xl lg:text-6xl whitespace-nowrap notranslate"
+                      translate="no"
                       aria-hidden="true"
                     >
                       Earning Pool

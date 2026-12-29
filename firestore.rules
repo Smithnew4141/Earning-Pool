@@ -52,7 +52,26 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrapAdmin() || (
-        isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role != 'DELEGATED'
+      );
+    }
+
+    function hasPermission(perm) {
+      return isAdmin() || (
+        isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && ('permissions' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions is list
+        && perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
+      );
+    }
+
+    function isAnyStaff() {
+      return isAdmin() || (
+        isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -79,7 +98,7 @@ service cloud.firestore {
     // ---- Entity Validation Blueprints ----
     function isValidUser(d) {
       return d.keys().hasAll(['uid', 'displayName', 'referralCode', 'defaultCurrency', 'role', 'status', 'kycTier', 'erased', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['uid', 'accountId', 'displayName', 'photoURL', 'referralCode', 'referredByUid', 'defaultCurrency', 'role', 'status', 'kycTier', 'withdrawalsEnabled', 'erased', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'accountId', 'displayName', 'photoURL', 'referralCode', 'referredByUid', 'defaultCurrency', 'role', 'status', 'kycTier', 'withdrawalsEnabled', 'isSystemAccount', 'systemAccountStatus', 'systemAccountNote', 'permissions', 'erased', 'createdAt', 'updatedAt'])
         && isValidId(d.uid)
         && (!('accountId' in d) || (isStr(d.accountId, 40) && d.accountId.matches('^[a-zA-Z0-9._\\-]*$')))
         && isNonEmptyStr(d.displayName, 80)
@@ -92,6 +111,10 @@ service cloud.firestore {
         && d.status in ['ACTIVE', 'FROZEN', 'ERASED']
         && d.kycTier in ['BASIC', 'VERIFIED', 'ENHANCED']
         && (!('withdrawalsEnabled' in d) || d.withdrawalsEnabled is bool)
+        && (!('isSystemAccount' in d) || d.isSystemAccount is bool)
+        && (!('systemAccountStatus' in d) || d.systemAccountStatus in ['PENDING', 'APPROVED'])
+        && (!('systemAccountNote' in d) || isStr(d.systemAccountNote, 200))
+        && (!('permissions' in d) || isBoundedStrList(d.permissions, 10))
         && d.erased is bool
         && isNonEmptyStr(d.createdAt, 64)
         && isNonEmptyStr(d.updatedAt, 64);
@@ -111,10 +134,11 @@ service cloud.firestore {
 
     function isValidAdminRecord(d) {
       return d.keys().hasAll(['uid', 'email', 'role', 'grantedAt'])
-        && d.keys().hasOnly(['uid', 'email', 'role', 'grantedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'role', 'permissions', 'grantedAt'])
         && isValidId(d.uid)
         && isNonEmptyStr(d.email, 254)
-        && d.role in ['SUPER_ADMIN', 'FINANCE_ADMIN', 'COMPLIANCE', 'EDITOR', 'MODERATOR']
+        && d.role in ['SUPER_ADMIN', 'FINANCE_ADMIN', 'COMPLIANCE', 'EDITOR', 'MODERATOR', 'DELEGATED']
+        && (!('permissions' in d) || isBoundedStrList(d.permissions, 10))
         && isNonEmptyStr(d.grantedAt, 64);
     }
 
@@ -276,7 +300,7 @@ service cloud.firestore {
 
     function isValidDeposit(d) {
       return d.keys().hasAll(['depositId', 'idempotencyKey', 'uid', 'currency', 'amountMinor', 'address', 'txHash', 'confirmations', 'requiredConfirmations', 'status', 'signatureVerified', 'isFirstDeposit', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['depositId', 'idempotencyKey', 'uid', 'currency', 'amountMinor', 'address', 'txHash', 'confirmations', 'requiredConfirmations', 'status', 'signatureVerified', 'isFirstDeposit', 'usdtEquivalentMinor', 'marketRateUsed', 'binanceNetwork', 'paymentCategory', 'paymentProvider', 'paymentCurrency', 'localAmount', 'cryptoToken', 'cryptoNetwork', 'userPaymentRef', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['depositId', 'idempotencyKey', 'uid', 'currency', 'amountMinor', 'address', 'txHash', 'confirmations', 'requiredConfirmations', 'status', 'signatureVerified', 'isFirstDeposit', 'usdtEquivalentMinor', 'marketRateUsed', 'binanceNetwork', 'paymentCategory', 'paymentProvider', 'paymentCurrency', 'localAmount', 'cryptoToken', 'cryptoNetwork', 'userPaymentRef', 'isSimulated', 'createdAt', 'updatedAt'])
         && isValidId(d.depositId)
         && isNonEmptyStr(d.idempotencyKey, 160)
         && isValidId(d.uid)
@@ -299,6 +323,7 @@ service cloud.firestore {
         && (!('cryptoToken' in d) || isStr(d.cryptoToken, 12))
         && (!('cryptoNetwork' in d) || isStr(d.cryptoNetwork, 24))
         && (!('userPaymentRef' in d) || isStr(d.userPaymentRef, 180))
+        && (!('isSimulated' in d) || d.isSimulated is bool)
         && isNonEmptyStr(d.createdAt, 64)
         && isNonEmptyStr(d.updatedAt, 64);
     }
@@ -495,7 +520,7 @@ service cloud.firestore {
 
     function isValidDepositRequest(d) {
       return d.keys().hasAll(['orderId', 'userId', 'ledgerCurrency', 'paymentCurrency', 'amountLocal', 'rateSnapshot', 'expectedCredit', 'expectedCreditMinor', 'paymentCategory', 'paymentMethod', 'senderNumber', 'trxId', 'status', 'reviewedBy', 'reviewedNote', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['orderId', 'userId', 'ledgerCurrency', 'paymentCurrency', 'amountLocal', 'rateSnapshot', 'expectedCredit', 'expectedCreditMinor', 'paymentCategory', 'paymentMethod', 'senderNumber', 'trxId', 'screenshotUrl', 'rateLockToken', 'binanceVerified', 'status', 'reviewedBy', 'reviewedNote', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orderId', 'userId', 'ledgerCurrency', 'paymentCurrency', 'amountLocal', 'rateSnapshot', 'expectedCredit', 'expectedCreditMinor', 'paymentCategory', 'paymentMethod', 'senderNumber', 'trxId', 'screenshotUrl', 'rateLockToken', 'binanceVerified', 'isSimulated', 'accountType', 'status', 'reviewedBy', 'reviewedNote', 'createdAt', 'updatedAt'])
         && isValidId(d.orderId)
         && isValidId(d.userId)
         && isCurrency(d.ledgerCurrency)
@@ -511,6 +536,8 @@ service cloud.firestore {
         && (!('screenshotUrl' in d) || (isStr(d.screenshotUrl, 500) && (d.screenshotUrl == '' || d.screenshotUrl.matches('^https://.*'))))
         && (!('rateLockToken' in d) || isStr(d.rateLockToken, 1024))
         && (!('binanceVerified' in d) || d.binanceVerified is bool)
+        && (!('isSimulated' in d) || d.isSimulated is bool)
+        && (!('accountType' in d) || d.accountType in ['REAL', 'SYSTEM'])
         && d.status in ['PENDING', 'APPROVED', 'REJECTED']
         && isStr(d.reviewedBy, 128)
         && isStr(d.reviewedNote, 240)
@@ -529,7 +556,7 @@ service cloud.firestore {
 
     function isValidWalletTransaction(d) {
       return d.keys().hasAll(['txId', 'orderId', 'userId', 'currency', 'amountMinor', 'balanceBeforeMinor', 'balanceAfterMinor', 'source', 'trxId', 'actorUid', 'createdAt'])
-        && d.keys().hasOnly(['txId', 'orderId', 'userId', 'currency', 'amountMinor', 'balanceBeforeMinor', 'balanceAfterMinor', 'source', 'trxId', 'actorUid', 'createdAt'])
+        && d.keys().hasOnly(['txId', 'orderId', 'userId', 'currency', 'amountMinor', 'balanceBeforeMinor', 'balanceAfterMinor', 'source', 'trxId', 'actorUid', 'isSimulated', 'createdAt'])
         && isValidId(d.txId)
         && isValidId(d.orderId)
         && isValidId(d.userId)
@@ -537,9 +564,10 @@ service cloud.firestore {
         && isIntRange(d.amountMinor, 1, 100000000000)
         && isIntRange(d.balanceBeforeMinor, 0, 1000000000000)
         && isIntRange(d.balanceAfterMinor, 0, 1000000000000)
-        && d.source in ['MANUAL_ADMIN', 'SMS_AUTO_MATCH', 'BINANCE_AUTO_VERIFY', 'BINANCE_PAY']
+        && d.source in ['MANUAL_ADMIN', 'SMS_AUTO_MATCH', 'BINANCE_AUTO_VERIFY', 'BINANCE_PAY', 'SIMULATED_SYSTEM']
         && isStr(d.trxId, 120)
         && isValidId(d.actorUid)
+        && (!('isSimulated' in d) || d.isSimulated is bool)
         && isNonEmptyStr(d.createdAt, 64);
     }
 
@@ -547,20 +575,27 @@ service cloud.firestore {
 
     // Public-safe user profile (no PII)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isSelf(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isSelf(userId) || isAdmin() || hasPermission('manage_users') || hasPermission('manage_deposits'));
+      allow list: if isAdmin() || hasPermission('manage_users') || hasPermission('manage_deposits');
       allow create: if isValidId(userId) && isValidUser(incoming())
         && incoming().status == 'ACTIVE'
         && incoming().erased == false
         && (
-          (isSelf(userId) && incoming().uid == request.auth.uid && incoming().role == 'USER')
-          || (isAdmin() && incoming().uid == userId)
+          (isSelf(userId) && incoming().uid == request.auth.uid && incoming().role == 'USER' && !('permissions' in incoming()) && !('isSystemAccount' in incoming()))
+          || ((isAdmin() || hasPermission('manage_users')) && incoming().uid == userId && (isAdmin() || (incoming().role == 'USER' && !('permissions' in incoming()))))
         );
       allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() || (
+          isAdmin()
+          || (
+            hasPermission('manage_users')
+            && incoming().role == existing().role
+            && (!('permissions' in incoming()) || ('permissions' in existing() && incoming().permissions == existing().permissions))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'accountId', 'status', 'withdrawalsEnabled', 'isSystemAccount', 'systemAccountStatus', 'systemAccountNote', 'updatedAt'])
+          )
+          || (
             isOwner(userId)
             && existing().status == 'ACTIVE'
             && incoming().role == existing().role
@@ -637,11 +672,17 @@ service cloud.firestore {
       allow delete: if isValidId(sessionId) && isAdmin();
     }
 
-    // Public currency configs (admin write)
+    // Public currency configs (admin or delegated config/deposit/withdrawal toggle)
     match /currencies/{currencyCode} {
       allow get: if isValidId(currencyCode);
       allow list: if true;
-      allow create, update: if isValidId(currencyCode) && isAdmin() && isValidCurrency(incoming()) && incoming().code == currencyCode;
+      allow create: if isValidId(currencyCode) && (isAdmin() || hasPermission('manage_config')) && isValidCurrency(incoming()) && incoming().code == currencyCode;
+      allow update: if isValidId(currencyCode) && isValidCurrency(incoming()) && incoming().code == currencyCode && (
+        isAdmin()
+        || hasPermission('manage_config')
+        || (hasPermission('manage_deposits') && incoming().diff(existing()).affectedKeys().hasOnly(['depositsEnabled', 'updatedAt']))
+        || (hasPermission('manage_withdrawals') && incoming().diff(existing()).affectedKeys().hasOnly(['withdrawalsEnabled', 'updatedAt']))
+      );
       allow delete: if false;
     }
 
@@ -649,39 +690,48 @@ service cloud.firestore {
     match /slabConfigs/{slabId} {
       allow get: if isValidId(slabId);
       allow list: if true;
-      allow create, update: if isValidId(slabId) && isAdmin() && isValidSlabConfig(incoming()) && incoming().slabId == slabId;
+      allow create, update: if isValidId(slabId) && (isAdmin() || hasPermission('manage_config')) && isValidSlabConfig(incoming()) && incoming().slabId == slabId;
       allow delete: if false;
     }
 
-    // Global system flags (admin write)
+    // Global system flags (admin or delegated config/deposit/withdrawal toggle)
     match /systemFlags/{flagId} {
       allow get: if isValidId(flagId);
       allow list: if true;
-      allow create, update: if isValidId(flagId) && isAdmin() && isValidSystemFlags(incoming());
+      allow create: if isValidId(flagId) && (isAdmin() || hasPermission('manage_config')) && isValidSystemFlags(incoming());
+      allow update: if isValidId(flagId) && isValidSystemFlags(incoming()) && (
+        isAdmin()
+        || hasPermission('manage_config')
+        || (hasPermission('manage_deposits') && incoming().diff(existing()).affectedKeys().hasOnly(['depositsEnabled', 'updatedAt']))
+        || (hasPermission('manage_withdrawals') && incoming().diff(existing()).affectedKeys().hasOnly(['withdrawalsEnabled', 'updatedAt']))
+      );
       allow delete: if false;
     }
 
-    // Treasury reserves (admin read/write)
+    // Treasury reserves (admin or treasury delegate)
     match /treasuryReserves/{currencyCode} {
-      allow get: if isValidId(currencyCode) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update: if isValidId(currencyCode) && isAdmin() && isValidTreasuryReserve(incoming()) && incoming().currency == currencyCode;
+      allow get: if isValidId(currencyCode) && (isAdmin() || hasPermission('manage_treasury'));
+      allow list: if isAdmin() || hasPermission('manage_treasury');
+      allow create, update: if isValidId(currencyCode) && (isAdmin() || hasPermission('manage_treasury')) && isValidTreasuryReserve(incoming()) && incoming().currency == currencyCode;
       allow delete: if false;
     }
 
-    // Wallets (three-bucket per user per currency) — strictly owner or admin
+    // Wallets (three-bucket per user per currency) — strictly owner or authorized staff
     match /wallets/{walletId} {
-      allow get: if isValidId(walletId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(walletId) && (isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || hasPermission('manage_treasury') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || hasPermission('manage_treasury') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(walletId) && isVerified() && isValidWallet(incoming())
         && incoming().walletId == walletId
-        && (isAdmin() || (incoming().uid == request.auth.uid && incoming().availableCashMinor == 0 && incoming().escrowLockedMinor == 0 && incoming().lockedRefBonusMinor == 0));
+        && (isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || (incoming().uid == request.auth.uid && incoming().availableCashMinor == 0 && incoming().escrowLockedMinor == 0 && incoming().lockedRefBonusMinor == 0));
       allow update: if isValidId(walletId) && isSignedIn() && isValidWallet(incoming())
         && incoming().walletId == existing().walletId
         && incoming().uid == existing().uid
         && incoming().currency == existing().currency
         && (
           isAdmin()
+          || hasPermission('manage_deposits')
+          || hasPermission('manage_withdrawals')
+          || hasPermission('manage_users')
           || (
             isVerified() && existing().uid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -695,11 +745,11 @@ service cloud.firestore {
 
     // Immutable double-entry ledger
     match /ledgerEntries/{entryId} {
-      allow get: if isValidId(entryId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(entryId) && (isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(entryId) && isVerified() && isValidLedgerEntry(incoming())
         && incoming().entryId == entryId
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && (isAdmin() || hasPermission('manage_deposits') || hasPermission('manage_withdrawals') || hasPermission('manage_users') || incoming().uid == request.auth.uid);
       allow update, delete: if false;
     }
 
@@ -768,11 +818,11 @@ service cloud.firestore {
 
     // Deposits
     match /deposits/{depositId} {
-      allow get: if isValidId(depositId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(depositId) && (isAdmin() || hasPermission('manage_deposits') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_deposits') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(depositId) && isVerified() && isValidDeposit(incoming())
         && incoming().depositId == depositId
-        && (isAdmin() || incoming().uid == request.auth.uid);
+        && (isAdmin() || hasPermission('manage_deposits') || incoming().uid == request.auth.uid);
       allow update: if isValidId(depositId) && isSignedIn() && isValidDeposit(incoming())
         && incoming().depositId == existing().depositId
         && incoming().uid == existing().uid
@@ -781,6 +831,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin()
+          || hasPermission('manage_deposits')
           || (
             isVerified() && existing().uid == request.auth.uid
             && existing().status == 'PENDING'
@@ -792,8 +843,8 @@ service cloud.firestore {
 
     // Withdrawals
     match /withdrawals/{withdrawalId} {
-      allow get: if isValidId(withdrawalId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(withdrawalId) && (isAdmin() || hasPermission('manage_withdrawals') || hasPermission('manage_treasury') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_withdrawals') || hasPermission('manage_treasury') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(withdrawalId) && isVerified() && isValidWithdrawal(incoming())
         && incoming().withdrawalId == withdrawalId
         && incoming().uid == request.auth.uid
@@ -806,6 +857,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin()
+          || hasPermission('manage_withdrawals')
           || (
             isVerified() && existing().uid == request.auth.uid
             && existing().status in ['PENDING_APPROVAL', 'ON_HOLD', 'APPROVED']
@@ -818,13 +870,13 @@ service cloud.firestore {
 
     // P2P Disputes
     match /p2pDisputes/{disputeId} {
-      allow get: if isValidId(disputeId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(disputeId) && (isAdmin() || hasPermission('manage_withdrawals') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_withdrawals') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(disputeId) && isVerified() && isValidP2PDispute(incoming())
         && incoming().disputeId == disputeId
         && incoming().uid == request.auth.uid
         && incoming().status == 'OPEN';
-      allow update: if isValidId(disputeId) && isAdmin() && isValidP2PDispute(incoming())
+      allow update: if isValidId(disputeId) && (isAdmin() || hasPermission('manage_withdrawals')) && isValidP2PDispute(incoming())
         && incoming().disputeId == existing().disputeId
         && incoming().withdrawalId == existing().withdrawalId
         && incoming().uid == existing().uid
@@ -832,15 +884,15 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Maker-Checker dual-approval adjustments (Admin only)
+    // Maker-Checker dual-approval adjustments (Admin or withdrawal delegate)
     match /makerCheckerRequests/{reqId} {
-      allow get: if isValidId(reqId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isValidId(reqId) && isAdmin() && isValidMakerChecker(incoming())
+      allow get: if isValidId(reqId) && (isAdmin() || hasPermission('manage_withdrawals'));
+      allow list: if isAdmin() || hasPermission('manage_withdrawals');
+      allow create: if isValidId(reqId) && (isAdmin() || hasPermission('manage_withdrawals')) && isValidMakerChecker(incoming())
         && incoming().reqId == reqId
         && incoming().makerUid == request.auth.uid
         && incoming().status == 'PENDING';
-      allow update: if isValidId(reqId) && isAdmin() && isValidMakerChecker(incoming())
+      allow update: if isValidId(reqId) && (isAdmin() || hasPermission('manage_withdrawals')) && isValidMakerChecker(incoming())
         && incoming().reqId == existing().reqId
         && incoming().makerUid == existing().makerUid
         && incoming().uid == existing().uid
@@ -853,8 +905,8 @@ service cloud.firestore {
 
     // Privacy export / erasure requests
     match /privacyRequests/{reqId} {
-      allow get: if isValidId(reqId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(reqId) && (isAdmin() || hasPermission('manage_config') || (isVerified() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_config') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(reqId) && isVerified() && isValidPrivacyRequest(incoming())
         && incoming().reqId == reqId
         && incoming().uid == request.auth.uid
@@ -869,9 +921,9 @@ service cloud.firestore {
 
     // Immutable Admin Audit Logs
     match /adminAuditLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming())
+      allow get: if isValidId(logId) && (isAdmin() || hasPermission('manage_config'));
+      allow list: if isAdmin() || hasPermission('manage_config');
+      allow create: if isValidId(logId) && isAnyStaff() && isValidAuditLog(incoming())
         && incoming().logId == logId
         && incoming().actorUid == request.auth.uid;
       allow update, delete: if false;
@@ -887,15 +939,15 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Customer service live chat threads (owner or Admin/Editor/Moderator staff)
+    // Customer service live chat threads (owner or Admin/delegated support staff)
     match /supportChats/{threadId} {
-      allow get: if isValidId(threadId) && (isAdmin() || (isVerified() && threadId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(threadId) && (isAdmin() || hasPermission('manage_support') || (isVerified() && threadId == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_support') || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(threadId) && isVerified() && isValidSupportChat(incoming())
         && incoming().threadId == threadId
         && incoming().status == 'OPEN'
         && (
-          isAdmin() || (
+          isAdmin() || hasPermission('manage_support') || (
             threadId == request.auth.uid
             && incoming().uid == request.auth.uid
             && incoming().lastSenderRole == 'USER'
@@ -906,7 +958,7 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() || (
+          isAdmin() || hasPermission('manage_support') || (
             threadId == request.auth.uid
             && existing().uid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -919,38 +971,47 @@ service cloud.firestore {
       allow delete: if false;
 
       match /messages/{messageId} {
-        allow get, list: if isValidId(threadId) && (isAdmin() || (isVerified() && threadId == request.auth.uid));
+        allow get, list: if isValidId(threadId) && (isAdmin() || hasPermission('manage_support') || (isVerified() && threadId == request.auth.uid));
         allow create: if isValidId(threadId) && isValidId(messageId) && isVerified() && isValidSupportMessage(incoming())
           && incoming().messageId == messageId
           && incoming().threadId == threadId
           && incoming().senderUid == request.auth.uid
           && (
-            (isAdmin() && incoming().senderRole in ['ADMIN', 'EDITOR', 'MODERATOR'])
+            ((isAdmin() || hasPermission('manage_support')) && incoming().senderRole in ['ADMIN', 'EDITOR', 'MODERATOR'])
             || (threadId == request.auth.uid && incoming().senderRole == 'USER')
           );
         allow update, delete: if false;
       }
     }
 
-    // Global & per-currency receiving/sending payment configs (public read, admin write)
+    // Global & per-currency receiving/sending payment configs (public read, admin or config delegate write)
     match /paymentConfigs/{configId} {
       allow get: if isValidId(configId);
       allow list: if true;
-      allow create, update: if isValidId(configId) && isAdmin() && isValidPaymentConfig(incoming()) && incoming().configId == configId;
-      allow delete: if isValidId(configId) && isAdmin();
+      allow create, update: if isValidId(configId) && (isAdmin() || hasPermission('manage_config')) && isValidPaymentConfig(incoming()) && incoming().configId == configId;
+      allow delete: if isValidId(configId) && (isAdmin() || hasPermission('manage_config'));
     }
 
-    // Semi-automated deposit requests (owner creates PENDING; Admin approves/rejects atomically)
+    // Semi-automated deposit requests (owner creates PENDING; Admin/deposit delegate approves, rejects, or creates simulated deposit requests)
     match /depositRequests/{orderId} {
-      allow get: if isValidId(orderId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(orderId) && (isAdmin() || hasPermission('manage_deposits') || (isVerified() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_deposits') || (isVerified() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(orderId) && isVerified() && isValidDepositRequest(incoming())
         && incoming().orderId == orderId
-        && incoming().userId == request.auth.uid
-        && incoming().status == 'PENDING'
-        && incoming().reviewedBy == ''
-        && existsAfter(/databases/$(database)/documents/trxClaims/$(incoming().trxId));
-      allow update: if isValidId(orderId) && isAdmin() && isValidDepositRequest(incoming())
+        && (
+          (
+            (isAdmin() || hasPermission('manage_deposits'))
+            && incoming().isSimulated == true
+            && existsAfter(/databases/$(database)/documents/trxClaims/$(incoming().trxId))
+          )
+          || (
+            incoming().userId == request.auth.uid
+            && incoming().status == 'PENDING'
+            && incoming().reviewedBy == ''
+            && existsAfter(/databases/$(database)/documents/trxClaims/$(incoming().trxId))
+          )
+        );
+      allow update: if isValidId(orderId) && (isAdmin() || hasPermission('manage_deposits')) && isValidDepositRequest(incoming())
         && incoming().orderId == existing().orderId
         && incoming().userId == existing().userId
         && incoming().trxId == existing().trxId
@@ -968,15 +1029,15 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(trxId) && isVerified() && isValidTrxClaim(incoming())
         && incoming().trxId == trxId
-        && (isAdmin() || incoming().userId == request.auth.uid);
+        && (isAdmin() || hasPermission('manage_deposits') || incoming().userId == request.auth.uid);
       allow update, delete: if false;
     }
 
-    // Immutable wallet transaction audit log (written strictly by Admin or verified owner on Binance auto-verify)
+    // Immutable wallet transaction audit log (written strictly by Admin or deposit delegate)
     match /walletTransactions/{txId} {
-      allow get: if isValidId(txId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
-      allow create: if isValidId(txId) && isAdmin() && isValidWalletTransaction(incoming())
+      allow get: if isValidId(txId) && (isAdmin() || hasPermission('manage_deposits') || (isVerified() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_deposits') || (isVerified() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(txId) && (isAdmin() || hasPermission('manage_deposits')) && isValidWalletTransaction(incoming())
         && incoming().txId == txId
         && incoming().actorUid == request.auth.uid;
       allow update, delete: if false;

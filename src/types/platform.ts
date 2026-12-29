@@ -24,6 +24,59 @@ export type WithdrawalStatus =
   | 'DISPUTED'
   | 'REJECTED_REFUNDED';
 
+export type AdminPermissionKey =
+  | 'manage_deposits'
+  | 'manage_withdrawals'
+  | 'manage_users'
+  | 'manage_config'
+  | 'manage_treasury'
+  | 'manage_support'
+  | 'manage_qa';
+
+export const ALL_ADMIN_PERMISSIONS: ReadonlyArray<{
+  key: AdminPermissionKey;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: 'manage_deposits',
+    label: 'Deposit Maintenance',
+    description: 'Approve/reject deposits, generate simulated deposits, and toggle deposit switches',
+  },
+  {
+    key: 'manage_withdrawals',
+    label: 'Withdrawal Maintenance',
+    description: 'Approve/settle/hold/refund withdrawals, resolve disputes, and toggle withdrawal switches',
+  },
+  {
+    key: 'manage_users',
+    label: 'Users & System Accounts',
+    description: 'View/manage accounts, mark & approve System User Accounts, and adjust balances',
+  },
+  {
+    key: 'manage_config',
+    label: 'Configuration',
+    description: 'Manage global rules, payment methods, rate spread, and integration setup bars',
+  },
+  {
+    key: 'manage_treasury',
+    label: 'Treasury & Reserves',
+    description: 'Monitor solvency coverage and update hot/cold reserves',
+  },
+  {
+    key: 'manage_support',
+    label: 'Live Chat Support',
+    description: 'View and reply to customer live chat support threads',
+  },
+  {
+    key: 'manage_qa',
+    label: 'QA Suite',
+    description: 'Run platform integrity and solvency verification tests',
+  },
+];
+
+export type SystemAccountStatus = 'PENDING' | 'APPROVED';
+
 export interface UserProfile {
   uid: string;
   accountId?: string;
@@ -36,6 +89,10 @@ export interface UserProfile {
   status: 'ACTIVE' | 'FROZEN' | 'ERASED';
   kycTier: 'BASIC' | 'VERIFIED' | 'ENHANCED';
   withdrawalsEnabled?: boolean;
+  isSystemAccount?: boolean;
+  systemAccountStatus?: SystemAccountStatus;
+  systemAccountNote?: string;
+  permissions?: AdminPermissionKey[];
   erased: boolean;
   createdAt: string;
   updatedAt: string;
@@ -210,6 +267,7 @@ export interface DepositRecord {
   cryptoToken?: string;
   cryptoNetwork?: string;
   userPaymentRef?: string;
+  isSimulated?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -402,6 +460,8 @@ export interface DepositRequestRecord {
   screenshotUrl?: string;
   rateLockToken?: string;
   binanceVerified?: boolean;
+  isSimulated?: boolean;
+  accountType?: 'REAL' | 'SYSTEM';
   status: DepositRequestStatus;
   reviewedBy: string;
   reviewedNote: string;
@@ -417,9 +477,10 @@ export interface WalletTransactionAudit {
   amountMinor: number;
   balanceBeforeMinor: number;
   balanceAfterMinor: number;
-  source: 'MANUAL_ADMIN' | 'SMS_AUTO_MATCH' | 'BINANCE_AUTO_VERIFY' | 'BINANCE_PAY';
+  source: 'MANUAL_ADMIN' | 'SMS_AUTO_MATCH' | 'BINANCE_AUTO_VERIFY' | 'BINANCE_PAY' | 'SIMULATED_SYSTEM';
   trxId: string;
   actorUid: string;
+  isSimulated?: boolean;
   createdAt: string;
 }
 

@@ -1309,6 +1309,11 @@ async function createServer() {
       ),
       smsWebhookConfigured: Boolean(process.env.SMS_WEBHOOK_SECRET?.trim()),
       rateApiConfigured: Boolean(process.env.RATE_API_URL?.trim()),
+      rateCacheTtlMs: RATE_CACHE_TTL_MS,
+      emailOtpConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+      adminPasswordConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim() || claimedAdminPassword),
+      depositWebhookConfigured: Boolean(process.env.DEPOSIT_WEBHOOK_SECRET?.trim()),
+      fairnessSecretConfigured: Boolean(process.env.FAIRNESS_SECRET?.trim()),
       databaseUrlConfigured: Boolean(process.env.DATABASE_URL?.trim()),
       jwtSecretConfigured: Boolean(process.env.JWT_SECRET?.trim() || process.env.AUTH_SESSION_SECRET?.trim()),
       storageConfigured: Boolean(
@@ -1648,6 +1653,449 @@ async function createServer() {
       res.status(502).json({ error: 'Could not verify order with Binance Pay.' });
     } finally {
       clearTimeout(timer);
+    }
+  });
+
+  // ── On-Chain Blockchain Deposit Auto-Detection & Verification ──────────────
+  const usedOnchainTxIds = new Set<string>();
+  const ONCHAIN_TOKEN_CONTRACTS: Record<string, Record<string, { address: string; decimals: number }>> = {
+    TRC20: {
+      USDT: { address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6 },
+      USDC: { address: 'TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8', decimals: 6 },
+    },
+    ERC20: {
+      USDT: { address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6 },
+      USDC: { address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6 },
+    },
+    BEP20: {
+      USDT: { address: '0x55d398326f99059ff775485246999027b3197955', decimals: 18 },
+      USDC: { address: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', decimals: 18 },
+    },
+    POLYGON: {
+      USDT: { address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', decimals: 6 },
+      USDC: { address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', decimals: 6 },
+    },
+    ARBITRUM: {
+      USDT: { address: '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', decimals: 6 },
+      USDC: { address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', decimals: 6 },
+    },
+    OPTIMISM: {
+      USDT: { address: '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58', decimals: 6 },
+      USDC: { address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85', decimals: 6 },
+    },
+  };
+  const EVM_RPC_URLS: Record<string, string> = {
+    ERC20: 'https://cloudflare-eth.com',
+    BEP20: 'https://bsc-dataseed.binance.org',
+    POLYGON: 'https://polygon-rpc.com',
+    ARBITRUM: 'https://arb1.arbitrum.io/rpc',
+    OPTIMISM: 'https://mainnet.optimism.io',
+  };
+  const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+  const checkOnchainSchema = z.object({
+    address: z.string().trim().min(10).max(160),
+    network: z.string().trim().toUpperCase().min(2).max(24),
+    token: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,10}$/).default('USDT'),
+    txHash: z.string().trim().max(160).optional(),
+    sinceMs: z.number().int().positive().optional(),
+    expectedMinAmount: z.number().positive().max(10_000_000).optional(),
+  });
+
+  function signOnchainProof(payload: {
+    txHash: string;
+    token: string;
+    network: string;
+    amount: number;
+    toAddress: string;
+    uid: string;
+    source: string;
+    verifiedAtMs: number;
+  }): string {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    return `${body}.${hmacHex(RATE_LOCK_SECRET, body)}`;
+  }
+
+  async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 8000): Promise<unknown> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { ...init, signal: controller.signal });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  app.post('/api/crypto/check-onchain-deposit', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`onchain_check:${ip}`, 25, 60_000)) {
+      res.status(429).json({ error: 'Too many blockchain checks. Please wait a moment.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in required to check and credit crypto deposits.' });
+      return;
+    }
+    const parsed = checkOnchainSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid receiving address, network, or token.' });
+      return;
+    }
+
+    const { address, network, token } = parsed.data;
+    const rawTxHash = (parsed.data.txHash || '').trim();
+    const wantedTxLower = rawTxHash.toLowerCase();
+    const sinceMs = parsed.data.sinceMs || Date.now() - 24 * 60 * 60 * 1000;
+    const expectedMin = parsed.data.expectedMinAmount || 0;
+
+    let detected: {
+      txHash: string;
+      amount: number;
+      confirmations: number;
+      status: 'CONFIRMED' | 'PENDING';
+      blockTimestamp: number;
+      source: string;
+    } | null = null;
+
+    // 1) TRON (TRC20 USDT / USDC or native TRX) via public TronGrid API
+    if (network === 'TRC20' && /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address)) {
+      if (token === 'TRX') {
+        const data = (await fetchJsonWithTimeout(
+          `https://api.trongrid.io/v1/accounts/${encodeURIComponent(address)}/transactions?only_confirmed=true&limit=25`
+        )) as {
+          data?: Array<{
+            txID?: string;
+            block_timestamp?: number;
+            ret?: Array<{ contractRet?: string }>;
+            raw_data?: {
+              contract?: Array<{
+                type?: string;
+                parameter?: { value?: { amount?: number; to_address?: string } };
+              }>;
+            };
+          }>;
+        } | null;
+        const rows = Array.isArray(data?.data) ? data.data : [];
+        for (const row of rows) {
+          const txId = String(row.txID || '');
+          if (!txId || row.ret?.[0]?.contractRet !== 'SUCCESS') continue;
+          const norm = normalizeTrxId(txId);
+          if (usedOnchainTxIds.has(norm)) continue;
+          if (wantedTxLower && txId.toLowerCase() !== wantedTxLower) continue;
+          const ts = Number(row.block_timestamp || 0);
+          if (!wantedTxLower && ts < sinceMs) continue;
+          const c = row.raw_data?.contract?.[0];
+          if (c?.type !== 'TransferContract') continue;
+          const amt = Number(c.parameter?.value?.amount || 0) / 1_000_000;
+          if (amt <= 0 || (expectedMin > 0 && amt + 0.0001 < expectedMin)) continue;
+          detected = { txHash: txId, amount: amt, confirmations: 19, status: 'CONFIRMED', blockTimestamp: ts, source: 'TRONGRID_TRX' };
+          break;
+        }
+      } else {
+        const contractMeta = ONCHAIN_TOKEN_CONTRACTS.TRC20[token];
+        if (contractMeta) {
+          const data = (await fetchJsonWithTimeout(
+            `https://api.trongrid.io/v1/accounts/${encodeURIComponent(address)}/transactions/trc20?only_confirmed=true&only_to=true&limit=25&contract_address=${encodeURIComponent(contractMeta.address)}`
+          )) as {
+            data?: Array<{
+              transaction_id?: string;
+              block_timestamp?: number;
+              to?: string;
+              value?: string;
+              token_info?: { decimals?: number; symbol?: string };
+            }>;
+          } | null;
+          const rows = Array.isArray(data?.data) ? data.data : [];
+          for (const row of rows) {
+            const txId = String(row.transaction_id || '');
+            if (!txId) continue;
+            if (String(row.to || '') !== address) continue;
+            const norm = normalizeTrxId(txId);
+            if (usedOnchainTxIds.has(norm)) continue;
+            if (wantedTxLower && txId.toLowerCase() !== wantedTxLower) continue;
+            const ts = Number(row.block_timestamp || 0);
+            if (!wantedTxLower && ts < sinceMs) continue;
+            const decimals = Number(row.token_info?.decimals ?? contractMeta.decimals);
+            const amt = Number(BigInt(row.value || '0')) / Math.pow(10, decimals);
+            if (amt <= 0 || (expectedMin > 0 && amt + 0.0001 < expectedMin)) continue;
+            detected = {
+              txHash: txId,
+              amount: Number(amt.toFixed(6)),
+              confirmations: 19,
+              status: 'CONFIRMED',
+              blockTimestamp: ts,
+              source: 'TRONGRID_TRC20',
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    // 2) Bitcoin (BTC) via public Blockstream API
+    if (!detected && network === 'BTC' && /^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}$/.test(address)) {
+      const txs = (await fetchJsonWithTimeout(
+        `https://blockstream.info/api/address/${encodeURIComponent(address)}/txs`
+      )) as Array<{
+        txid?: string;
+        status?: { confirmed?: boolean; block_time?: number };
+        vout?: Array<{ scriptpubkey_address?: string; value?: number }>;
+      }> | null;
+      if (Array.isArray(txs)) {
+        for (const tx of txs) {
+          const txId = String(tx.txid || '');
+          if (!txId) continue;
+          const norm = normalizeTrxId(txId);
+          if (usedOnchainTxIds.has(norm)) continue;
+          if (wantedTxLower && txId.toLowerCase() !== wantedTxLower) continue;
+          const blockMs = tx.status?.block_time ? tx.status.block_time * 1000 : Date.now();
+          if (!wantedTxLower && blockMs < sinceMs) continue;
+          const receivedSats = (tx.vout || [])
+            .filter((o) => o.scriptpubkey_address === address)
+            .reduce((sum, o) => sum + Number(o.value || 0), 0);
+          const amt = receivedSats / 100_000_000;
+          if (amt <= 0 || (expectedMin > 0 && amt + 0.00000001 < expectedMin)) continue;
+          detected = {
+            txHash: txId,
+            amount: Number(amt.toFixed(8)),
+            confirmations: tx.status?.confirmed ? 2 : 0,
+            status: tx.status?.confirmed ? 'CONFIRMED' : 'PENDING',
+            blockTimestamp: blockMs,
+            source: 'BLOCKSTREAM_BTC',
+          };
+          break;
+        }
+      }
+    }
+
+    // 3) EVM chains (BEP20 / ERC20 / POLYGON / ARBITRUM / OPTIMISM) via public JSON-RPC receipt check
+    if (
+      !detected &&
+      EVM_RPC_URLS[network] &&
+      /^0x[a-fA-F0-9]{40}$/.test(address) &&
+      /^0x[a-fA-F0-9]{64}$/.test(rawTxHash)
+    ) {
+      const rpcUrl = EVM_RPC_URLS[network];
+      const norm = normalizeTrxId(rawTxHash);
+      if (!usedOnchainTxIds.has(norm)) {
+        const receiptRes = (await fetchJsonWithTimeout(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [rawTxHash] }),
+        })) as {
+          result?: {
+            status?: string;
+            to?: string;
+            logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+          } | null;
+        } | null;
+        const receipt = receiptRes?.result;
+        if (receipt && receipt.status === '0x1') {
+          const contractMeta = ONCHAIN_TOKEN_CONTRACTS[network]?.[token];
+          const paddedTo = address.toLowerCase().slice(2).padStart(64, '0');
+          if (contractMeta && Array.isArray(receipt.logs)) {
+            const matchLog = receipt.logs.find(
+              (l) =>
+                String(l.address || '').toLowerCase() === contractMeta.address.toLowerCase() &&
+                Array.isArray(l.topics) &&
+                l.topics[0]?.toLowerCase() === ERC20_TRANSFER_TOPIC &&
+                l.topics[2]?.toLowerCase().endsWith(paddedTo)
+            );
+            if (matchLog && matchLog.data) {
+              const rawVal = BigInt(matchLog.data);
+              const amt = Number(rawVal) / Math.pow(10, contractMeta.decimals);
+              if (amt > 0 && (expectedMin <= 0 || amt + 0.0001 >= expectedMin)) {
+                detected = {
+                  txHash: rawTxHash,
+                  amount: Number(amt.toFixed(6)),
+                  confirmations: 12,
+                  status: 'CONFIRMED',
+                  blockTimestamp: Date.now(),
+                  source: `EVM_RPC_${network}`,
+                };
+              }
+            }
+          } else if (token === 'ETH' || token === 'BNB') {
+            const txRes = (await fetchJsonWithTimeout(rpcUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'eth_getTransactionByHash', params: [rawTxHash] }),
+            })) as { result?: { to?: string; value?: string } | null } | null;
+            const txObj = txRes?.result;
+            if (txObj && String(txObj.to || '').toLowerCase() === address.toLowerCase() && txObj.value) {
+              const amt = Number(BigInt(txObj.value)) / 1e18;
+              if (amt > 0 && (expectedMin <= 0 || amt + 0.00001 >= expectedMin)) {
+                detected = {
+                  txHash: rawTxHash,
+                  amount: Number(amt.toFixed(8)),
+                  confirmations: 12,
+                  status: 'CONFIRMED',
+                  blockTimestamp: Date.now(),
+                  source: `EVM_RPC_${network}_NATIVE`,
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4) Binance Spot API fallback (covers Binance exchange deposit addresses across all networks)
+    if (!detected) {
+      const apiKey = process.env.BINANCE_API_KEY?.trim();
+      const apiSecret = process.env.BINANCE_API_SECRET?.trim();
+      if (apiKey && apiSecret) {
+        const timestamp = Date.now();
+        const qs = `coin=${encodeURIComponent(token)}&limit=50&timestamp=${timestamp}`;
+        const sig = hmacHex(apiSecret, qs);
+        const list = (await fetchJsonWithTimeout(
+          `${getBinanceSpotBaseUrl()}/sapi/v1/capital/deposit/hisrec?${qs}&signature=${sig}`,
+          { headers: { 'X-MBX-APIKEY': apiKey } }
+        )) as Array<{
+          txId?: string;
+          amount?: string;
+          coin?: string;
+          network?: string;
+          status?: number;
+          insertTime?: number;
+          address?: string;
+        }> | null;
+        if (Array.isArray(list)) {
+          for (const d of list) {
+            const txId = String(d.txId || '');
+            if (!txId || d.status !== 1) continue;
+            const norm = normalizeTrxId(txId);
+            if (usedOnchainTxIds.has(norm) || usedBinanceTxIds.has(norm)) continue;
+            if (wantedTxLower && !txId.toLowerCase().includes(wantedTxLower)) continue;
+            const ts = Number(d.insertTime || 0);
+            if (!wantedTxLower && ts < sinceMs) continue;
+            if (d.address && d.address.trim().toLowerCase() !== address.toLowerCase() && !wantedTxLower) continue;
+            const amt = Number(d.amount || 0);
+            if (amt <= 0 || (expectedMin > 0 && amt + 0.0001 < expectedMin)) continue;
+            detected = {
+              txHash: txId,
+              amount: amt,
+              confirmations: 12,
+              status: 'CONFIRMED',
+              blockTimestamp: ts,
+              source: 'BINANCE_SPOT',
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    if (!detected) {
+      const hint =
+        EVM_RPC_URLS[network] && !/^0x[a-fA-F0-9]{64}$/.test(rawTxHash)
+          ? `Paste your ${network} transaction hash (0x...) to verify immediately on-chain.`
+          : 'No new confirmed incoming transfer detected yet on the blockchain. Please wait a few confirmations and retry.';
+      res.json({ found: false, message: hint });
+      return;
+    }
+
+    if (detected.status !== 'CONFIRMED') {
+      res.json({
+        found: true,
+        status: 'PENDING',
+        deposit: {
+          txHash: detected.txHash,
+          token,
+          network,
+          amount: detected.amount,
+          confirmations: detected.confirmations,
+          toAddress: address,
+          source: detected.source,
+          blockTimestamp: detected.blockTimestamp,
+        },
+        message: 'Transfer detected on-chain and waiting for confirmations before crediting.',
+      });
+      return;
+    }
+
+    const proofToken = signOnchainProof({
+      txHash: detected.txHash,
+      token,
+      network,
+      amount: detected.amount,
+      toAddress: address,
+      uid: caller.uid,
+      source: detected.source,
+      verifiedAtMs: Date.now(),
+    });
+
+    res.json({
+      found: true,
+      status: 'CONFIRMED',
+      deposit: {
+        txHash: detected.txHash,
+        token,
+        network,
+        amount: detected.amount,
+        confirmations: detected.confirmations,
+        toAddress: address,
+        source: detected.source,
+        blockTimestamp: detected.blockTimestamp,
+      },
+      proofToken,
+    });
+  });
+
+  app.post('/api/crypto/confirm-proof', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ valid: false, error: 'Sign in required.' });
+      return;
+    }
+    const proofToken = String(req.body?.proofToken || '').trim();
+    const parts = proofToken.split('.');
+    if (parts.length !== 2) {
+      res.status(400).json({ valid: false, error: 'Malformed proof token.' });
+      return;
+    }
+    const [body, sig] = parts;
+    const expectedSig = hmacHex(RATE_LOCK_SECRET, body);
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      res.status(403).json({ valid: false, error: 'Invalid blockchain proof signature.' });
+      return;
+    }
+    try {
+      const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
+        txHash: string;
+        token: string;
+        network: string;
+        amount: number;
+        toAddress: string;
+        uid: string;
+        source: string;
+        verifiedAtMs: number;
+      };
+      if (payload.uid !== caller.uid) {
+        res.status(403).json({ valid: false, error: 'Proof belongs to another account.' });
+        return;
+      }
+      if (Date.now() - payload.verifiedAtMs > 15 * 60_000) {
+        res.status(410).json({ valid: false, error: 'Blockchain proof expired. Re-check the transfer.' });
+        return;
+      }
+      const norm = normalizeTrxId(payload.txHash);
+      if (usedOnchainTxIds.has(norm)) {
+        res.status(409).json({ valid: false, error: 'This blockchain transaction has already been credited.' });
+        return;
+      }
+      usedOnchainTxIds.add(norm);
+      usedBinanceTxIds.add(norm);
+      res.json({ valid: true, payload });
+    } catch {
+      res.status(400).json({ valid: false, error: 'Could not decode blockchain proof.' });
     }
   });
 

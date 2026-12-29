@@ -29,7 +29,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               onClick={() => window.location.reload()}
               className="min-h-[44px] px-5 py-2 text-sm font-bold bg-emerald-400 text-slate-950 rounded-xl hover:bg-emerald-300 transition-colors cursor-pointer"
             >
-              Reload Earning Pool
+              Reload <span className="notranslate" translate="no">Earning Pool</span>
             </button>
           </div>
         </div>

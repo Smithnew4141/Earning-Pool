@@ -126,17 +126,28 @@
   }
 }
 
-/* Keep Google Translate widget seamless without showing any separate top bar */
+/* Keep Google Translate widget seamless and offscreen so restore button remains accessible */
 .goog-te-banner-frame.skiptranslate,
 iframe.goog-te-banner-frame,
 iframe.skiptranslate,
 body > .skiptranslate,
+.VIpgJd-ZVi9od-ORHb-OEVmcd,
+.VIpgJd-ZVi9od-aZ2wEe-wOHMyf {
+  position: fixed !important;
+  top: -9999px !important;
+  left: -9999px !important;
+  width: 0 !important;
+  height: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  border: 0 !important;
+  overflow: hidden !important;
+}
+
 #goog-gt-tt,
 .goog-te-balloon-frame,
 .goog-tooltip,
-.goog-te-gadget-icon,
-.VIpgJd-ZVi9od-ORHb-OEVmcd,
-.VIpgJd-ZVi9od-aZ2wEe-wOHMyf {
+.goog-te-gadget-icon {
   display: none !important;
   visibility: hidden !important;
   height: 0 !important;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { ChevronDown, Crown, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX } from 'lucide-react';
+import { ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   isSoundMuted,
   sfxClick,
@@ -10,7 +10,7 @@ import {
   unlockAndStartAudio,
 } from './lib/audio';
 import { AuthModal, type AuthModalTab, type EmailOtpSession } from './components/AuthModal';
-import { AdminPanel } from './components/AdminPanel';
+import { AdminPanel, type AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
@@ -25,14 +25,11 @@ import {
   buildDefaultSystemFlags,
   CURRENCY_ORDER,
   formatMinor,
-  isHighUnitCurrency,
 } from './lib/config';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
-import { applySiteLanguage, getSavedSiteLanguage } from './lib/languages';
+import { preloadGoogleTranslate, syncActiveLanguageForNewView } from './lib/languages';
 import {
   fetchServerTimeOffsetMs,
-  fillRemainingSandboxSeats,
-  spawnFakePlayersRoom,
   submitAndVerifyDeposit,
   syncUserAccountAndTelemetry,
 } from './lib/ledgerEngine';
@@ -91,12 +88,26 @@ function PlatformShell() {
   const [mode, setMode] = useState<'user' | 'admin'>(() =>
     window.location.hash === '#/admin' ? 'admin' : 'user'
   );
-  const [userTab, setUserTab] = useState<UserTab>('pools');
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
+  const [userTab, setUserTab] = useState<UserTab>(() => {
+    try {
+      const saved = sessionStorage.getItem('ep_lang_return_tab');
+      if (saved) {
+        sessionStorage.removeItem('ep_lang_return_tab');
+        if (['pools', 'profile', 'wallet', 'referrals', 'winners', 'support'].includes(saved)) {
+          return saved as UserTab;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'pools';
+  });
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [selectedSlabNum, setSelectedSlabNum] = useState<number>(10);
-  const [autoRejoin, setAutoRejoin] = useState<boolean>(false);
   const [forceFastForward, setForceFastForward] = useState<boolean>(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [walletFocus, setWalletFocus] = useState<'deposit' | 'withdraw' | null>(null);
+  const [supportPopupOpen, setSupportPopupOpen] = useState<boolean>(false);
 
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(0);
 
@@ -241,11 +252,24 @@ function PlatformShell() {
   }, []);
 
   useEffect(() => {
-    const saved = getSavedSiteLanguage();
-    if (saved && saved !== 'en') {
-      void applySiteLanguage(saved);
-    }
+    preloadGoogleTranslate();
   }, []);
+
+  useEffect(() => {
+    syncActiveLanguageForNewView();
+  }, [userTab, mode]);
+
+  useEffect(() => {
+    const onBeforeLangReload = () => {
+      try {
+        sessionStorage.setItem('ep_lang_return_tab', userTab);
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('ep-before-lang-reload', onBeforeLangReload);
+    return () => window.removeEventListener('ep-before-lang-reload', onBeforeLangReload);
+  }, [userTab]);
 
   // Unlock velvet background lounge ambience on first gesture and play tactile click SFX on buttons
   useEffect(() => {
@@ -490,43 +514,12 @@ function PlatformShell() {
     setDemoDraws((prev) => [draw, ...prev].slice(0, 60));
   }, []);
 
-  const handleSpawnFakePlayers = async () => {
-    if (!activeSlab) return;
-    setBusyAction('spawn');
-    try {
-      if (!uid) {
-        const fresh = makeLocalSandboxRoom(activeSlab, 5);
-        handleUpdateDemoRoom(activeSlab.slabId, fresh);
-        notify('ok', `5 fake players joined Slab ${activeSlab.slabNumber}. Open Play to take Seat 6!`);
-        return;
-      }
-      const openRoom = rooms.find(
-        (r) =>
-          r.slabId === activeSlab.slabId &&
-          r.currency === currency &&
-          (r.status === 'WAITING' || r.status === 'LOCKED_20S')
-      );
-      if (openRoom && openRoom.seatCount < 6) {
-        await fillRemainingSandboxSeats(openRoom, serverTimeOffsetMs);
-        notify('ok', 'Remaining seats filled with fake players. Draw timer active!');
-      } else {
-        await spawnFakePlayersRoom(activeSlab, serverTimeOffsetMs, 5);
-        notify('ok', `5 fake players joined Slab ${activeSlab.slabNumber}. Open Play to take Seat 6!`);
-      }
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : 'Failed to spawn fake players.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleAddCustomBalance = useCallback(
     async (amountMinor: number) => {
       if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
         notify('err', 'Please enter a valid positive amount.');
         return;
       }
-      setBusyAction('credit');
       try {
         if (!uid || !hasRealDeposit) {
           handleUpdateDemoCredits(activeDemoCredits + amountMinor);
@@ -544,23 +537,10 @@ function PlatformShell() {
         notify('ok', `Credited ${formatMinor(amountMinor, currency, false)} to your ${currency} wallet.`);
       } catch (err) {
         notify('err', err instanceof Error ? err.message : 'Failed to add balance.');
-      } finally {
-        setBusyAction(null);
       }
     },
     [uid, hasRealDeposit, currency, activeDemoCredits, flags.binanceUsdtAddress, flags.binanceUsdtNetwork, handleUpdateDemoCredits, notify]
   );
-
-  const handleAddTestCredit = async () => {
-    const amountMinor = isHighUnitCurrency(currency) ? 10000000 : currency === 'BRL' ? 600000 : 100000;
-    await handleAddCustomBalance(amountMinor);
-  };
-
-  const handleSkipTimer = () => {
-    setForceFastForward(true);
-    setUserTab('pools');
-    notify('ok', 'Timer skipped — drawing winner on the table.');
-  };
 
   const handleOpenAuthModal = useCallback((tab?: AuthModalTab, modeOpt: 'signin' | 'signup' = 'signup') => {
     const validTab: AuthModalTab = tab === 'phone' ? 'phone' : 'password';
@@ -589,6 +569,7 @@ function PlatformShell() {
       handleRequireAuth();
       return;
     }
+    setWalletFocus('deposit');
     setUserTab('wallet');
   }, [fbUser, emailSession, handleRequireAuth]);
 
@@ -650,6 +631,8 @@ function PlatformShell() {
         )}
         <AdminPanel
           isAdmin={isAdmin}
+          userPermissions={profile?.permissions || []}
+          initialTab={adminInitialTab}
           adminEmailSessionActive={adminEmailSessionActive}
           adminSessionToken={adminEmailSessionActive ? emailSession?.token || null : null}
           onAdminSessionRotated={(next) => setEmailSession(next)}
@@ -661,7 +644,10 @@ function PlatformShell() {
           onAdminAuthenticated={handleAdminAuthenticated}
           onOpenAuthModal={(tab) => handleOpenAuthModal(tab || 'password')}
           onGoogleSignIn={handleGoogleSignIn}
-          onExitAdmin={() => switchMode('user')}
+          onExitAdmin={() => {
+            setAdminInitialTab(undefined);
+            switchMode('user');
+          }}
           onRefreshConfig={() => setConfigTick((t) => t + 1)}
           onNotify={notify}
         />
@@ -732,7 +718,7 @@ function PlatformShell() {
             className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
           >
             <Crown className="w-4 h-4 sm:w-5 sm:h-5 text-[#EAB308] shrink-0" />
-            <span>Earning Pool</span>
+            <span className="notranslate" translate="no">Earning Pool</span>
           </button>
 
           <nav className="flex items-center gap-2 shrink-0" aria-label="Main navigation">
@@ -810,7 +796,7 @@ function PlatformShell() {
             currency={currency}
             slabs={slabs}
             selectedSlabNum={selectedSlabNum}
-            autoRejoin={autoRejoin}
+            autoRejoin={false}
             forceFastForward={forceFastForward}
             rooms={rooms}
             wallet={activeWallet}
@@ -891,29 +877,30 @@ function PlatformShell() {
                 profile={profile}
                 privateInfo={privateInfo}
                 currency={currency}
-                slabs={slabs}
-                selectedSlabNum={selectedSlabNum}
-                autoRejoin={autoRejoin}
                 wallet={activeWallet}
                 demoCreditsMinor={activeDemoCredits}
                 isAdmin={isAdmin}
                 adminEmailSessionActive={adminEmailSessionActive}
-                sessions={sessions}
-                ledgerEntries={ledgerEntries}
-                busyAction={busyAction}
-                onChangeCurrency={setCurrency}
-                onChangeSlab={setSelectedSlabNum}
-                onToggleAutoRejoin={setAutoRejoin}
-                onSpawnFakePlayers={handleSpawnFakePlayers}
-                onAddTestCredit={handleAddTestCredit}
-                onSkipTimer={handleSkipTimer}
-                onNavigate={(tab) => setUserTab(tab)}
-                onOpenAdmin={() => switchMode('admin')}
+                userPermissions={profile?.permissions || []}
+                onOpenDeposit={() => {
+                  setWalletFocus('deposit');
+                  setUserTab('wallet');
+                }}
+                onOpenWithdraw={() => {
+                  setWalletFocus('withdraw');
+                  setUserTab('wallet');
+                }}
+                onOpenAdmin={() => {
+                  setAdminInitialTab(undefined);
+                  switchMode('admin');
+                }}
+                onOpenAdminTab={(t) => {
+                  setAdminInitialTab(t);
+                  switchMode('admin');
+                }}
                 onSignOut={handleSignOut}
                 onNotify={notify}
                 onRequireAuth={handleRequireAuth}
-                hasRealDeposit={hasRealDeposit}
-                onOpenHowToPlay={() => setHowToPlayOpen(true)}
                 emailSessionUser={emailSession?.user || null}
               />
             )}
@@ -933,9 +920,13 @@ function PlatformShell() {
                 paymentConfigs={paymentConfigs}
                 savedMethods={savedMethods}
                 onChangeCurrency={setCurrency}
-                onBackToProfile={() => setUserTab('profile')}
+                onBackToProfile={() => {
+                  setWalletFocus(null);
+                  setUserTab('profile');
+                }}
                 onRequireAuth={handleRequireAuth}
                 onNotify={notify}
+                focusSection={walletFocus}
               />
             )}
 
@@ -974,10 +965,60 @@ function PlatformShell() {
         </main>
       )}
 
+      {/* Floating Customer Service Popup Button & Drawer (with proper screen margin) */}
+      {!isBoard && userTab !== 'support' && (
+        <>
+          {supportPopupOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] sm:hidden"
+                onClick={() => setSupportPopupOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                role="dialog"
+                aria-label="Customer Service Live Chat"
+                className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-2rem),400px)] h-[min(72dvh,560px)]"
+              >
+                <UserLiveChatView
+                  profile={profile}
+                  compact
+                  onClose={() => setSupportPopupOpen(false)}
+                  onBackToProfile={() => setSupportPopupOpen(false)}
+                  onRequireAuth={() => {
+                    setSupportPopupOpen(false);
+                    handleRequireAuth();
+                  }}
+                  onNotify={notify}
+                />
+              </div>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSupportPopupOpen((v) => !v)}
+            aria-label={supportPopupOpen ? 'Close Customer Service' : 'Open Customer Service'}
+            title="Customer Service"
+            className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))] sm:right-6 z-50 w-14 h-14 rounded-full bg-gradient-to-b from-emerald-400 to-emerald-600 border-2 border-[#FDE047]/80 text-slate-950 shadow-[0_10px_30px_rgba(16,185,129,0.45)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+          >
+            {supportPopupOpen ? (
+              <X className="w-6 h-6 stroke-[2.5]" />
+            ) : (
+              <Headphones className="w-6 h-6 stroke-[2.4]" />
+            )}
+          </button>
+        </>
+      )}
+
       {/* Toast Notification */}
       {notice && (
         <div
-          className={`fixed bottom-4 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-5 z-50 max-w-sm px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border shadow-2xl ${
+          className={`fixed z-50 max-w-sm px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border shadow-2xl ${
+            !isBoard && userTab !== 'support'
+              ? 'bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 sm:left-6 sm:translate-x-0'
+              : 'bottom-4 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-5'
+          } ${
             notice.kind === 'ok'
               ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
               : 'bg-red-950/95 border-red-500/50 text-red-100'

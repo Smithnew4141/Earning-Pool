@@ -51,6 +51,7 @@ import {
   openWithdrawalDispute,
   requestWithdrawal,
   saveUserPaymentMethod,
+  settleBlockchainVerifiedDeposit,
 } from '../lib/ledgerEngine';
 import type {
   CurrencyCode,
@@ -82,18 +83,8 @@ interface WalletViewProps {
   onBackToProfile: () => void;
   onRequireAuth: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
+  focusSection?: 'deposit' | 'withdraw' | null;
 }
-
-const CURRENCY_BADGE_COLORS: Record<CurrencyCode, string> = {
-  USD: 'from-emerald-400 to-teal-600',
-  EUR: 'from-sky-400 to-blue-600',
-  GBP: 'from-violet-400 to-purple-600',
-  INR: 'from-orange-400 to-amber-600',
-  BRL: 'from-lime-400 to-emerald-600',
-  BDT: 'from-amber-400 to-orange-600',
-  RUB: 'from-cyan-400 to-blue-600',
-  USDT: 'from-teal-300 to-emerald-600',
-};
 
 const CATEGORY_TABS: Array<{ key: PaymentCategoryKey; label: string; icon: typeof Smartphone }> = [
   { key: 'MOBILE_BANKING', label: 'Mobile Banking', icon: Smartphone },
@@ -165,11 +156,34 @@ export function WalletView({
   onBackToProfile,
   onRequireAuth,
   onNotify,
+  focusSection = null,
 }: WalletViewProps) {
   const cur = currencyConfig.code;
   const divisor = Math.pow(10, currencyConfig.minorUnit);
 
+  useEffect(() => {
+    if (!focusSection) return;
+    const id = focusSection === 'withdraw' ? 'wallet-withdraw-section' : 'wallet-deposit-section';
+    const t = window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [focusSection]);
+
   const [rates, setRates] = useState<Record<string, number>>({});
+  const [ratesRefreshing, setRatesRefreshing] = useState(false);
+
+  const refreshLiveRates = () => {
+    setRatesRefreshing(true);
+    void fetchAllWorldRates()
+      .then((r) => {
+        setRates(r);
+      })
+      .finally(() => {
+        setRatesRefreshing(false);
+      });
+  };
+
   useEffect(() => {
     let active = true;
     void fetchAllWorldRates().then((r) => {
@@ -232,6 +246,19 @@ export function WalletView({
     qrcodeLink: string;
     qrContent: string;
     status: string;
+  } | null>(null);
+
+  // On-chain auto-watch & instant credit state (Crypto section)
+  const [cryptoWatchActive, setCryptoWatchActive] = useState(false);
+  const [cryptoWatchSinceMs, setCryptoWatchSinceMs] = useState<number>(() => Date.now() - 10 * 60_000);
+  const [cryptoScanStatus, setCryptoScanStatus] = useState<string>('');
+  const [cryptoLastCredited, setCryptoLastCredited] = useState<{
+    txHash: string;
+    token: string;
+    network: string;
+    cryptoAmount: number;
+    creditedMinor: number;
+    ledgerCurrency: CurrencyCode;
   } | null>(null);
 
   // --- WITHDRAWAL STATE ---
@@ -333,12 +360,22 @@ export function WalletView({
   const adminBinanceAddr = (flags.binanceUsdtAddress || '').trim();
   const adminBinanceNetwork = flags.binanceUsdtNetwork || 'TRC20';
 
-  const depositAddress =
+  const configuredDepositAddress =
     adminDepConfig?.receivingAccount ||
     (depCategory === 'CRYPTO' && adminBinanceAddr ? adminBinanceAddr : '') ||
-    (uid ? `ep_${depIsoCur.toLowerCase()}_${depCategory.slice(0, 3).toLowerCase()}_${uid.slice(0, 8)}` : 'sign-in-to-view-address');
+    '';
 
-  const isSetupPending = !adminDepConfig?.receivingAccount && !(depCategory === 'CRYPTO' && adminBinanceAddr);
+  const hasConfiguredCryptoAddr = depCategory === 'CRYPTO' && configuredDepositAddress.length >= 10;
+
+  const depositAddress =
+    configuredDepositAddress ||
+    (uid
+      ? depCategory === 'CRYPTO'
+        ? ''
+        : `ep_${depIsoCur.toLowerCase()}_${depCategory.slice(0, 3).toLowerCase()}_${uid.slice(0, 8)}`
+      : '');
+
+  const isSetupPending = !configuredDepositAddress;
 
   const depWorldMeta = getWorldCurrency(depIsoCur);
   const wdrWorldMeta = getWorldCurrency(wdrIsoCur);
@@ -551,16 +588,13 @@ export function WalletView({
       ? combinedHistory.filter((x) => x.kind === 'WITHDRAWAL')
       : combinedHistory;
 
-  const handleSelectDepositCurrency = (isoCode: string) => {
+  const handleSelectGlobalCurrency = (isoCode: string) => {
     setDepIsoCur(isoCode);
+    setWdrIsoCur(isoCode);
     setDepAmount(defaultLocalAmount(isoCode, false));
+    setWdrAmount(defaultLocalAmount(isoCode, true));
     const core = currencies.find((c) => c.code === isoCode);
     if (core) onChangeCurrency(core.code);
-  };
-
-  const handleSelectWithdrawCurrency = (isoCode: string) => {
-    setWdrIsoCur(isoCode);
-    setWdrAmount(defaultLocalAmount(isoCode, true));
   };
 
   const handleSaveMethod = async (direction: 'DEPOSIT' | 'WITHDRAW') => {
@@ -748,6 +782,119 @@ export function WalletView({
     }
   };
 
+  const handleCheckOnchainAndCredit = async (silent = false) => {
+    if (!uid) {
+      if (!silent) onRequireAuth();
+      return;
+    }
+    if (!hasConfiguredCryptoAddr) {
+      if (!silent) {
+        onNotify('err', 'No crypto receiving address is configured yet. Set it in Admin → Configuration.');
+      }
+      return;
+    }
+    if (!silent) setBusy('onchain_check');
+    setCryptoScanStatus('Scanning blockchain for incoming transfer...');
+    try {
+      const idToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+      const res = await fetch('/api/crypto/check-onchain-deposit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          address: configuredDepositAddress,
+          network: depCryptoNet,
+          token: depCryptoToken,
+          txHash: depTxRef.trim() || undefined,
+          sinceMs: cryptoWatchSinceMs,
+        }),
+      });
+      const json = (await res.json()) as {
+        found?: boolean;
+        status?: 'CONFIRMED' | 'PENDING';
+        message?: string;
+        error?: string;
+        proofToken?: string;
+        deposit?: {
+          txHash: string;
+          token: string;
+          network: string;
+          amount: number;
+          confirmations: number;
+          toAddress: string;
+          source: string;
+        };
+      };
+      if (!res.ok) {
+        const msg = json.error || 'Blockchain check failed.';
+        setCryptoScanStatus(msg);
+        if (!silent) onNotify('err', msg);
+        return;
+      }
+      if (!json.found || !json.deposit) {
+        const msg = json.message || 'No new confirmed transfer detected yet.';
+        setCryptoScanStatus(msg);
+        if (!silent) onNotify('ok', msg);
+        return;
+      }
+      if (json.status !== 'CONFIRMED' || !json.proofToken) {
+        const msg = json.message || 'Transfer found on-chain — waiting for confirmations...';
+        setCryptoScanStatus(msg);
+        if (!silent) onNotify('ok', msg);
+        return;
+      }
+
+      // Transfer confirmed on blockchain — credit customer Total Balance atomically
+      const settled = await settleBlockchainVerifiedDeposit({
+        uid,
+        ledgerCurrency: targetDepWalletCur,
+        minorUnit: targetDepWalletCfg.minorUnit,
+        proofToken: json.proofToken,
+        token: json.deposit.token,
+        network: json.deposit.network,
+        cryptoAmount: json.deposit.amount,
+        toAddress: json.deposit.toAddress,
+        txHash: json.deposit.txHash,
+        confirmations: json.deposit.confirmations,
+        source: json.deposit.source,
+        idToken,
+      });
+
+      setCryptoLastCredited({
+        txHash: settled.deposit.txHash,
+        token: json.deposit.token,
+        network: json.deposit.network,
+        cryptoAmount: json.deposit.amount,
+        creditedMinor: settled.creditedMinor,
+        ledgerCurrency: targetDepWalletCur,
+      });
+      setCryptoWatchActive(false);
+      setCryptoWatchSinceMs(Date.now());
+      setDepTxRef('');
+      const msg = `Credited ${formatMinor(settled.creditedMinor, targetDepWalletCur)} from ${json.deposit.amount} ${json.deposit.token} (${json.deposit.network})!`;
+      setCryptoScanStatus(msg);
+      onNotify('ok', msg);
+      if (targetDepWalletCur !== cur) onChangeCurrency(targetDepWalletCur);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Error verifying blockchain transfer.';
+      setCryptoScanStatus(msg);
+      if (!silent) onNotify('err', msg);
+    } finally {
+      if (!silent) setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!cryptoWatchActive || depCategory !== 'CRYPTO' || !hasConfiguredCryptoAddr || !uid) return;
+    const id = window.setInterval(() => {
+      void handleCheckOnchainAndCredit(true);
+    }, 15_000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cryptoWatchActive, depCategory, hasConfiguredCryptoAddr, uid, configuredDepositAddress, depCryptoNet, depCryptoToken, depTxRef]);
+
   const handleDeposit = async () => {
     if (!uid) {
       onRequireAuth();
@@ -904,9 +1051,18 @@ export function WalletView({
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Profile</span>
         </button>
-        <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-          <WalletIcon className="w-4 h-4 text-[#EAB308]" />
-          <span>{WORLD_CURRENCIES.length} Global Currencies · Worldwide Rails</span>
+        <div className="w-[180px] sm:w-[210px] shrink-0">
+          <SearchableSelect
+            value={depIsoCur}
+            options={currencyOptions}
+            onChange={handleSelectGlobalCurrency}
+            ariaLabel="Select currency"
+            dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
+            searchPlaceholder="Search currency or country..."
+            align="right"
+            noTranslateButton
+            buttonClassName="w-full min-h-[40px] px-3.5 py-2 text-xs font-extrabold bg-[#0F1014] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1.5 cursor-pointer shadow"
+          />
         </div>
       </div>
 
@@ -937,52 +1093,91 @@ export function WalletView({
         </div>
       </section>
 
-      {/* CORE WALLET LEDGER CURRENCIES QUICK-SWITCH */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        {currencies.map((c) => {
-          const w = wallets.find((x) => x.currency === c.code);
-          const active = c.code === cur;
-          const badgeGrad = CURRENCY_BADGE_COLORS[c.code] || 'from-emerald-400 to-teal-600';
-          const wTotal =
-            (w?.availableCashMinor ?? 0) + (w?.escrowLockedMinor ?? 0) + (w?.lockedRefBonusMinor ?? 0);
-          return (
-            <button
-              key={c.code}
-              type="button"
-              onClick={() => onChangeCurrency(c.code)}
-              className={`text-left p-3 rounded-2xl border-2 transition-all active:scale-[0.98] cursor-pointer ${
-                active
-                  ? 'bg-[#0E3F2C] border-[#EAB308] shadow-[0_6px_20px_rgba(234,179,8,0.2)]'
-                  : 'bg-[#0F1014] border-[#2C2D33] hover:border-[#C5912C]/60'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <span
-                  className={`w-6 h-6 rounded-full bg-gradient-to-b ${badgeGrad} text-slate-950 text-[11px] font-black flex items-center justify-center shrink-0`}
-                >
-                  {c.symbol}
-                </span>
+      {/* LIVE BINANCE USDT / LOCAL CURRENCY RATE BAR */}
+      {(() => {
+        const localCode = depIsoCur.toUpperCase();
+        const localMeta = getWorldCurrency(localCode);
+        const walletCode = cur.toUpperCase();
+        const localRatePerUsdt =
+          localCode === 'USDT'
+            ? 1
+            : rates[localCode] || localMeta.fallbackRatePerUsd || 1;
+        const walletRatePerUsdt =
+          walletCode === 'USDT'
+            ? 1
+            : rates[walletCode] || getWorldCurrency(walletCode).fallbackRatePerUsd || 1;
+        const formatRateVal = (val: number) =>
+          val >= 100
+            ? val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : val >= 1
+            ? val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+            : val.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+
+        return (
+          <section className="bg-[#0F1014] border border-[#C5912C]/40 rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-[#C5912C]/45 flex items-center justify-center shrink-0">
+                  <Coins className="w-4 h-4 text-[#FDE047]" />
+                </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-white leading-none">{c.code}</div>
-                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{c.name}</div>
+                  <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Binance Live Rate
+                  </div>
+                  <div className="text-sm sm:text-base font-extrabold font-mono tabular-nums text-[#FFF7DC] notranslate" translate="no">
+                    1 USDT = {formatRateVal(localRatePerUsdt)} {localCode}
+                  </div>
                 </div>
               </div>
-              <div className="text-sm font-extrabold font-mono tabular-nums text-[#FFF7DC] mt-2 truncate">
-                {formatMinor(wTotal, c.code, false)}
-              </div>
-              <div className="text-[10px] font-mono text-emerald-400 truncate mt-0.5">
-                Avail {formatMinor(w?.availableCashMinor ?? 0, c.code, false)}
-              </div>
+
+              {walletCode !== localCode && (
+                <div className="pl-0 sm:pl-5 sm:border-l sm:border-slate-800">
+                  <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Wallet Rate ({walletCode})
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-emerald-400 notranslate" translate="no">
+                    1 USDT = {formatRateVal(walletRatePerUsdt)} {walletCode}
+                  </div>
+                </div>
+              )}
+
+              {localCode !== 'USDT' && (
+                <div className="pl-0 sm:pl-5 sm:border-l sm:border-slate-800">
+                  <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Reverse Rate
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-slate-200 notranslate" translate="no">
+                    1 {localCode} = {formatRateVal(1 / Math.max(0.000001, localRatePerUsdt))} USDT
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={refreshLiveRates}
+              disabled={ratesRefreshing}
+              className="min-h-[34px] px-3 py-1.5 rounded-xl bg-[#181A22] hover:bg-[#222530] border border-slate-700 text-[11px] font-semibold text-[#FDE08D] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${ratesRefreshing ? 'animate-spin' : ''}`} />
+              <span>Refresh Rate</span>
             </button>
-          );
-        })}
-      </section>
+          </section>
+        );
+      })()}
 
       {/* DEPOSIT & WITHDRAWAL FORMS (no internal FX/USDT conversion math shown to user) */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
         {/* ================= DEPOSIT CARD ================= */}
-        <div className="bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6 space-y-4">
-          {/* Header: strictly "Deposit" + Searchable 180+ Currency Picker */}
+        <div
+          id="wallet-deposit-section"
+          className={`scroll-mt-20 bg-[#0F1014] rounded-3xl p-5 sm:p-6 space-y-4 border transition-shadow ${
+            focusSection === 'deposit'
+              ? 'border-emerald-400/80 ring-1 ring-emerald-500/40'
+              : 'border-[#C5912C]/40'
+          }`}
+        >
+          {/* Header: clean "Deposit" heading (currency controlled by single top-right selector) */}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
@@ -992,18 +1187,6 @@ export function WalletView({
               <p className="text-[11px] text-slate-400 mt-0.5 truncate">
                 Min {formatMinor(targetDepWalletCfg.minDepositMinor, targetDepWalletCur)} · Verified approval
               </p>
-            </div>
-            <div className="w-[148px] shrink-0">
-              <SearchableSelect
-                value={depIsoCur}
-                options={currencyOptions}
-                onChange={handleSelectDepositCurrency}
-                ariaLabel="Select deposit currency"
-                dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
-                searchPlaceholder="Search currency or country..."
-                align="right"
-                buttonClassName="w-full min-h-[38px] px-3 py-1.5 text-xs font-extrabold bg-[#07060A] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1.5 cursor-pointer"
-              />
             </div>
           </div>
 
@@ -1127,9 +1310,18 @@ export function WalletView({
 
           {/* Receiving Account / QR + Form Inputs */}
           <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start pt-1">
-            <div className="p-2.5 bg-white rounded-2xl shrink-0">
-              <QRCodeSVG value={depositAddress} size={96} level="M" />
-            </div>
+            {depositAddress ? (
+              <div className="p-2.5 bg-white rounded-2xl shrink-0">
+                <QRCodeSVG value={depositAddress} size={104} level="M" />
+              </div>
+            ) : (
+              <div className="w-[124px] h-[124px] rounded-2xl border border-dashed border-amber-500/45 bg-[#07060A] flex flex-col items-center justify-center text-center p-2.5 shrink-0 gap-1.5">
+                <Coins className="w-6 h-6 text-amber-400/75" />
+                <span className="text-[10px] text-amber-200/80 leading-tight">
+                  {uid ? 'Address not configured' : 'Sign in required'}
+                </span>
+              </div>
+            )}
             <div className="flex-1 w-full space-y-3">
               <div>
                 <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
@@ -1142,19 +1334,33 @@ export function WalletView({
                     <span className="text-[10px] text-amber-300 shrink-0">Setup pending</span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3 py-2.5 truncate text-slate-200">
-                    {depositAddress}
-                  </code>
+                {!uid ? (
                   <button
                     type="button"
-                    onClick={copyAddr}
-                    className="min-h-[42px] min-w-[42px] flex items-center justify-center border border-slate-700 bg-slate-800/80 rounded-xl text-slate-200 hover:bg-slate-700 cursor-pointer"
-                    aria-label="Copy receiving details"
+                    onClick={onRequireAuth}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/45 text-xs font-bold text-[#FDE08D] hover:bg-amber-500/25 cursor-pointer"
                   >
-                    {copiedDep ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    Sign In to View Receiving Address &amp; QR
                   </button>
-                </div>
+                ) : depositAddress ? (
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3 py-2.5 truncate text-slate-200 notranslate" translate="no">
+                      {depositAddress}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={copyAddr}
+                      className="min-h-[42px] min-w-[42px] flex items-center justify-center border border-slate-700 bg-slate-800/80 rounded-xl text-slate-200 hover:bg-slate-700 cursor-pointer"
+                      aria-label="Copy receiving details"
+                    >
+                      {copiedDep ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-amber-200/90 bg-amber-950/40 border border-amber-500/35 rounded-xl px-3 py-2.5">
+                    Configure your {depCryptoToken} ({depCryptoNet}) receiving wallet address in Admin → Configuration → Binance Pay &amp; Crypto Wallet.
+                  </div>
+                )}
                 {adminDepConfig?.instructions && (
                   <p className="text-[10px] text-amber-200/80 mt-1 leading-relaxed">
                     {adminDepConfig.instructions}
@@ -1234,28 +1440,74 @@ export function WalletView({
                 </div>
               </div>
 
-              {/* Crypto Binance Pay & Spot TxID Verify tools */}
+              {/* Crypto Blockchain Auto-Verify & Credit + Binance Pay tools */}
               {depCategory === 'CRYPTO' && (
-                <div className="space-y-2 rounded-2xl border border-[#C5912C]/35 bg-[#0B0C10] p-3">
+                <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-[#071210] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-[#FDE08D] inline-flex items-center gap-1">
+                    <span className="text-[11px] font-bold text-emerald-300 inline-flex items-center gap-1.5">
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      Binance Auto-Tools
+                      Blockchain Auto-Credit
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !cryptoWatchActive;
+                          if (next) setCryptoWatchSinceMs(Date.now() - 10 * 60_000);
+                          setCryptoWatchActive(next);
+                          if (next) void handleCheckOnchainAndCredit(true);
+                        }}
+                        disabled={!hasConfiguredCryptoAddr || !uid}
+                        className={`px-2.5 py-1.5 text-[10px] font-extrabold rounded-lg border cursor-pointer disabled:opacity-40 ${
+                          cryptoWatchActive
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-emerald-500/50'
+                        }`}
+                      >
+                        {cryptoWatchActive ? 'Watching (15s)...' : 'Auto-Watch'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCheckOnchainAndCredit(false)}
+                        disabled={busy !== null || !hasConfiguredCryptoAddr || !uid}
+                        className="px-2.5 py-1.5 text-[10px] font-extrabold rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 cursor-pointer disabled:opacity-40"
+                      >
+                        {busy === 'onchain_check' ? 'Checking...' : 'Check & Credit'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-300/80 leading-relaxed">
+                    Scan the QR code or copy the address above and send <span className="font-mono font-bold text-white">{depCryptoToken} ({depCryptoNet})</span>. Our backend verifies incoming blockchain transfers and automatically credits your <span className="font-semibold text-emerald-300">Total Balance</span>.
+                  </p>
+                  {cryptoScanStatus && (
+                    <div className="text-[10px] font-mono text-amber-200 bg-[#07060A] border border-slate-800 rounded-lg px-2.5 py-1.5">
+                      {cryptoScanStatus}
+                    </div>
+                  )}
+                  {cryptoLastCredited && (
+                    <div className="rounded-xl bg-emerald-950/70 border border-emerald-500/50 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        Credited +{formatMinor(cryptoLastCredited.creditedMinor, cryptoLastCredited.ledgerCurrency)} to Total Balance
+                      </div>
+                      <div className="font-mono text-[10px] text-emerald-300/90 truncate">
+                        {cryptoLastCredited.cryptoAmount} {cryptoLastCredited.token} ({cryptoLastCredited.network}) · Tx: {cryptoLastCredited.txHash}
+                      </div>
+                    </div>
+                  )}
+                  <div className="pt-1 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-[#FDE08D]">
+                      Optional: Binance Pay Checkout
                     </span>
                     <button
                       type="button"
                       onClick={() => void handleCreateBinancePay()}
                       disabled={busy !== null}
-                      className="px-2.5 py-1.5 text-[10px] font-extrabold rounded-lg bg-[#EAB308] text-slate-950 hover:brightness-105 cursor-pointer disabled:opacity-50"
+                      className="px-2.5 py-1 text-[10px] font-extrabold rounded-lg bg-[#EAB308] text-slate-950 hover:brightness-105 cursor-pointer disabled:opacity-50"
                     >
-                      {busy === 'binance_pay_create' ? 'Creating...' : 'Binance Pay Checkout'}
+                      {busy === 'binance_pay_create' ? 'Creating...' : 'Create Pay Order'}
                     </button>
                   </div>
-                  {!binanceStatus.binancePayConfigured && !binanceStatus.spotApiConfigured && (
-                    <p className="text-[10px] text-slate-500">
-                      Live Binance API keys are not connected yet; manual TrxID submission works normally.
-                    </p>
-                  )}
                   {binancePayOrder && (
                     <div className="rounded-xl bg-[#07060A] border border-slate-800 p-2.5 space-y-2 text-[11px]">
                       <div className="flex items-center justify-between gap-2">
@@ -1356,7 +1608,14 @@ export function WalletView({
         </div>
 
         {/* ================= WITHDRAWAL CARD ================= */}
-        <div className="bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6 space-y-4">
+        <div
+          id="wallet-withdraw-section"
+          className={`scroll-mt-20 bg-[#0F1014] rounded-3xl p-5 sm:p-6 space-y-4 border transition-shadow ${
+            focusSection === 'withdraw'
+              ? 'border-[#FDE047]/80 ring-1 ring-[#EAB308]/40'
+              : 'border-[#C5912C]/40'
+          }`}
+        >
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
@@ -1366,18 +1625,6 @@ export function WalletView({
               <p className="text-[11px] text-slate-400 mt-0.5 truncate">
                 Avail {formatMinor(availableMinor, cur)} · Worldwide payout rails
               </p>
-            </div>
-            <div className="w-[148px] shrink-0">
-              <SearchableSelect
-                value={wdrIsoCur}
-                options={currencyOptions}
-                onChange={handleSelectWithdrawCurrency}
-                ariaLabel="Select withdrawal currency"
-                dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
-                searchPlaceholder="Search currency or country..."
-                align="right"
-                buttonClassName="w-full min-h-[38px] px-3 py-1.5 text-xs font-extrabold bg-[#07060A] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1.5 cursor-pointer"
-              />
             </div>
           </div>
 

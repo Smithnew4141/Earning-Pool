@@ -22,6 +22,7 @@ import {
   computePoolMath,
   computeWithdrawalFees,
   convertMinorToUsdtMinor,
+  fetchAllWorldRates,
   fetchUsdtMarketRates,
   generateReferralCode,
   POOL_SEATS,
@@ -31,6 +32,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type {
   AdminAuditLog,
+  AdminPermissionKey,
   CurrencyCode,
   CurrencyConfig,
   DepositRecord,
@@ -46,6 +48,7 @@ import type {
   Room,
   SavedUserPaymentMethod,
   SlabConfig,
+  SystemAccountStatus,
   SystemFlags,
   TreasuryReserve,
   UserPrivateInfo,
@@ -245,16 +248,30 @@ export async function syncUserAccountAndTelemetry(
   }
 
   let isAdmin = isBootstrap;
+  let adminPermissions: AdminPermissionKey[] = [];
   if (!isAdmin) {
     try {
       const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-      isAdmin = adminSnap.exists();
+      if (adminSnap.exists()) {
+        const data = adminSnap.data() as { role?: string; permissions?: AdminPermissionKey[] };
+        isAdmin = data.role !== 'DELEGATED';
+        if (Array.isArray(data.permissions)) {
+          adminPermissions = data.permissions;
+        }
+      }
     } catch {
       isAdmin = false;
     }
   }
 
-  return { profile, privateInfo, isAdmin };
+  return {
+    profile:
+      adminPermissions.length > 0 && (!profile.permissions || profile.permissions.length === 0)
+        ? { ...profile, permissions: adminPermissions }
+        : profile,
+    privateInfo,
+    isAdmin,
+  };
 }
 
 export async function initializePlatformConfigAsAdmin(): Promise<void> {
@@ -1610,6 +1627,9 @@ export async function adminCreateManagedUser(params: {
   role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
   currency: CurrencyCode;
   initialCreditMinor: number;
+  isSystemAccount?: boolean;
+  systemAccountStatus?: SystemAccountStatus;
+  systemAccountNote?: string;
 }): Promise<{ uid: string }> {
   const actor = auth.currentUser;
   if (!actor) throw new Error('Admin sign in required.');
@@ -1636,7 +1656,9 @@ export async function adminCreateManagedUser(params: {
         ? 'mod'
         : params.role === 'ADMIN'
           ? 'admin'
-          : 'usr';
+          : params.isSystemAccount
+            ? 'sysusr'
+            : 'usr';
   const uid = cleanAccountId
     ? `usr_${cleanAccountId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${safeId('u').slice(-6)}`
     : safeId(uidPrefix);
@@ -1650,8 +1672,15 @@ export async function adminCreateManagedUser(params: {
     defaultCurrency: params.currency,
     role: params.role,
     status: 'ACTIVE',
-    kycTier: 'BASIC',
+    kycTier: params.isSystemAccount ? 'VERIFIED' : 'BASIC',
     withdrawalsEnabled: true,
+    ...(params.isSystemAccount
+      ? {
+          isSystemAccount: true,
+          systemAccountStatus: params.systemAccountStatus || 'PENDING',
+          systemAccountNote: (params.systemAccountNote || 'Created as System User Account').slice(0, 200),
+        }
+      : {}),
     erased: false,
     createdAt: ts,
     updatedAt: ts,
@@ -2198,6 +2227,9 @@ export async function adminCreateFakeUser(params: {
   currency: CurrencyCode;
   initialCreditMinor: number;
   customUid?: string;
+  isSystemAccount?: boolean;
+  systemAccountStatus?: SystemAccountStatus;
+  systemAccountNote?: string;
 }): Promise<{ profile: UserProfile; wallet: Wallet | null }> {
   const actor = auth.currentUser;
   if (!actor) throw new Error('Admin sign in required.');
@@ -2218,6 +2250,13 @@ export async function adminCreateFakeUser(params: {
     status: 'ACTIVE',
     kycTier: 'VERIFIED',
     withdrawalsEnabled: true,
+    ...(params.isSystemAccount
+      ? {
+          isSystemAccount: true,
+          systemAccountStatus: params.systemAccountStatus || 'PENDING',
+          systemAccountNote: (params.systemAccountNote || 'Simulated System User Account').slice(0, 200),
+        }
+      : {}),
     erased: false,
     createdAt: ts,
     updatedAt: ts,
@@ -2718,5 +2757,532 @@ export async function adminRejectDepositRequestAtomic(orderId: string, note: str
   }
 }
 
+// ---- System User Accounts, Delegated Permissions & Simulated Deposits ----
 
+function randomAlphaNum(len: number): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
 
+function randomDigits(len: number): string {
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += String(Math.floor(Math.random() * 10));
+  }
+  return out;
+}
+
+function randomHex(len: number): string {
+  const hex = '0123456789ABCDEF';
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += hex[Math.floor(Math.random() * 16)];
+  }
+  return out;
+}
+
+export function generateRealisticFakeTrxId(
+  providerId: string,
+  category: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO',
+  network?: string
+): string {
+  const p = providerId.toLowerCase();
+  const net = (network || '').toUpperCase();
+
+  if (category === 'CRYPTO') {
+    if (net.includes('TRC')) return `T${randomAlphaNum(21)}`;
+    if (net.includes('BTC')) return `BTC${randomHex(22)}`;
+    if (net.includes('SOL')) return `SOL${randomAlphaNum(22)}`;
+    if (net.includes('LTC')) return `LTC${randomHex(20)}`;
+    if (net.includes('TON')) return `TON${randomAlphaNum(20)}`;
+    return `0X${randomHex(24)}`;
+  }
+
+  if (p.includes('bkash')) return `BKS${randomAlphaNum(8)}`;
+  if (p.includes('nagad')) return `NGD${randomAlphaNum(8)}`;
+  if (p.includes('rocket')) return `RKT${randomDigits(9)}`;
+  if (p.includes('upay')) return `UPY${randomAlphaNum(8)}`;
+  if (p.includes('upi') || p.includes('phonepe') || p.includes('paytm') || p.includes('bhim') || p.includes('gpay')) {
+    return `UPI${randomDigits(11)}`;
+  }
+  if (p.includes('pix')) return `E${randomDigits(8)}${randomAlphaNum(10)}`;
+  if (p.includes('gcash') || p.includes('maya')) return `${randomDigits(4)}${randomDigits(9)}`;
+  if (p.includes('mpesa') || p.includes('m-pesa')) return `S${randomAlphaNum(9)}`;
+  if (p.includes('paypal')) return `PP${randomDigits(10)}`;
+  if (p.includes('skrill')) return `SKL${randomDigits(10)}`;
+  if (p.includes('neteller')) return `NTL${randomDigits(10)}`;
+  if (p.includes('wise')) return `WSE${randomAlphaNum(9)}`;
+  if (p.includes('swift') || p.includes('wire')) return `SWT${randomAlphaNum(11)}`;
+  if (p.includes('sepa')) return `SEPA${randomAlphaNum(10)}`;
+  if (p.includes('ach')) return `ACH${randomDigits(11)}`;
+  if (p.includes('visa') || p.includes('mastercard')) return `CRD${randomAlphaNum(10)}`;
+
+  const prefix = providerId
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 4) || (category === 'EWALLET' ? 'EWL' : category === 'BANK_AND_CARD' ? 'BNK' : 'MOB');
+  return `${prefix}${randomAlphaNum(10)}`;
+}
+
+export async function adminSetSystemUserStatus(params: {
+  uid: string;
+  isSystemAccount: boolean;
+  systemAccountStatus?: SystemAccountStatus;
+  systemAccountNote?: string;
+}): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const ts = nowIso();
+  const statusVal: SystemAccountStatus = params.systemAccountStatus || 'PENDING';
+  const noteVal = (
+    params.systemAccountNote !== undefined
+      ? params.systemAccountNote
+      : params.isSystemAccount
+        ? statusVal === 'APPROVED'
+          ? 'Approved System User Account'
+          : 'Marked as System User Account (awaiting approval)'
+        : 'Converted back to standard user account'
+  ).slice(0, 200);
+
+  try {
+    await updateDoc(doc(db, 'users', params.uid), {
+      isSystemAccount: params.isSystemAccount,
+      systemAccountStatus: statusVal,
+      systemAccountNote: noteVal,
+      updatedAt: ts,
+    });
+    const action = !params.isSystemAccount
+      ? 'SYSTEM_USER_REVOKED'
+      : statusVal === 'APPROVED'
+        ? 'SYSTEM_USER_APPROVED'
+        : 'SYSTEM_USER_MARKED';
+    await logAdminAudit(
+      action,
+      'user',
+      params.uid,
+      `${action}: ${params.uid} (${noteVal})`.slice(0, 300)
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${params.uid}`);
+  }
+}
+
+export async function adminSetUserPermissions(params: {
+  uid: string;
+  email?: string;
+  currentRole: UserProfile['role'];
+  permissions: AdminPermissionKey[];
+}): Promise<void> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin sign in required.');
+  const uniquePerms = Array.from(new Set(params.permissions)).slice(0, 10);
+  const ts = nowIso();
+  const userRef = doc(db, 'users', params.uid);
+  const adminRef = doc(db, 'admins', params.uid);
+
+  try {
+    await updateDoc(userRef, {
+      permissions: uniquePerms,
+      updatedAt: ts,
+    });
+
+    if (params.currentRole === 'USER') {
+      if (uniquePerms.length > 0) {
+        await setDoc(adminRef, {
+          uid: params.uid,
+          email: (params.email || '').trim().toLowerCase().slice(0, 254) || `${params.uid}@delegated.local`,
+          role: 'DELEGATED',
+          permissions: uniquePerms,
+          grantedAt: ts,
+        });
+      } else if (actor.uid !== params.uid) {
+        const snap = await getDoc(adminRef);
+        if (snap.exists() && snap.data().role === 'DELEGATED') {
+          await deleteDoc(adminRef);
+        }
+      }
+    } else {
+      const mappedRole = params.currentRole === 'ADMIN' ? 'SUPER_ADMIN' : params.currentRole;
+      await setDoc(adminRef, {
+        uid: params.uid,
+        email: (params.email || '').trim().toLowerCase().slice(0, 254) || `${params.uid}@staff.local`,
+        role: mappedRole,
+        permissions: uniquePerms,
+        grantedAt: ts,
+      });
+    }
+
+    await logAdminAudit(
+      'USER_PERMISSIONS_UPDATED',
+      'user',
+      params.uid,
+      `Updated delegated permissions for ${params.uid}: [${uniquePerms.join(', ') || 'none'}]`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${params.uid}`);
+  }
+}
+
+export async function adminCreateSimulatedDeposit(params: {
+  userId: string;
+  isSystemAccount: boolean;
+  ledgerCurrency: CurrencyCode;
+  paymentCurrency: string;
+  amountLocal: number;
+  rateSnapshot: number;
+  expectedCreditMinor: number;
+  paymentCategory: 'MOBILE_BANKING' | 'BANK_AND_CARD' | 'EWALLET' | 'CRYPTO';
+  paymentMethod: string;
+  cryptoNetwork?: string;
+  senderNumber?: string;
+  trxId?: string;
+  autoApprove: boolean;
+  note?: string;
+}): Promise<{
+  orderId: string;
+  trxId: string;
+  status: 'PENDING' | 'APPROVED';
+  depositId?: string;
+  balanceAfterMinor?: number;
+}> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Staff Firebase Auth sign-in required.');
+
+  const safeAmountLocal = Number(params.amountLocal);
+  if (!Number.isFinite(safeAmountLocal) || safeAmountLocal <= 0) {
+    throw new Error('Enter a valid positive deposit amount.');
+  }
+  const safeRate = Number(params.rateSnapshot);
+  if (!Number.isFinite(safeRate) || safeRate <= 0) {
+    throw new Error('Enter a valid positive FX conversion rate.');
+  }
+  if (!Number.isInteger(params.expectedCreditMinor) || params.expectedCreditMinor <= 0) {
+    throw new Error('Calculated ledger credit must be at least 1 minor unit.');
+  }
+
+  const normalizedTrx = normalizeDepositTrxId(
+    params.trxId && params.trxId.trim().length >= 4
+      ? params.trxId
+      : generateRealisticFakeTrxId(params.paymentMethod, params.paymentCategory, params.cryptoNetwork)
+  );
+  if (normalizedTrx.length < 4) {
+    throw new Error('Transaction ID must be at least 4 alphanumeric characters.');
+  }
+
+  const orderId = `ord_sim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const ts = nowIso();
+  const safePaymentCur = params.paymentCurrency.trim().toUpperCase().slice(0, 8) || 'USD';
+  const safeMethod = params.paymentMethod.trim().slice(0, 80) || 'Simulated Transfer';
+  const safeSender = (
+    params.senderNumber?.trim() ||
+    (params.paymentCategory === 'CRYPTO'
+      ? `0x${randomHex(6)}...${randomHex(4)}`
+      : `+${randomDigits(10)}`)
+  ).slice(0, 120);
+  const safeNote = (
+    params.note?.trim() ||
+    (params.autoApprove
+      ? 'Simulated deposit auto-approved (System Account)'
+      : 'Simulated deposit queued for review')
+  ).slice(0, 240);
+
+  const reqRecord: DepositRequestRecord = {
+    orderId,
+    userId: params.userId,
+    ledgerCurrency: params.ledgerCurrency,
+    paymentCurrency: safePaymentCur,
+    amountLocal: Number(safeAmountLocal.toFixed(4)),
+    rateSnapshot: Number(safeRate.toFixed(6)),
+    expectedCredit: Number((params.expectedCreditMinor / 100).toFixed(2)),
+    expectedCreditMinor: params.expectedCreditMinor,
+    paymentCategory: params.paymentCategory,
+    paymentMethod: safeMethod,
+    senderNumber: safeSender,
+    trxId: normalizedTrx,
+    isSimulated: true,
+    accountType: params.isSystemAccount ? 'SYSTEM' : 'REAL',
+    status: params.autoApprove ? 'APPROVED' : 'PENDING',
+    reviewedBy: params.autoApprove ? actor.uid : '',
+    reviewedNote: params.autoApprove ? safeNote : '',
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  const claimRef = doc(db, 'trxClaims', normalizedTrx);
+  const reqRef = doc(db, 'depositRequests', orderId);
+  const depositId = params.autoApprove ? safeId('dep') : undefined;
+  let balanceAfterMinor: number | undefined;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists()) {
+        throw new Error(`Simulated TrxID "${normalizedTrx}" already exists. Re-roll a fresh TrxID.`);
+      }
+
+      if (params.autoApprove && depositId) {
+        const wId = walletDocId(params.userId, params.ledgerCurrency);
+        const wRef = doc(db, 'wallets', wId);
+        const wSnap = await tx.get(wRef);
+        const currentWallet = wSnap.exists()
+          ? (wSnap.data() as Wallet)
+          : makeEmptyWallet(params.userId, params.ledgerCurrency, ts);
+        const balanceBeforeMinor = currentWallet.availableCashMinor;
+        balanceAfterMinor = balanceBeforeMinor + params.expectedCreditMinor;
+
+        const updatedWallet: Wallet = {
+          ...currentWallet,
+          availableCashMinor: balanceAfterMinor,
+          updatedAt: ts,
+        };
+
+        const depositRecord: DepositRecord = {
+          depositId,
+          idempotencyKey: `simdep_${orderId}`,
+          uid: params.userId,
+          currency: params.ledgerCurrency,
+          amountMinor: params.expectedCreditMinor,
+          address: safeSender.slice(0, 160),
+          txHash: normalizedTrx,
+          confirmations: 6,
+          requiredConfirmations: 3,
+          status: 'SETTLED',
+          signatureVerified: true,
+          isFirstDeposit: false,
+          paymentCategory: params.paymentCategory,
+          paymentProvider: safeMethod,
+          paymentCurrency: safePaymentCur,
+          localAmount: Number(safeAmountLocal.toFixed(4)),
+          ...(params.cryptoNetwork ? { cryptoNetwork: params.cryptoNetwork.trim().slice(0, 24) } : {}),
+          userPaymentRef: `SIM:${safeSender}`.slice(0, 180),
+          isSimulated: true,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+
+        const txId = safeId('wtx');
+        const auditEntry: WalletTransactionAudit = {
+          txId,
+          orderId,
+          userId: params.userId,
+          currency: params.ledgerCurrency,
+          amountMinor: params.expectedCreditMinor,
+          balanceBeforeMinor,
+          balanceAfterMinor,
+          source: 'SIMULATED_SYSTEM',
+          trxId: normalizedTrx,
+          actorUid: actor.uid,
+          isSimulated: true,
+          createdAt: ts,
+        };
+
+        const ledger = makeLedgerEntry({
+          idempotencyKey: `simdep_${orderId}`,
+          uid: params.userId,
+          currency: params.ledgerCurrency,
+          entryType: 'DEPOSIT_SETTLED',
+          availableDeltaMinor: params.expectedCreditMinor,
+          escrowDeltaMinor: 0,
+          bonusDeltaMinor: 0,
+          walletAfter: updatedWallet,
+          refType: 'SIMULATED_DEPOSIT',
+          refId: orderId,
+          memo: `SIMULATED_SYSTEM (${safeMethod}): ${safeAmountLocal} ${safePaymentCur} · Trx ${normalizedTrx}`.slice(0, 240),
+          createdAt: ts,
+        });
+
+        tx.set(wRef, updatedWallet);
+        tx.set(doc(db, 'deposits', depositId), depositRecord);
+        tx.set(doc(db, 'walletTransactions', txId), auditEntry);
+        tx.set(doc(db, 'ledgerEntries', ledger.entryId), ledger);
+      }
+
+      const logId = safeId('aud');
+      const adminLog: AdminAuditLog = {
+        logId,
+        actorUid: actor.uid,
+        actorEmail: actor.email || 'staff',
+        action: params.autoApprove ? 'SIMULATED_DEPOSIT_APPROVED' : 'SIMULATED_DEPOSIT_QUEUED',
+        targetType: 'depositRequests',
+        targetId: orderId,
+        summary: `Simulated ${safePaymentCur} ${safeAmountLocal} via ${safeMethod} (${normalizedTrx}) for ${params.userId} [${params.autoApprove ? 'AUTO-APPROVED' : 'PENDING'}]`.slice(0, 300),
+        createdAt: ts,
+      };
+
+      tx.set(claimRef, {
+        trxId: normalizedTrx,
+        orderId,
+        userId: params.userId,
+        createdAt: ts,
+      });
+      tx.set(reqRef, reqRecord);
+      tx.set(doc(db, 'adminAuditLogs', logId), adminLog);
+    });
+
+    return {
+      orderId,
+      trxId: normalizedTrx,
+      status: params.autoApprove ? 'APPROVED' : 'PENDING',
+      ...(depositId ? { depositId } : {}),
+      ...(balanceAfterMinor !== undefined ? { balanceAfterMinor } : {}),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already exists')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `depositRequests/${orderId}`);
+  }
+}
+
+export async function settleBlockchainVerifiedDeposit(params: {
+  uid: string;
+  ledgerCurrency: CurrencyCode;
+  minorUnit: number;
+  proofToken: string;
+  token: string;
+  network: string;
+  cryptoAmount: number;
+  toAddress: string;
+  txHash: string;
+  confirmations: number;
+  source: string;
+  idToken?: string;
+}): Promise<{ deposit: DepositRecord; creditedMinor: number; balanceAfterMinor: number }> {
+  const confirmRes = await fetch('/api/crypto/confirm-proof', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(params.idToken ? { Authorization: `Bearer ${params.idToken}` } : {}),
+    },
+    body: JSON.stringify({ proofToken: params.proofToken }),
+  });
+  const confirmJson = (await confirmRes.json()) as {
+    valid?: boolean;
+    error?: string;
+    payload?: { txHash: string; token: string; network: string; amount: number; toAddress: string; source: string };
+  };
+  if (!confirmRes.ok || !confirmJson.valid || !confirmJson.payload) {
+    throw new Error(confirmJson.error || 'Could not confirm blockchain transfer proof.');
+  }
+
+  const verified = confirmJson.payload;
+  const normalizedTx = verified.txHash.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 120);
+  if (!normalizedTx) {
+    throw new Error('Invalid transaction hash.');
+  }
+
+  const rates = await fetchAllWorldRates();
+  const tokenUpper = verified.token.toUpperCase();
+  const divisor = Math.pow(10, params.minorUnit);
+  let usdValue = verified.amount;
+  if (tokenUpper !== 'USDT' && tokenUpper !== 'USDC') {
+    const tokenPerUsd = rates[tokenUpper];
+    if (tokenPerUsd && tokenPerUsd > 0) {
+      usdValue = verified.amount / tokenPerUsd;
+    }
+  }
+  let targetAmount = usdValue;
+  if (params.ledgerCurrency !== 'USD' && params.ledgerCurrency !== 'USDT') {
+    const curPerUsd = rates[params.ledgerCurrency] || 1;
+    targetAmount = usdValue * curPerUsd;
+  }
+  const creditedMinor = Math.max(1, Math.round(targetAmount * divisor));
+  const marketRateUsed = Number((targetAmount / Math.max(0.00000001, verified.amount)).toFixed(6));
+  const usdtEquivalentMinor = Math.max(1, Math.round(usdValue * 100));
+
+  const idempotencyKey = `onchain_${verified.network}_${normalizedTx}`.slice(0, 150);
+  const idemRef = doc(db, 'idempotencyKeys', idempotencyKey);
+  const claimRef = doc(db, 'trxClaims', normalizedTx);
+  const wId = walletDocId(params.uid, params.ledgerCurrency);
+  const walletRef = doc(db, 'wallets', wId);
+  const depositId = safeId('dep');
+  const ts = nowIso();
+
+  try {
+    let depositOut!: DepositRecord;
+    let balanceAfterMinor = 0;
+
+    await runTransaction(db, async (tx) => {
+      const idemSnap = await tx.get(idemRef);
+      if (idemSnap.exists()) {
+        throw new Error('This blockchain transaction has already been credited.');
+      }
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists()) {
+        throw new Error('This transaction hash was already claimed.');
+      }
+
+      const wSnap = await tx.get(walletRef);
+      const currentWallet = wSnap.exists()
+        ? (wSnap.data() as Wallet)
+        : makeEmptyWallet(params.uid, params.ledgerCurrency, ts);
+
+      const updatedWallet: Wallet = {
+        ...currentWallet,
+        availableCashMinor: currentWallet.availableCashMinor + creditedMinor,
+        updatedAt: ts,
+      };
+      balanceAfterMinor = updatedWallet.availableCashMinor;
+
+      depositOut = {
+        depositId,
+        idempotencyKey,
+        uid: params.uid,
+        currency: params.ledgerCurrency,
+        amountMinor: creditedMinor,
+        address: verified.toAddress.slice(0, 160),
+        txHash: verified.txHash.slice(0, 160),
+        confirmations: Math.max(1, params.confirmations),
+        requiredConfirmations: 1,
+        status: 'SETTLED',
+        signatureVerified: true,
+        isFirstDeposit: false,
+        usdtEquivalentMinor,
+        marketRateUsed,
+        binanceNetwork:
+          verified.network === 'ERC20' || verified.network === 'BEP20' ? verified.network : 'TRC20',
+        paymentCategory: 'CRYPTO',
+        paymentProvider: `${verified.token}-${verified.network}`.slice(0, 80),
+        paymentCurrency: tokenUpper.slice(0, 8),
+        localAmount: Number(verified.amount.toFixed(6)),
+        cryptoToken: tokenUpper.slice(0, 12),
+        cryptoNetwork: verified.network.slice(0, 24),
+        userPaymentRef: verified.source.slice(0, 180),
+        createdAt: ts,
+        updatedAt: ts,
+      };
+
+      const ledger = makeLedgerEntry({
+        idempotencyKey,
+        uid: params.uid,
+        currency: params.ledgerCurrency,
+        entryType: 'DEPOSIT_SETTLED',
+        availableDeltaMinor: creditedMinor,
+        escrowDeltaMinor: 0,
+        bonusDeltaMinor: 0,
+        walletAfter: updatedWallet,
+        refType: 'CRYPTO_ONCHAIN',
+        refId: depositId,
+        memo: `Blockchain verified ${verified.amount} ${verified.token} (${verified.network}) · ${verified.source}`.slice(0, 240),
+        createdAt: ts,
+      });
+
+      tx.set(idemRef, { keyId: idempotencyKey, uid: params.uid, action: 'DEPOSIT_SETTLED', createdAt: ts });
+      tx.set(claimRef, { trxId: normalizedTx, orderId: depositId, userId: params.uid, createdAt: ts });
+      tx.set(walletRef, updatedWallet);
+      tx.set(doc(db, 'deposits', depositId), depositOut);
+      tx.set(doc(db, 'ledgerEntries', ledger.entryId), ledger);
+    });
+
+    return { deposit: depositOut, creditedMinor, balanceAfterMinor };
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already') || err.message.includes('claimed'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `deposits/${depositId}`);
+  }
+}

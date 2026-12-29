@@ -16,6 +16,10 @@
         "status": { "type": "string", "enum": ["ACTIVE", "FROZEN", "ERASED"] },
         "kycTier": { "type": "string", "enum": ["BASIC", "VERIFIED", "ENHANCED"] },
         "withdrawalsEnabled": { "type": "boolean" },
+        "isSystemAccount": { "type": "boolean" },
+        "systemAccountStatus": { "type": "string", "enum": ["PENDING", "APPROVED"] },
+        "systemAccountNote": { "type": "string", "maxLength": 200 },
+        "permissions": { "type": "array" },
         "erased": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -44,7 +48,8 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "maxLength": 254 },
-        "role": { "type": "string", "enum": ["SUPER_ADMIN", "FINANCE_ADMIN", "COMPLIANCE", "EDITOR", "MODERATOR"] },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "FINANCE_ADMIN", "COMPLIANCE", "EDITOR", "MODERATOR", "DELEGATED"] },
+        "permissions": { "type": "array" },
         "grantedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "role", "grantedAt"]
@@ -267,6 +272,7 @@
         "cryptoToken": { "type": "string", "maxLength": 12 },
         "cryptoNetwork": { "type": "string", "maxLength": 24 },
         "userPaymentRef": { "type": "string", "maxLength": 180 },
+        "isSimulated": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -517,6 +523,8 @@
         "screenshotUrl": { "type": "string", "maxLength": 500 },
         "rateLockToken": { "type": "string", "maxLength": 1024 },
         "binanceVerified": { "type": "boolean" },
+        "isSimulated": { "type": "boolean" },
+        "accountType": { "type": "string", "enum": ["REAL", "SYSTEM"] },
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
         "reviewedBy": { "type": "string", "maxLength": 128 },
         "reviewedNote": { "type": "string", "maxLength": 240 },
@@ -549,9 +557,10 @@
         "amountMinor": { "type": "integer" },
         "balanceBeforeMinor": { "type": "integer" },
         "balanceAfterMinor": { "type": "integer" },
-        "source": { "type": "string", "enum": ["MANUAL_ADMIN", "SMS_AUTO_MATCH", "BINANCE_AUTO_VERIFY", "BINANCE_PAY"] },
+        "source": { "type": "string", "enum": ["MANUAL_ADMIN", "SMS_AUTO_MATCH", "BINANCE_AUTO_VERIFY", "BINANCE_PAY", "SIMULATED_SYSTEM"] },
         "trxId": { "type": "string", "maxLength": 120 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isSimulated": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["txId", "orderId", "userId", "currency", "amountMinor", "balanceBeforeMinor", "balanceAfterMinor", "source", "trxId", "actorUid", "createdAt"]

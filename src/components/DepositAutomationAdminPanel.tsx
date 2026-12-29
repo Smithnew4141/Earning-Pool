@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
-  Link2,
   RefreshCw,
+  Settings2,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { SimulatedDepositCard } from './SimulatedDepositCard';
 import { auth } from '../lib/firebase';
 import { formatMinor } from '../lib/config';
 import {
@@ -16,16 +16,27 @@ import {
   adminRejectDepositRequestAtomic,
 } from '../lib/ledgerEngine';
 import type {
+  CurrencyConfig,
   DepositRequestRecord,
   ReceivedSmsPaymentRecord,
+  SystemFlags,
+  UserProfile,
   WalletTransactionAudit,
 } from '../types/platform';
 
 interface DepositAutomationAdminPanelProps {
   isAdmin: boolean;
+  canWrite: boolean;
   adminSessionToken?: string | null;
+  flags: SystemFlags;
+  currencies: CurrencyConfig[];
+  users: UserProfile[];
+  preselectedUserId?: string;
   depositRequests: DepositRequestRecord[];
   walletTransactions: WalletTransactionAudit[];
+  onToggleGlobalDeposits: () => Promise<void>;
+  onToggleCurrencyDeposits: (cur: CurrencyConfig) => Promise<void>;
+  onOpenConfig: () => void;
   onRefreshFirestore: () => Promise<void>;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
@@ -34,20 +45,6 @@ interface IntegrationStatus {
   spotApiConfigured: boolean;
   binancePayConfigured: boolean;
   smsWebhookConfigured: boolean;
-  rateApiConfigured: boolean;
-  databaseUrlConfigured: boolean;
-  jwtSecretConfigured: boolean;
-  storageConfigured: boolean;
-}
-
-interface RateAdminInfo {
-  source: string;
-  cacheTtlMs: number;
-  updatedAt: string;
-  spreadBps: number;
-  overrides: Record<string, number>;
-  sampleRates: Record<string, number>;
-  envConfigured: boolean;
 }
 
 interface BinanceRecentDeposit {
@@ -70,19 +67,23 @@ function isSafeHttpsHref(url?: string): boolean {
 
 export function DepositAutomationAdminPanel({
   isAdmin,
+  canWrite,
   adminSessionToken,
+  flags,
+  currencies,
+  users,
+  preselectedUserId,
   depositRequests,
   walletTransactions,
+  onToggleGlobalDeposits,
+  onToggleCurrencyDeposits,
+  onOpenConfig,
   onRefreshFirestore,
   onNotify,
 }: DepositAutomationAdminPanelProps) {
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
-  const [rateInfo, setRateInfo] = useState<RateAdminInfo | null>(null);
   const [smsQueue, setSmsQueue] = useState<ReceivedSmsPaymentRecord[]>([]);
   const [binanceDeposits, setBinanceDeposits] = useState<BinanceRecentDeposit[]>([]);
-  const [spreadInput, setSpreadInput] = useState('0');
-  const [overrideCur, setOverrideCur] = useState('BDT');
-  const [overrideVal, setOverrideVal] = useState('');
   const [testSmsInput, setTestSmsInput] = useState(
     'You have received Tk 1,200.00 from 01712345678. TrxID BKS99283746 at 10:15'
   );
@@ -120,15 +121,7 @@ export function DepositAutomationAdminPanel({
     if (!headers.Authorization) return;
 
     try {
-      const [rRes, smsRes] = await Promise.all([
-        fetch('/api/rates/admin', { headers }),
-        fetch('/api/webhooks/sms/queue', { headers }),
-      ]);
-      if (rRes.ok) {
-        const info = (await rRes.json()) as RateAdminInfo;
-        setRateInfo(info);
-        setSpreadInput(String(info.spreadBps));
-      }
+      const smsRes = await fetch('/api/webhooks/sms/queue', { headers });
       if (smsRes.ok) {
         const smsJson = (await smsRes.json()) as { items?: ReceivedSmsPaymentRecord[] };
         setSmsQueue(Array.isArray(smsJson.items) ? smsJson.items : []);
@@ -141,60 +134,6 @@ export function DepositAutomationAdminPanel({
   useEffect(() => {
     void loadBackendState();
   }, [loadBackendState]);
-
-  const handleSaveSpread = async () => {
-    const spreadBps = Math.round(Number(spreadInput));
-    if (!Number.isFinite(spreadBps) || spreadBps < -1000 || spreadBps > 1500) {
-      onNotify('err', 'Spread must be between -1000 and 1500 bps (-10% to +15%).');
-      return;
-    }
-    setBusyId('spread');
-    try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/rates/admin-override', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ spreadBps }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify('err', data.error || 'Could not update spread.');
-        return;
-      }
-      onNotify('ok', `Conversion spread updated to ${(spreadBps / 100).toFixed(2)}%.`);
-      await loadBackendState();
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleSaveOverride = async (clear = false) => {
-    const cur = overrideCur.trim().toUpperCase();
-    const val = clear ? null : Number(overrideVal);
-    if (!clear && (!val || !Number.isFinite(val) || val <= 0)) {
-      onNotify('err', 'Enter a positive manual rate per 1 USD/USDT.');
-      return;
-    }
-    setBusyId('override');
-    try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/rates/admin-override', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ currency: cur, overridePerUsd: val }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onNotify('err', data.error || 'Could not save manual rate override.');
-        return;
-      }
-      setOverrideVal('');
-      onNotify('ok', clear ? `Cleared manual override for ${cur}.` : `Set ${cur} override to ${val} per USD.`);
-      await loadBackendState();
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const handleTestSmsParse = async () => {
     setBusyId('test_sms');
@@ -235,8 +174,8 @@ export function DepositAutomationAdminPanel({
     req: DepositRequestRecord,
     source: 'MANUAL_ADMIN' | 'SMS_AUTO_MATCH' | 'BINANCE_AUTO_VERIFY'
   ) => {
-    if (!isAdmin) {
-      onNotify('err', 'Connect your Firebase Admin account first to execute atomic Firestore approvals.');
+    if (!canWrite) {
+      onNotify('err', 'Deposit maintenance permission required to approve deposits.');
       return;
     }
     setBusyId(`approve_${req.orderId}`);
@@ -264,10 +203,7 @@ export function DepositAutomationAdminPanel({
       const res = await fetch('/api/binance/verify-txid', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          txId: req.trxId,
-          coin: 'USDT',
-        }),
+        body: JSON.stringify({ txId: req.trxId, coin: 'USDT' }),
       });
       const data = await res.json();
       if (!res.ok || !data.verified) {
@@ -283,8 +219,8 @@ export function DepositAutomationAdminPanel({
   };
 
   const handleReject = async (req: DepositRequestRecord) => {
-    if (!isAdmin) {
-      onNotify('err', 'Connect your Firebase Admin account first.');
+    if (!canWrite) {
+      onNotify('err', 'Deposit maintenance permission required.');
       return;
     }
     setBusyId(`reject_${req.orderId}`);
@@ -299,202 +235,85 @@ export function DepositAutomationAdminPanel({
     }
   };
 
-  const smsWebhookUrl = `${window.location.origin}/api/webhooks/sms`;
-  const binanceWebhookUrl = `${window.location.origin}/api/webhooks/binance-pay`;
-
   const unusedSmsByTrx = new Map(
     smsQueue.filter((s) => s.status === 'UNUSED').map((s) => [s.trxId.toUpperCase(), s])
   );
-
-  const envItems = [
-    {
-      label: 'Binance Spot API',
-      vars: 'BINANCE_API_KEY / BINANCE_API_SECRET',
-      ok: Boolean(status?.spotApiConfigured),
-    },
-    {
-      label: 'Binance Pay Merchant',
-      vars: 'BINANCE_PAY_API_KEY / BINANCE_PAY_SECRET_KEY',
-      ok: Boolean(status?.binancePayConfigured),
-    },
-    {
-      label: 'SMS Webhook Secret',
-      vars: 'SMS_WEBHOOK_SECRET',
-      ok: Boolean(status?.smsWebhookConfigured),
-    },
-    {
-      label: 'Custom Rate API',
-      vars: 'RATE_API_URL / RATE_API_KEY',
-      ok: Boolean(status?.rateApiConfigured),
-    },
-    {
-      label: 'JWT / Session Secret',
-      vars: 'JWT_SECRET',
-      ok: Boolean(status?.jwtSecretConfigured),
-    },
-    {
-      label: 'Storage Credentials',
-      vars: 'STORAGE_BUCKET_NAME / ACCESS_KEY / SECRET_KEY',
-      ok: Boolean(status?.storageConfigured),
-    },
-  ];
 
   const sortedRequests = [...depositRequests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return (
     <div className="space-y-6">
-      {/* Credential Readiness & Webhook Endpoints */}
+      {/* Deposit Switches Header Bar */}
       <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Binance API, SMS Webhook &amp; Server Secrets</span>
+              <span>Deposit Maintenance &amp; Inbound Switches</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Set keys in server environment variables (Settings → Secrets). Never store API secrets in frontend code.
+              Toggle deposit availability globally or per currency, create simulated deposits for System User Accounts, and review incoming deposit claims. API credentials, rate overrides, and webhooks live in the Configuration menu.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void Promise.all([loadBackendState(), onRefreshFirestore()])}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 hover:bg-slate-700 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!canWrite}
+              onClick={() => void onToggleGlobalDeposits()}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold border cursor-pointer disabled:opacity-50 ${
+                flags.depositsEnabled
+                  ? 'bg-emerald-950 text-emerald-300 border-emerald-700 hover:bg-emerald-900'
+                  : 'bg-red-950 text-red-300 border-red-700 hover:bg-red-900'
+              }`}
+            >
+              Global Deposits: {flags.depositsEnabled ? 'ACTIVE' : 'PAUSED'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void Promise.all([loadBackendState(), onRefreshFirestore()])}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 hover:bg-slate-700 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onOpenConfig}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Configuration
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-          {envItems.map((item) => (
-            <div
-              key={item.label}
-              className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 flex items-start justify-between gap-2"
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+          {currencies.map((cur) => (
+            <button
+              key={cur.code}
+              type="button"
+              disabled={!canWrite}
+              onClick={() => void onToggleCurrencyDeposits(cur)}
+              className={`px-2.5 py-2 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                cur.depositsEnabled
+                  ? 'bg-slate-950 border-emerald-700/70 text-emerald-300 hover:bg-emerald-950/60'
+                  : 'bg-slate-950 border-red-700/70 text-red-300 hover:bg-red-950/60'
+              }`}
             >
-              <div className="min-w-0">
-                <div className="font-semibold text-white">{item.label}</div>
-                <div className="font-mono text-[10px] text-slate-400 truncate mt-0.5">{item.vars}</div>
-              </div>
-              <span
-                className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
-                  item.ok
-                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-700'
-                    : 'bg-amber-950 text-amber-300 border border-amber-700'
-                }`}
-              >
-                {item.ok ? 'READY' : 'SETUP'}
-              </span>
-            </div>
+              {cur.code}: {cur.depositsEnabled ? 'ON' : 'OFF'}
+            </button>
           ))}
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
-          <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 space-y-1">
-            <div className="font-semibold text-amber-300 flex items-center gap-1.5">
-              <Smartphone className="w-3.5 h-3.5" />
-              Android SMS Forwarder Webhook (Header: x-webhook-secret)
-            </div>
-            <code className="block font-mono text-[11px] text-slate-300 break-all">{smsWebhookUrl}</code>
-          </div>
-          <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 space-y-1">
-            <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5" />
-              Binance Pay Callback Webhook (HMAC-SHA512 Verified)
-            </div>
-            <code className="block font-mono text-[11px] text-slate-300 break-all">{binanceWebhookUrl}</code>
-          </div>
-        </div>
       </section>
 
-      {/* Rate Engine Cache, Spread & Manual Override */}
-      <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Rate-Fetching Cache, Spread &amp; Override</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Source: <span className="font-mono text-emerald-300">{rateInfo?.source || 'loading...'}</span> · TTL:{' '}
-              <span className="font-mono">{rateInfo ? Math.round(rateInfo.cacheTtlMs / 1000) : 45}s</span>
-              {rateInfo?.updatedAt ? ` · Updated ${new Date(rateInfo.updatedAt).toLocaleTimeString()}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-          <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-4 space-y-3">
-            <label className="text-slate-300 font-semibold block">
-              Conversion Spread (bps, 100 = 1.00% margin)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                value={spreadInput}
-                onChange={(e) => setSpreadInput(e.target.value)}
-                min={-1000}
-                max={1500}
-                className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono"
-              />
-              <button
-                type="button"
-                disabled={busyId !== null}
-                onClick={() => void handleSaveSpread()}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-              >
-                Save Spread
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-4 space-y-3">
-            <label className="text-slate-300 font-semibold block">Manual Currency Override (per 1 USD/USDT)</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={overrideCur}
-                onChange={(e) => setOverrideCur(e.target.value.toUpperCase())}
-                maxLength={6}
-                placeholder="BDT"
-                className="w-20 px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono uppercase"
-              />
-              <input
-                type="number"
-                step="any"
-                value={overrideVal}
-                onChange={(e) => setOverrideVal(e.target.value)}
-                placeholder="e.g. 122.5"
-                className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono"
-              />
-              <button
-                type="button"
-                disabled={busyId !== null}
-                onClick={() => void handleSaveOverride(false)}
-                className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
-              >
-                Set
-              </button>
-              <button
-                type="button"
-                disabled={busyId !== null}
-                onClick={() => void handleSaveOverride(true)}
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer disabled:opacity-50"
-              >
-                Clear
-              </button>
-            </div>
-            {rateInfo && Object.keys(rateInfo.overrides).length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {Object.entries(rateInfo.overrides).map(([code, val]) => (
-                  <span
-                    key={code}
-                    className="px-2 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 font-mono text-[10px] text-amber-200"
-                  >
-                    1 USD = {val} {code}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
+      {/* Simulated Deposit Generator */}
+      <SimulatedDepositCard
+        users={users}
+        preselectedUserId={preselectedUserId}
+        canWrite={canWrite}
+        onCreated={onRefreshFirestore}
+        onNotify={onNotify}
+      />
 
       {/* Pending Deposit Requests Approval Queue (Atomic Transaction) */}
       <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
@@ -532,8 +351,20 @@ export function DepositAutomationAdminPanel({
                   return (
                     <tr key={req.orderId} className={matchedSms ? 'bg-emerald-950/20' : ''}>
                       <td className="px-4 py-3">
-                        <div className="font-mono font-semibold text-white">{req.orderId}</div>
-                        <div className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">{req.userId}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-white">{req.orderId}</span>
+                          {req.accountType === 'SYSTEM' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700 font-mono text-[9px] font-bold text-amber-300">
+                              SYSTEM
+                            </span>
+                          )}
+                          {req.isSimulated && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-950 border border-purple-700 font-mono text-[9px] font-bold text-purple-200">
+                              SIMULATED
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-400 truncate max-w-[160px]">{req.userId}</div>
                       </td>
                       <td className="px-3 py-3">
                         <div className="text-slate-100 font-semibold">{req.paymentMethod}</div>
@@ -575,8 +406,8 @@ export function DepositAutomationAdminPanel({
                             req.status === 'APPROVED'
                               ? 'text-emerald-400'
                               : req.status === 'REJECTED'
-                              ? 'text-red-400'
-                              : 'text-amber-300'
+                                ? 'text-red-400'
+                                : 'text-amber-300'
                           }
                         >
                           {req.status}
@@ -589,7 +420,7 @@ export function DepositAutomationAdminPanel({
                               {matchedSms && (
                                 <button
                                   type="button"
-                                  disabled={busyId !== null}
+                                  disabled={!canWrite || busyId !== null}
                                   onClick={() => void handleApprove(req, 'SMS_AUTO_MATCH')}
                                   className="px-2 py-1 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
                                 >
@@ -599,7 +430,7 @@ export function DepositAutomationAdminPanel({
                               {req.paymentCategory === 'CRYPTO' && status?.spotApiConfigured && (
                                 <button
                                   type="button"
-                                  disabled={busyId !== null}
+                                  disabled={!canWrite || busyId !== null}
                                   onClick={() => void handleVerifyBinanceAndApprove(req)}
                                   className="px-2 py-1 rounded bg-amber-400 text-slate-950 text-[10px] font-bold hover:bg-amber-300 cursor-pointer disabled:opacity-50"
                                 >
@@ -608,7 +439,7 @@ export function DepositAutomationAdminPanel({
                               )}
                               <button
                                 type="button"
-                                disabled={busyId !== null}
+                                disabled={!canWrite || busyId !== null}
                                 onClick={() => void handleApprove(req, 'MANUAL_ADMIN')}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
                               >
@@ -616,7 +447,7 @@ export function DepositAutomationAdminPanel({
                               </button>
                               <button
                                 type="button"
-                                disabled={busyId !== null}
+                                disabled={!canWrite || busyId !== null}
                                 onClick={() => void handleReject(req)}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-900/80 hover:bg-red-800 text-red-100 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
                               >
@@ -644,10 +475,21 @@ export function DepositAutomationAdminPanel({
         )}
       </section>
 
-      {/* SMS Received Payments + Regex Parser Tester */}
+      {/* SMS Received Payments + Regex Parser Tester & Binance Spot History */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-          <h3 className="text-sm font-semibold text-white">Received SMS Payments Queue</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Received SMS Payments Queue</h3>
+            <span
+              className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${
+                status?.smsWebhookConfigured
+                  ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
+                  : 'bg-amber-950 text-amber-300 border-amber-700'
+              }`}
+            >
+              {status?.smsWebhookConfigured ? 'WEBHOOK READY' : 'CONFIGURE IN CONFIG'}
+            </span>
+          </div>
           <div className="space-y-2 text-xs">
             <label className="text-slate-400 block">Test Regex Parser (no funds credited)</label>
             <div className="flex gap-2">
@@ -675,7 +517,7 @@ export function DepositAutomationAdminPanel({
           </div>
           {smsQueue.length === 0 ? (
             <div className="text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg p-4 text-center">
-              No SMS webhook payloads received yet. Configure <span className="font-mono">SMS_WEBHOOK_SECRET</span> and point your Android forwarder to <span className="font-mono">/api/webhooks/sms</span>.
+              No SMS webhook payloads received yet. Set up your webhook in the <strong>Configuration</strong> menu.
             </div>
           ) : (
             <div className="max-h-56 overflow-y-auto divide-y divide-slate-800 text-xs">
@@ -700,13 +542,12 @@ export function DepositAutomationAdminPanel({
           )}
         </section>
 
-        {/* Recent Binance Spot Deposits */}
         <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white">Recent Binance Spot Deposits</h3>
             <button
               type="button"
-              disabled={busyId !== null}
+              disabled={!isAdmin && !canWrite || busyId !== null}
               onClick={() => void handleLoadBinanceDeposits()}
               className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
             >
@@ -715,8 +556,7 @@ export function DepositAutomationAdminPanel({
           </div>
           {binanceDeposits.length === 0 ? (
             <div className="text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg p-4 text-center">
-              Click Fetch Live History once <span className="font-mono">BINANCE_API_KEY</span> &amp;{' '}
-              <span className="font-mono">BINANCE_API_SECRET</span> (Read-Only permission) are added in Settings → Secrets.
+              Click Fetch Live History once Binance Spot API credentials are configured in the <strong>Configuration</strong> menu.
             </div>
           ) : (
             <div className="max-h-56 overflow-y-auto divide-y divide-slate-800 text-xs">
@@ -770,7 +610,17 @@ export function DepositAutomationAdminPanel({
                       <div className="text-[10px] text-slate-400">{t.orderId}</div>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-amber-300">{t.trxId}</td>
-                    <td className="px-3 py-2.5 font-mono text-slate-300">{t.source}</td>
+                    <td className="px-3 py-2.5 font-mono">
+                      <span
+                        className={
+                          t.source === 'SIMULATED_SYSTEM' || t.isSimulated
+                            ? 'px-1.5 py-0.5 rounded bg-purple-950 border border-purple-700 text-purple-200 text-[10px] font-bold'
+                            : 'text-slate-300'
+                        }
+                      >
+                        {t.source}
+                      </span>
+                    </td>
                     <td className="px-3 py-2.5 text-right font-mono text-emerald-400">
                       +{formatMinor(t.amountMinor, t.currency)}
                     </td>

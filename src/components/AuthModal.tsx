@@ -537,7 +537,11 @@ export function AuthModal({
                   ? 'Verify Phone Number'
                   : pwMode === 'signup' && tab === 'password'
                   ? 'Create Your Account'
-                  : 'Welcome to Earning Pool'}
+                  : (
+                    <>
+                      Welcome to <span className="notranslate" translate="no">Earning Pool</span>
+                    </>
+                  )}
               </h2>
               <p className="text-[11px] text-slate-400">
                 {view === 'success'
