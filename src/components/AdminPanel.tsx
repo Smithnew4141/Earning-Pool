@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import {
@@ -19,15 +21,27 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, ShieldCheck, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import {
+  AdminCustomizerDrawer,
+  AdminLayoutProvider,
+  AdminOuterResizeHandles,
+  CustomAdminElement,
+  useAdminLayout,
+} from './AdminLayoutCustomizer';
 import { AdminLoginPage } from './AdminLoginPage';
+import { AdminMerchantPanel } from './AdminMerchantPanel';
 import { AdminMusicPanel } from './AdminMusicPanel';
+import { AdminPoliciesPanel } from './AdminPoliciesPanel';
+import { AdminReferralsPanel } from './AdminReferralsPanel';
+import { AdminThemesPanel } from './AdminThemesPanel';
 import { ConfigurationBarsPanel } from './ConfigurationBarsPanel';
 import { DepositAutomationAdminPanel } from './DepositAutomationAdminPanel';
 import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
 import { AdminSupportChatPanel } from './SupportChatView';
 import { BOOTSTRAP_ADMIN_EMAIL, countryCodeToName, formatMinor } from '../lib/config';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { registerPlatformAccount } from '../lib/platformApi';
 import {
   adminCreateManagedUser,
   adminDeleteSession,
@@ -69,7 +83,17 @@ import {
   type WithdrawalRecord,
 } from '../types/platform';
 
-export type AdminTab = 'treasury' | 'deposits' | 'withdrawals' | 'telemetry' | 'support' | 'music' | 'config' | 'qa';
+export type AdminTab =
+  | 'treasury'
+  | 'deposit_withdraw'
+  | 'telemetry'
+  | 'referrals'
+  | 'merchants'
+  | 'support'
+  | 'music'
+  | 'themes'
+  | 'config'
+  | 'qa';
 
 interface AdminPanelProps {
   isAdmin: boolean;
@@ -122,26 +146,42 @@ export function AdminPanel({
     isAdmin || userPermissions.includes(perm);
 
   const visibleTabs = useMemo(() => {
-    const all: Array<{ id: AdminTab; label: string; perm: AdminPermissionKey }> = [
-      { id: 'treasury', label: 'Treasury', perm: 'manage_treasury' },
-      { id: 'deposits', label: 'Deposit Maintenance', perm: 'manage_deposits' },
-      { id: 'withdrawals', label: 'Withdrawal Maintenance', perm: 'manage_withdrawals' },
-      { id: 'telemetry', label: 'Users & Credits', perm: 'manage_users' },
-      { id: 'support', label: 'Live Chat', perm: 'manage_support' },
-      { id: 'music', label: 'Custom Music', perm: 'manage_config' },
-      { id: 'config', label: 'Configuration', perm: 'manage_config' },
-      { id: 'qa', label: 'QA Suite', perm: 'manage_qa' },
+    const all: Array<{ id: AdminTab; label: string; allowed: boolean }> = [
+      { id: 'treasury', label: 'Treasury', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_treasury') },
+      {
+        id: 'deposit_withdraw',
+        label: 'Deposit & Withdraw',
+        allowed:
+          isAdmin ||
+          adminEmailSessionActive ||
+          userPermissions.includes('manage_deposits') ||
+          userPermissions.includes('manage_withdrawals'),
+      },
+      { id: 'telemetry', label: 'Users & Credits', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_users') },
+      { id: 'referrals', label: 'Referrals & MLM', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_referrals') },
+      // Payment Merchant Dashboard is EXCLUSIVELY Admin-only
+      { id: 'merchants', label: 'Payment Merchants', allowed: isAdmin || adminEmailSessionActive },
+      { id: 'support', label: 'Live Chat', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_support') },
+      { id: 'music', label: 'Custom Music', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_music') },
+      { id: 'themes', label: 'Themes & Margins', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes') },
+      { id: 'config', label: 'Configuration', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      { id: 'qa', label: 'QA Suite', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
     ];
-    if (isAdmin || adminEmailSessionActive) return all;
-    return all.filter((t) => userPermissions.includes(t.perm));
+    return all.filter((t) => t.allowed).map(({ id, label }) => ({ id, label }));
   }, [isAdmin, adminEmailSessionActive, userPermissions]);
+
+  const [dwSection, setDwSection] = useState<'deposits' | 'withdrawals'>(() =>
+    userPermissions.includes('manage_deposits') || isAdmin || adminEmailSessionActive ? 'deposits' : 'withdrawals'
+  );
 
   const [tab, setTab] = useState<AdminTab>(() => {
     if (initialTab) return initialTab;
     if (isAdmin || adminEmailSessionActive) return 'treasury';
-    if (userPermissions.includes('manage_deposits')) return 'deposits';
-    if (userPermissions.includes('manage_withdrawals')) return 'withdrawals';
+    if (userPermissions.includes('manage_deposits') || userPermissions.includes('manage_withdrawals')) return 'deposit_withdraw';
     if (userPermissions.includes('manage_users')) return 'telemetry';
+    if (userPermissions.includes('manage_referrals')) return 'referrals';
+    if (userPermissions.includes('manage_themes')) return 'themes';
+    if (userPermissions.includes('manage_music')) return 'music';
     if (userPermissions.includes('manage_config')) return 'config';
     if (userPermissions.includes('manage_support')) return 'support';
     if (userPermissions.includes('manage_qa')) return 'qa';
@@ -184,6 +224,9 @@ export function AdminPanel({
   const [newRoleInput, setNewRoleInput] = useState<'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN'>('USER');
   const [newAccountIdInput, setNewAccountIdInput] = useState('');
   const [newUserEmailInput, setNewUserEmailInput] = useState('');
+  const [newUserPhoneInput, setNewUserPhoneInput] = useState('');
+  const [newUserPasswordInput, setNewUserPasswordInput] = useState('');
+  const [newUserParentCodeInput, setNewUserParentCodeInput] = useState('');
   const [newIsSystemAccount, setNewIsSystemAccount] = useState(false);
   const [newSystemStatus, setNewSystemStatus] = useState<SystemAccountStatus>('PENDING');
   const [editingUser, setEditingUser] = useState<{
@@ -238,7 +281,7 @@ export function AdminPanel({
 
       const tasks: Promise<void>[] = [];
 
-      if (canUsers || canDeposits) {
+      if (canUsers || canDeposits || canTreasury) {
         tasks.push(
           getDocs(query(collection(db, 'users'), limit(100))).then((snap) =>
             setUsers(snap.docs.map((d) => d.data() as UserProfile))
@@ -333,21 +376,22 @@ export function AdminPanel({
     }
   }, [editReserveCur, reserves]);
 
-  // Solvency calculation per currency
+  // Solvency calculation per currency (excluding simulated System User Accounts)
   const solvencyRows = useMemo(() => {
+    const systemUidSet = new Set(users.filter((u) => u.isSystemAccount).map((u) => u.uid));
     return currencies.map((c) => {
       const r = reserves.find((res) => res.currency === c.code);
       const hotColdMinor = (r?.hotWalletMinor ?? 0) + (r?.coldWalletMinor ?? 0);
-      const curWallets = wallets.filter((w) => w.currency === c.code);
+      const curWallets = wallets.filter((w) => w.currency === c.code && !systemUidSet.has(w.uid));
       const liabilityMinor = curWallets.reduce(
         (acc, w) => acc + w.availableCashMinor + w.escrowLockedMinor + w.lockedRefBonusMinor,
         0
       );
       const pendingPayoutMinor = withdrawals
-        .filter((wd) => wd.currency === c.code && ['PENDING_APPROVAL', 'ON_HOLD', 'APPROVED', 'DISPUTED'].includes(wd.status))
+        .filter((wd) => wd.currency === c.code && !systemUidSet.has(wd.uid) && ['PENDING_APPROVAL', 'ON_HOLD', 'APPROVED', 'DISPUTED'].includes(wd.status))
         .reduce((acc, wd) => acc + wd.grossAmountMinor, 0);
       const totalRequired = liabilityMinor + pendingPayoutMinor;
-      const deficit = hotColdMinor < totalRequired;
+      const deficit = totalRequired > 0 && hotColdMinor < totalRequired;
       const divisor = Math.pow(10, c.minorUnit);
       return {
         currency: c.code,
@@ -356,13 +400,15 @@ export function AdminPanel({
         hotColdMinor,
         liabilityMinor,
         pendingPayoutMinor,
+        totalRequired,
         coveragePct: totalRequired > 0 ? Math.round((hotColdMinor / totalRequired) * 100) : 100,
         deficit,
       };
     });
-  }, [currencies, reserves, wallets, withdrawals]);
+  }, [currencies, reserves, wallets, withdrawals, users]);
 
-  const anyDeficit = solvencyRows.some((r) => r.deficit);
+  const deficitRows = useMemo(() => solvencyRows.filter((r) => r.deficit), [solvencyRows]);
+  const anyDeficit = configPersisted && deficitRows.length > 0;
 
   const filteredUsers = useMemo(() => {
     const q = userSearchFilter.trim().toLowerCase();
@@ -527,57 +573,23 @@ export function AdminPanel({
   }
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-100">
-      {/* Separated Admin Header (Strict 3-zone contract) */}
-      <header className="border-b border-slate-800 bg-[#0F172A]/95 sticky top-0 z-20 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
-              {isAdmin || adminEmailSessionActive ? (
-                <>
-                  <span className="notranslate" translate="no">Earning Pool</span> Admin
-                </>
-              ) : (
-                'Maintenance Console'
-              )}
-            </span>
-            {!isAdmin && !adminEmailSessionActive && userPermissions.length > 0 && (
-              <span className="px-2 py-0.5 rounded bg-sky-950 border border-sky-700 font-mono text-[10px] font-bold text-sky-300">
-                DELEGATED
-              </span>
-            )}
-          </div>
-
-          <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium">
-            {visibleTabs.map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer ${
-                  tab === id
-                    ? 'border-emerald-400 text-white'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-
-          <button
-            type="button"
-            onClick={onExitAdmin}
-            className="px-4 py-2 text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-700 rounded-lg hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            User App
-          </button>
-        </div>
-      </header>
-
-      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+    <AdminLayoutProvider
+      canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_themes')}
+      adminSessionToken={adminSessionToken}
+      onNotify={onNotify}
+    >
+      <AdminLayoutShell
+        isAdmin={isAdmin}
+        adminEmailSessionActive={adminEmailSessionActive}
+        userPermissions={userPermissions}
+        visibleTabs={visibleTabs}
+        tab={tab}
+        setTab={setTab}
+        onExitAdmin={onExitAdmin}
+      >
         {/* Read-only admin password session notice */}
         {!isAdmin && adminEmailSessionActive && (
+          <CustomAdminElement id="admin-session-notice" label="Session Notice">
           <div className="bg-amber-950/60 border border-amber-700/80 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
               <div className="text-sm font-semibold text-amber-200 flex items-center gap-2">
@@ -616,10 +628,12 @@ export function AdminPanel({
               </button>
             </div>
           </div>
+          </CustomAdminElement>
         )}
 
         {/* Init Banner if fresh Firestore */}
         {isAdmin && !configPersisted && (
+          <CustomAdminElement id="admin-init-banner" label="Init Config Banner">
           <div className="bg-amber-950/60 border border-amber-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-amber-200">Platform config not persisted yet</div>
@@ -644,12 +658,72 @@ export function AdminPanel({
               Initialize Platform Config
             </button>
           </div>
+          </CustomAdminElement>
         )}
 
         {anyDeficit && (
-          <div className="bg-red-950/70 border border-red-800 rounded-xl p-4 text-sm text-red-200 font-medium">
-            Solvency Alert: One or more currency reserves are below liabilities + pending payouts. Auto-pause safeguards recommended.
+          <CustomAdminElement id="admin-solvency-alert" label="Solvency Alert">
+          <div className="bg-red-950/70 border border-red-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-red-200">
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                Solvency Alert ({deficitRows.map((d) => `${d.currency}: ${d.coveragePct}%`).join(', ')})
+              </div>
+              <div className="text-xs text-red-200/80">
+                Real-user liabilities + pending payouts exceed recorded reserves (simulated System User Accounts are excluded).
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(isAdmin || userPermissions.includes('manage_treasury')) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      for (const row of deficitRows) {
+                        const existing = reserves.find((x) => x.currency === row.currency);
+                        const coldMinor = existing?.coldWalletMinor ?? 0;
+                        const targetHotMinor = Math.max(existing?.hotWalletMinor ?? 0, row.totalRequired - coldMinor);
+                        await setDoc(
+                          doc(db, 'treasuryReserves', row.currency),
+                          {
+                            currency: row.currency,
+                            hotWalletMinor: targetHotMinor,
+                            coldWalletMinor: coldMinor,
+                            updatedBy: auth.currentUser?.uid || 'admin',
+                            updatedAt: new Date().toISOString(),
+                          },
+                          { merge: true }
+                        );
+                        await logAdminAudit(
+                          'RESERVE_SYNCED',
+                          'treasuryReserve',
+                          row.currency,
+                          `Synced ${row.currency} reserve to cover liabilities (${row.totalRequired})`
+                        );
+                      }
+                      onRefreshConfig();
+                      await loadAdminData();
+                      onNotify('ok', `Synced treasury reserves for ${deficitRows.map((d) => d.currency).join(', ')}.`);
+                    } catch (e) {
+                      onNotify('err', e instanceof Error ? e.message : 'Could not sync reserves.');
+                    }
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
+                >
+                  Sync Reserves to Cover
+                </button>
+              )}
+              {tab !== 'treasury' && (isAdmin || userPermissions.includes('manage_treasury')) && (
+                <button
+                  type="button"
+                  onClick={() => setTab('treasury')}
+                  className="px-3 py-2 text-xs font-semibold bg-red-900/70 border border-red-700 text-red-100 rounded-lg hover:bg-red-800 cursor-pointer whitespace-nowrap"
+                >
+                  Open Treasury
+                </button>
+              )}
+            </div>
           </div>
+          </CustomAdminElement>
         )}
 
         {loading && (
@@ -658,6 +732,7 @@ export function AdminPanel({
 
         {/* TAB 1: TREASURY & SOLVENCY GAUGE */}
         {tab === 'treasury' && (
+          <CustomAdminElement id="tab-treasury" label="Treasury Panel">
           <div className="space-y-6">
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
               <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
@@ -778,10 +853,12 @@ export function AdminPanel({
               </div>
             </section>
           </div>
+          </CustomAdminElement>
         )}
 
         {/* TAB 2: USER & TELEMETRY MONITOR */}
         {tab === 'telemetry' && (
+          <CustomAdminElement id="tab-telemetry" label="Users & Credits Panel">
           <div className="space-y-6">
             {/* ADMIN FAKE USERS & BACKEND CREDIT MANAGER */}
             <section className="bg-slate-900 border border-amber-500/35 rounded-xl p-5 sm:p-6 space-y-4">
@@ -835,13 +912,43 @@ export function AdminPanel({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Email (optional)</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">Email</label>
                   <input
                     type="email"
                     value={newUserEmailInput}
                     onChange={(e) => setNewUserEmailInput(e.target.value)}
                     placeholder="editor@example.com"
                     className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Phone Number</label>
+                  <input
+                    type="tel"
+                    value={newUserPhoneInput}
+                    onChange={(e) => setNewUserPhoneInput(e.target.value)}
+                    placeholder="+1 555 010 9999"
+                    className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Password (8+ chars)</label>
+                  <input
+                    type="password"
+                    value={newUserPasswordInput}
+                    onChange={(e) => setNewUserPasswordInput(e.target.value)}
+                    placeholder="Min 8 chars/digits"
+                    className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Parent Ref Code</label>
+                  <input
+                    type="text"
+                    value={newUserParentCodeInput}
+                    onChange={(e) => setNewUserParentCodeInput(e.target.value.toUpperCase())}
+                    placeholder="e.g. EPADMIN01"
+                    className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-lg px-3 text-xs font-mono text-white"
                   />
                 </div>
                 <div>
@@ -886,6 +993,24 @@ export function AdminPanel({
                       }
                       setFakeBusy('single');
                       try {
+                        if (newUserEmailInput.trim() && newUserPhoneInput.trim() && newUserPasswordInput.length > 0 && newUserPasswordInput.length < 8) {
+                          onNotify('err', 'Password must be at least 8 characters or digits.');
+                          setFakeBusy(null);
+                          return;
+                        }
+                        if (newUserEmailInput.trim() && newUserPhoneInput.trim() && newUserPasswordInput.length >= 8 && newRoleInput !== 'ADMIN') {
+                          await registerPlatformAccount(
+                            {
+                              email: newUserEmailInput.trim(),
+                              phone: newUserPhoneInput.trim(),
+                              password: newUserPasswordInput,
+                              displayName: fakeNameInput.trim(),
+                              role: newRoleInput,
+                              parentCode: newUserParentCodeInput.trim().toUpperCase() || undefined,
+                            },
+                            adminSessionToken
+                          );
+                        }
                         await adminCreateManagedUser({
                           displayName: fakeNameInput.trim(),
                           accountId: newAccountIdInput.trim() || undefined,
@@ -899,6 +1024,9 @@ export function AdminPanel({
                         setFakeNameInput('');
                         setNewAccountIdInput('');
                         setNewUserEmailInput('');
+                        setNewUserPhoneInput('');
+                        setNewUserPasswordInput('');
+                        setNewUserParentCodeInput('');
                         await loadAdminData();
                         onNotify(
                           'ok',
@@ -1671,7 +1799,8 @@ export function AdminPanel({
                                 type="button"
                                 onClick={() => {
                                   setSimDepositTargetUid(u.uid);
-                                  setTab('deposits');
+                                  setDwSection('deposits');
+                                  setTab('deposit_withdraw');
                                 }}
                                 className="inline-flex items-center gap-0.5 text-xs font-semibold text-purple-300 hover:text-purple-200 underline cursor-pointer"
                               >
@@ -1850,61 +1979,168 @@ export function AdminPanel({
               </div>
             </section>
           </div>
+          </CustomAdminElement>
         )}
 
-        {/* TAB 3: WITHDRAWAL MAINTENANCE */}
-        {tab === 'withdrawals' && (
-          <WithdrawalMaintenancePanel
-            canWrite={hasPerm('manage_withdrawals')}
-            flags={flags}
-            currencies={currencies}
-            withdrawals={withdrawals}
-            disputes={disputes}
-            mcRequests={mcRequests}
-            onToggleGlobalWithdrawals={() => handleToggleGlobalFlag('withdrawalsEnabled')}
-            onToggleCurrencyWithdrawals={(cur) => handleToggleCurrencyFlag(cur, 'withdrawalsEnabled')}
-            onOpenConfig={() => setTab('config')}
-            onRefresh={loadAdminData}
+        {/* TAB: MERGED DEPOSIT & WITHDRAW MENU */}
+        {tab === 'deposit_withdraw' && (
+          <CustomAdminElement id="tab-deposit-withdraw" label="Deposit & Withdraw Panel">
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2 w-fit">
+              {hasPerm('manage_deposits') && (
+                <button
+                  type="button"
+                  onClick={() => setDwSection('deposits')}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    dwSection === 'deposits'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  Deposits
+                </button>
+              )}
+              {hasPerm('manage_withdrawals') && (
+                <button
+                  type="button"
+                  onClick={() => setDwSection('withdrawals')}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    dwSection === 'withdrawals'
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  Withdrawals
+                </button>
+              )}
+            </div>
+
+            {dwSection === 'deposits' && hasPerm('manage_deposits') ? (
+              <DepositAutomationAdminPanel
+                isAdmin={isAdmin}
+                canWrite={hasPerm('manage_deposits')}
+                adminSessionToken={adminSessionToken}
+                flags={flags}
+                currencies={currencies}
+                users={users}
+                preselectedUserId={simDepositTargetUid || undefined}
+                depositRequests={depositRequests}
+                walletTransactions={walletTransactions}
+                onToggleGlobalDeposits={() => handleToggleGlobalFlag('depositsEnabled')}
+                onToggleCurrencyDeposits={(cur) => handleToggleCurrencyFlag(cur, 'depositsEnabled')}
+                onOpenConfig={() => setTab('config')}
+                onRefreshFirestore={loadAdminData}
+                onNotify={onNotify}
+              />
+            ) : hasPerm('manage_withdrawals') ? (
+              <WithdrawalMaintenancePanel
+                canWrite={hasPerm('manage_withdrawals')}
+                flags={flags}
+                currencies={currencies}
+                withdrawals={withdrawals}
+                disputes={disputes}
+                mcRequests={mcRequests}
+                onToggleGlobalWithdrawals={() => handleToggleGlobalFlag('withdrawalsEnabled')}
+                onToggleCurrencyWithdrawals={(cur) => handleToggleCurrencyFlag(cur, 'withdrawalsEnabled')}
+                onOpenConfig={() => setTab('config')}
+                onRefresh={loadAdminData}
+                onNotify={onNotify}
+              />
+            ) : null}
+          </div>
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: HIERARCHICAL REFERRALS & MLM */}
+        {tab === 'referrals' && (
+          <CustomAdminElement id="tab-referrals" label="Referrals & MLM Panel">
+          <AdminReferralsPanel
+            isAdmin={isAdmin || adminEmailSessionActive}
+            adminSessionToken={adminSessionToken}
             onNotify={onNotify}
           />
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: ADMIN-EXCLUSIVE PAYMENT MERCHANT DASHBOARD */}
+        {tab === 'merchants' && (
+          <AdminMerchantPanel
+            isAdmin={isAdmin || adminEmailSessionActive}
+            adminSessionToken={adminSessionToken}
+            onNotify={onNotify}
+          />
+        )}
+
+        {/* TAB: CUSTOM THEMES, MARGINS & ROLE TOGGLES */}
+        {tab === 'themes' && (
+          <CustomAdminElement id="tab-themes" label="Themes & Margins Panel">
+          <AdminThemesPanel
+            canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_themes')}
+            adminSessionToken={adminSessionToken}
+            onNotify={onNotify}
+          />
+          </CustomAdminElement>
         )}
 
         {/* TAB: CUSTOM MUSIC INTEGRATION */}
         {tab === 'music' && (
+          <CustomAdminElement id="tab-music" label="Custom Music Panel">
           <AdminMusicPanel
-            isAdmin={isAdmin}
+            isAdmin={isAdmin || hasPerm('manage_music')}
             adminEmailSessionActive={adminEmailSessionActive}
             adminSessionToken={adminSessionToken}
             onNotify={onNotify}
           />
+          </CustomAdminElement>
         )}
 
-        {/* TAB 4: CONFIGURATION (SEPARATED BARS WITH SETUP LINKS) */}
+        {/* TAB: CONFIGURATION (QUICK PAYMENT SETUP + POLICIES + SETTINGS) */}
         {tab === 'config' && (
-          <ConfigurationBarsPanel
-            isAdmin={isAdmin}
-            canEditConfig={hasPerm('manage_config')}
-            adminEmailSessionActive={adminEmailSessionActive}
-            adminSessionToken={adminSessionToken}
-            flags={flags}
-            currencies={currencies}
-            slabs={slabs}
-            paymentConfigs={paymentConfigs}
-            privacyReqs={privacyReqs}
-            auditLogs={auditLogs}
-            onRefresh={loadAdminData}
-            onRefreshConfig={onRefreshConfig}
-            onSaveGlobalConfig={handleSaveGlobalConfigPatch}
-            onToggleCurrency={handleToggleCurrencyFlag}
-            onOpenAuthModal={onOpenAuthModal}
-            onGoogleSignIn={onGoogleSignIn}
-            onAdminSessionRotated={onAdminSessionRotated}
-            onNotify={onNotify}
-          />
+          <CustomAdminElement id="tab-config" label="Configuration Panel">
+          <div className="space-y-6">
+            <AdminPoliciesPanel
+              isAdmin={isAdmin || adminEmailSessionActive}
+              canEditConfig={hasPerm('manage_config')}
+              adminSessionToken={adminSessionToken}
+              onRefresh={loadAdminData}
+              onNotify={onNotify}
+            />
+            <ConfigurationBarsPanel
+              isAdmin={isAdmin}
+              canEditConfig={hasPerm('manage_config')}
+              adminEmailSessionActive={adminEmailSessionActive}
+              adminSessionToken={adminSessionToken}
+              flags={flags}
+              currencies={currencies}
+              slabs={slabs}
+              paymentConfigs={paymentConfigs}
+              privacyReqs={privacyReqs}
+              auditLogs={auditLogs}
+              onDeleteAuditLog={
+                isAdmin
+                  ? async (logId) => {
+                      await deleteDoc(doc(db, 'adminAuditLogs', logId));
+                      setAuditLogs((prev) => prev.filter((a) => a.logId !== logId));
+                      onNotify('ok', 'Audit log entry deleted.');
+                    }
+                  : undefined
+              }
+              onRefresh={loadAdminData}
+              onRefreshConfig={onRefreshConfig}
+              onSaveGlobalConfig={handleSaveGlobalConfigPatch}
+              onToggleCurrency={handleToggleCurrencyFlag}
+              onOpenAuthModal={onOpenAuthModal}
+              onGoogleSignIn={onGoogleSignIn}
+              onAdminSessionRotated={onAdminSessionRotated}
+              onNotify={onNotify}
+            />
+          </div>
+          </CustomAdminElement>
         )}
 
         {/* TAB 5: MUST-PASS QA SUITE */}
         {tab === 'qa' && (
+          <CustomAdminElement id="tab-qa" label="QA Suite Panel">
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
@@ -1955,29 +2191,13 @@ export function AdminPanel({
               </div>
             )}
           </div>
+          </CustomAdminElement>
         )}
-        {/* TAB: DEPOSIT MAINTENANCE */}
-        {tab === 'deposits' && (
-          <DepositAutomationAdminPanel
-            isAdmin={isAdmin}
-            canWrite={hasPerm('manage_deposits')}
-            adminSessionToken={adminSessionToken}
-            flags={flags}
-            currencies={currencies}
-            users={users}
-            preselectedUserId={simDepositTargetUid || undefined}
-            depositRequests={depositRequests}
-            walletTransactions={walletTransactions}
-            onToggleGlobalDeposits={() => handleToggleGlobalFlag('depositsEnabled')}
-            onToggleCurrencyDeposits={(cur) => handleToggleCurrencyFlag(cur, 'depositsEnabled')}
-            onOpenConfig={() => setTab('config')}
-            onRefreshFirestore={loadAdminData}
-            onNotify={onNotify}
-          />
-        )}
+        {/* (Deposits moved into merged Deposit & Withdraw tab above) */}
 
         {/* TAB: LIVE SUPPORT CHAT INBOX */}
         {tab === 'support' && (
+          <CustomAdminElement id="tab-support" label="Live Chat Panel">
           <AdminSupportChatPanel
             isAdmin={hasPerm('manage_support')}
             onJumpToUser={(targetUid) => {
@@ -1989,8 +2209,8 @@ export function AdminPanel({
             }}
             onNotify={onNotify}
           />
+          </CustomAdminElement>
         )}
-      </main>
 
       {/* Delegated User Panel Permissions Modal (Full Admin Only) */}
       {isAdmin && permModalUser && (
@@ -2094,6 +2314,149 @@ export function AdminPanel({
           </div>
         </div>
       )}
+      </AdminLayoutShell>
+    </AdminLayoutProvider>
+  );
+}
+
+function AdminLayoutShell({
+  isAdmin,
+  adminEmailSessionActive,
+  userPermissions,
+  visibleTabs,
+  tab,
+  setTab,
+  onExitAdmin,
+  children,
+}: {
+  isAdmin: boolean;
+  adminEmailSessionActive: boolean;
+  userPermissions: AdminPermissionKey[];
+  visibleTabs: Array<{ id: AdminTab; label: string }>;
+  tab: AdminTab;
+  setTab: (next: AdminTab) => void;
+  onExitAdmin: () => void;
+  children: React.ReactNode;
+}) {
+  const ctx = useAdminLayout();
+  const layout = ctx?.layout;
+  const editMode = Boolean(ctx?.editMode);
+  const contentWidthPct = layout?.contentWidthPct ?? 96;
+  const sidePaddingPx = layout?.sidePaddingPx ?? 20;
+  const sectionGapPx = layout?.sectionGapPx ?? 20;
+  const navGapPx = layout?.navGapPx ?? 14;
+  const navFontSizePx = layout?.navFontSizePx ?? 13;
+
+  return (
+    <div
+      className="min-h-screen transition-colors"
+      style={{
+        backgroundColor: layout?.bgHex || '#0B1120',
+        color: layout?.textHex || '#F1F5F9',
+        fontSize: `${Math.round((layout?.fontScale ?? 1) * 100)}%`,
+      }}
+    >
+      {/* Full-width responsive header with live customizable width, gaps, colors & Customize UI button */}
+      <header
+        className="border-b sticky top-0 z-20 backdrop-blur"
+        style={{
+          backgroundColor: layout?.headerBgHex || '#0F172A',
+          borderColor: layout?.headerBorderHex || '#1E293B',
+        }}
+      >
+        <div
+          className="mx-auto min-h-16 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 transition-[width]"
+          style={{
+            width: `${contentWidthPct}%`,
+            maxWidth: '100%',
+            paddingLeft: `${sidePaddingPx}px`,
+            paddingRight: `${sidePaddingPx}px`,
+          }}
+        >
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
+              {isAdmin || adminEmailSessionActive ? (
+                <>
+                  <span className="notranslate" translate="no">Earning Pool</span> Admin
+                </>
+              ) : (
+                'Maintenance Console'
+              )}
+            </span>
+            {!isAdmin && !adminEmailSessionActive && userPermissions.length > 0 && (
+              <span className="px-2 py-0.5 rounded bg-sky-950 border border-sky-700 font-mono text-[10px] font-bold text-sky-300">
+                DELEGATED
+              </span>
+            )}
+          </div>
+
+          <nav
+            className="flex flex-wrap items-center justify-center font-medium"
+            style={{
+              gap: `${navGapPx}px`,
+              fontSize: `${navFontSizePx}px`,
+            }}
+          >
+            {visibleTabs.map(({ id, label }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className="whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer"
+                  style={{
+                    borderColor: active ? layout?.accentHex || '#10B981' : 'transparent',
+                    color: active ? layout?.textHex || '#FFFFFF' : '#94A3B8',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => ctx?.setEditMode(!editMode)}
+              className={`px-3 py-2 text-xs font-bold rounded-lg border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                editMode
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-200 shadow-lg'
+                  : 'bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border-emerald-500/50'
+              }`}
+              title="Drag left/right edges and customize colors & sizes of every element"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>{editMode ? 'Done Editing' : 'Customize UI'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="px-3.5 py-2 text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-700 rounded-lg hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+            >
+              User App
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <AdminOuterResizeHandles />
+
+      <main
+        className="mx-auto py-6 flex flex-col transition-[width]"
+        style={{
+          width: `${contentWidthPct}%`,
+          maxWidth: '100%',
+          paddingLeft: `${sidePaddingPx}px`,
+          paddingRight: `${sidePaddingPx}px`,
+          gap: `${sectionGapPx}px`,
+        }}
+      >
+        {children}
+      </main>
+
+      <AdminCustomizerDrawer />
     </div>
   );
 }

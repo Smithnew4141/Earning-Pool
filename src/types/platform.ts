@@ -28,7 +28,10 @@ export type AdminPermissionKey =
   | 'manage_deposits'
   | 'manage_withdrawals'
   | 'manage_users'
+  | 'manage_referrals'
   | 'manage_config'
+  | 'manage_themes'
+  | 'manage_music'
   | 'manage_treasury'
   | 'manage_support'
   | 'manage_qa';
@@ -39,34 +42,49 @@ export const ALL_ADMIN_PERMISSIONS: ReadonlyArray<{
   description: string;
 }> = [
   {
-    key: 'manage_deposits',
-    label: 'Deposit Maintenance',
-    description: 'Approve/reject deposits, generate simulated deposits, and toggle deposit switches',
-  },
-  {
-    key: 'manage_withdrawals',
-    label: 'Withdrawal Maintenance',
-    description: 'Approve/settle/hold/refund withdrawals, resolve disputes, and toggle withdrawal switches',
-  },
-  {
-    key: 'manage_users',
-    label: 'Users & System Accounts',
-    description: 'View/manage accounts, mark & approve System User Accounts, and adjust balances',
-  },
-  {
-    key: 'manage_config',
-    label: 'Configuration',
-    description: 'Manage global rules, payment methods, rate spread, and integration setup bars',
-  },
-  {
     key: 'manage_treasury',
     label: 'Treasury & Reserves',
     description: 'Monitor solvency coverage and update hot/cold reserves',
   },
   {
+    key: 'manage_deposits',
+    label: 'Deposit & Withdraw (Deposits)',
+    description: 'Operate the Deposit section inside Deposit & Withdraw menu',
+  },
+  {
+    key: 'manage_withdrawals',
+    label: 'Deposit & Withdraw (Withdrawals)',
+    description: 'Operate the Withdrawal section inside Deposit & Withdraw menu',
+  },
+  {
+    key: 'manage_users',
+    label: 'Users, Roles & Permissions',
+    description: 'Create/manage Moderators, Editors, and Users, and adjust balances',
+  },
+  {
+    key: 'manage_referrals',
+    label: 'Referrals & MLM Chain',
+    description: 'View referral hierarchy, bonus rates, and chain audit entries',
+  },
+  {
     key: 'manage_support',
     label: 'Live Chat Support',
     description: 'View and reply to customer live chat support threads',
+  },
+  {
+    key: 'manage_music',
+    label: 'Custom Music',
+    description: 'Upload and assign custom background and effect audio slots',
+  },
+  {
+    key: 'manage_themes',
+    label: 'Themes & Margins',
+    description: 'Customize board themes, rail thickness, spacing, and role toggles',
+  },
+  {
+    key: 'manage_config',
+    label: 'Configuration & Policies',
+    description: 'Manage global rules, quick payment integration, and policies',
   },
   {
     key: 'manage_qa',
@@ -605,3 +623,141 @@ export const AUDIO_SLOT_META: ReadonlyArray<{
     group: 'effects',
   },
 ];
+
+export type BoardFeltTheme = 'emerald' | 'royal_blue' | 'crimson' | 'imperial_purple' | 'obsidian';
+export type BoardRailTheme = 'walnut_gold' | 'obsidian_gold' | 'rose_gold' | 'platinum';
+
+export interface RoleToggleSettings {
+  adminCustomThemesEnabled: boolean;
+  editorPortalEnabled: boolean;
+  editorCanSetUserBonus: boolean;
+  moderatorPortalEnabled: boolean;
+  moderatorCanSetEditorBonus: boolean;
+  userCanReferUsers: boolean;
+}
+
+export interface PlatformAppearanceConfig {
+  feltTheme: BoardFeltTheme;
+  railTheme: BoardRailTheme;
+  accentHex: string;
+  boardBackgroundHex: string;
+  outerRailPaddingPx: number;
+  innerBezelPaddingPx: number;
+  boardOuterMarginPx: number;
+  buttonGapPx: number;
+  buttonRowGapPx: number;
+  bottomSafeMarginPx: number;
+  roleToggles: RoleToggleSettings;
+  updatedAt: string;
+}
+
+export interface ReferralTierRates {
+  adminToModeratorPct: number;
+  moderatorToEditorPct: number;
+  editorToUserPct: number;
+  userToUserPct: number;
+  updatedByRole: 'ADMIN' | 'MODERATOR' | 'EDITOR';
+  updatedAt: string;
+}
+
+export interface ReferralHierarchyNode {
+  uid: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  role: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+  referralCode: string;
+  parentUid: string;
+  parentCode: string;
+  parentRole: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER' | '';
+  chainCodes: string[];
+  chainUids: string[];
+  createdAt: string;
+}
+
+export interface ReferralAuditLogEntry {
+  logId: string;
+  eventType: 'ACCOUNT_LINKED' | 'USER_REFERRED' | 'BONUS_RATE_UPDATED' | 'ROLE_CREATED';
+  actorUid: string;
+  actorName: string;
+  actorRole: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+  targetUid: string;
+  targetName: string;
+  targetRole: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+  directParentCode: string;
+  fullChainCodes: string[];
+  note: string;
+  createdAt: string;
+}
+
+export type MerchantKycStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
+export type MerchantAccountStatus = 'ACTIVE' | 'CLOSED' | 'REMOVED';
+
+export interface MerchantRecord {
+  merchantId: string;
+  fullName: string;
+  businessName: string;
+  email: string;
+  phone: string;
+  country: string;
+  kycDocType: 'NATIONAL_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'BUSINESS_REG';
+  kycDocNumber: string;
+  kycStatus: MerchantKycStatus;
+  agreedToMerchantPolicy: boolean;
+  status: MerchantAccountStatus;
+  commissionBonusPct: number;
+  flatRewardMinor: number;
+  totalRewardsEarnedMinor: number;
+  retainedPersonalData: boolean;
+  closedAt?: string;
+  closedBy?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MerchantRewardConfig {
+  defaultCommissionPct: number;
+  defaultFlatRewardMinor: number;
+  kycRequired: boolean;
+  updatedAt: string;
+}
+
+export interface PlatformPoliciesConfig {
+  gamePolicyTitle: string;
+  gamePolicyBody: string;
+  privacyPolicyBody: string;
+  merchantPolicyTitle: string;
+  merchantPolicyBody: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AdminElementStyle {
+  widthPct?: number; // 30..100
+  paddingPx?: number; // 4..64
+  borderRadiusPx?: number; // 0..40
+  fontScale?: number; // 0.75..1.45
+  bgHex?: string;
+  borderHex?: string;
+  textHex?: string;
+}
+
+export interface AdminLayoutConfig {
+  contentWidthPct: number; // 50..100
+  sidePaddingPx: number; // 8..64
+  sectionGapPx: number; // 8..56
+  navGapPx: number; // 8..36
+  navFontSizePx: number; // 11..18
+  cardRadiusPx: number; // 0..32
+  cardPaddingPx: number; // 8..48
+  fontScale: number; // 0.85..1.25
+  bgHex: string;
+  headerBgHex: string;
+  headerBorderHex: string;
+  cardBgHex: string;
+  textHex: string;
+  accentHex: string;
+  elements: Record<string, AdminElementStyle>;
+  updatedAt: string;
+}

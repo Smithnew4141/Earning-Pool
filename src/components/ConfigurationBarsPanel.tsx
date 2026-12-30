@@ -41,6 +41,7 @@ interface ConfigurationBarsPanelProps {
   paymentConfigs: PaymentMethodConfig[];
   privacyReqs: PrivacyRequest[];
   auditLogs: AdminAuditLog[];
+  onDeleteAuditLog?: (logId: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   onRefreshConfig: () => void;
   onSaveGlobalConfig: (patch: Partial<SystemFlags>) => Promise<void>;
@@ -201,6 +202,7 @@ export function ConfigurationBarsPanel({
   paymentConfigs,
   privacyReqs,
   auditLogs,
+  onDeleteAuditLog,
   onRefresh,
   onRefreshConfig,
   onSaveGlobalConfig,
@@ -952,8 +954,26 @@ export function ConfigurationBarsPanel({
                     <span className="font-mono text-amber-300 font-semibold">{a.action}</span>{' '}
                     <span className="text-slate-300">{a.summary}</span>
                   </div>
-                  <div className="font-mono text-[10px] text-slate-500 whitespace-nowrap">
-                    {new Date(a.createdAt).toLocaleString()}
+                  <div className="flex items-center gap-2">
+                    <div className="font-mono text-[10px] text-slate-500 whitespace-nowrap">
+                      {new Date(a.createdAt).toLocaleString()}
+                    </div>
+                    {isAdmin && onDeleteAuditLog && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await onDeleteAuditLog(a.logId);
+                          } catch (e) {
+                            onNotify('err', e instanceof Error ? e.message : 'Failed to delete audit log.');
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-[10px] font-semibold text-rose-200 cursor-pointer"
+                        title="Delete audit log (Admin only)"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </div>
               ))

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  FileText,
   Globe,
   LogOut,
   Music,
@@ -17,6 +18,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   getGlobalAudioConfig,
@@ -40,27 +42,48 @@ import {
   unlockReferralBonusIfEligible,
 } from '../lib/ledgerEngine';
 import {
+  DEFAULT_POLICIES,
+  DEFAULT_REFERRAL_RATES,
+  fetchPlatformPolicies,
+  fetchReferralChain,
+  fetchReferralRates,
+} from '../lib/platformApi';
+import {
   ALL_ADMIN_PERMISSIONS,
   AUDIO_SLOT_META,
   type AdminPermissionKey,
   type AudioGlobalConfig,
   type AudioSlotKey,
   type CurrencyCode,
+  type PlatformPoliciesConfig,
   type ReferralRecord,
+  type ReferralTierRates,
   type SystemFlags,
   type UserPrivateInfo,
   type UserProfile,
   type Wallet,
 } from '../types/platform';
 
-type AdminMaintenanceTab = 'treasury' | 'deposits' | 'withdrawals' | 'telemetry' | 'support' | 'config' | 'qa';
+type AdminMaintenanceTab =
+  | 'treasury'
+  | 'deposit_withdraw'
+  | 'telemetry'
+  | 'referrals'
+  | 'support'
+  | 'music'
+  | 'themes'
+  | 'config'
+  | 'qa';
 
 const PERMISSION_TO_TAB: Record<AdminPermissionKey, AdminMaintenanceTab> = {
   manage_treasury: 'treasury',
-  manage_deposits: 'deposits',
-  manage_withdrawals: 'withdrawals',
+  manage_deposits: 'deposit_withdraw',
+  manage_withdrawals: 'deposit_withdraw',
   manage_users: 'telemetry',
+  manage_referrals: 'referrals',
   manage_support: 'support',
+  manage_music: 'music',
+  manage_themes: 'themes',
   manage_config: 'config',
   manage_qa: 'qa',
 };
@@ -423,6 +446,27 @@ export function ProfileView({
   };
 
   const showStaffAccess = isAdmin || adminEmailSessionActive || userPermissions.length > 0;
+  const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [policies, setPolicies] = useState<PlatformPoliciesConfig>(DEFAULT_POLICIES);
+  const [refRates, setRefRates] = useState<ReferralTierRates>(DEFAULT_REFERRAL_RATES);
+  const [directParentCode, setDirectParentCode] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      fetchPlatformPolicies(),
+      fetchReferralRates(),
+      profile ? fetchReferralChain().catch(() => null) : Promise.resolve(null),
+    ]).then(([pol, rates, chain]) => {
+      if (!active) return;
+      setPolicies(pol);
+      setRefRates(rates);
+      if (chain?.myNode?.parentCode) setDirectParentCode(chain.myNode.parentCode);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile?.uid]);
 
   return (
     <div className="space-y-5 pb-16">
@@ -800,6 +844,27 @@ export function ProfileView({
         </div>
       </section>
 
+      {/* Privacy & Policy Button (shows Game Policy, Bonus Structure, Org Hierarchy, Merchant Policy) */}
+      <section className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setShowPolicyModal(true)}
+          className="px-4 py-2.5 rounded-xl bg-[#0F1824] border border-sky-500/45 hover:border-sky-400 text-xs font-bold text-sky-200 cursor-pointer flex items-center gap-2"
+        >
+          <FileText className="w-4 h-4 text-sky-300" />
+          <span>Privacy &amp; Policy</span>
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+        {directParentCode && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#11151F] border border-[#C5912C]/40 text-xs text-slate-300 flex items-center gap-2">
+            <span>Parent Code:</span>
+            <span className="font-mono font-bold text-[#FDE08D] notranslate" translate="no">
+              {directParentCode}
+            </span>
+          </div>
+        )}
+      </section>
+
       {/* Hidden from regular users — shown strictly to Admins / delegated staff */}
       {showStaffAccess && (
         <section className="flex flex-wrap items-center gap-2.5">
@@ -829,6 +894,88 @@ export function ProfileView({
               </button>
             ))}
         </section>
+      )}
+
+      {/* Privacy & Policy Modal */}
+      {showPolicyModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Privacy and Policy"
+        >
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-[#0E1118] border border-[#C5912C]/60 rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 sticky top-0 bg-[#0E1118] pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <FileText className="w-5 h-5 text-sky-400" />
+                <h3 className="text-base font-extrabold text-white">Privacy &amp; Policy</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPolicyModal(false)}
+                className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                aria-label="Close policy dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Organizational Framework & MLM Bonus Structure */}
+            <div className="rounded-2xl bg-[#111926] border border-sky-800/50 p-4 space-y-3">
+              <h4 className="text-sm font-bold text-sky-200">
+                Organizational Framework &amp; Referral Bonus Structure
+              </h4>
+              <div className="text-xs text-slate-300 font-mono bg-[#080B10] border border-slate-800 rounded-xl p-3 text-center">
+                Admin → Moderator → Editor → User → Referred User
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Each member sees only their direct parent referral code in the app (Moderators see Admin&apos;s code; Editors see their Moderator&apos;s code; Users see their Editor&apos;s or referrer&apos;s code). When a User refers another User, the full original chain back to Admin is preserved in the protected audit log, which only the Admin can delete.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl bg-[#0B1018] border border-slate-800 p-2.5">
+                  <div className="text-[10px] text-slate-400">Moderator → Admin</div>
+                  <div className="text-base font-mono font-black text-emerald-300">{refRates.adminToModeratorPct}%</div>
+                </div>
+                <div className="rounded-xl bg-[#0B1018] border border-slate-800 p-2.5">
+                  <div className="text-[10px] text-slate-400">Editor → Moderator</div>
+                  <div className="text-base font-mono font-black text-sky-300">{refRates.moderatorToEditorPct}%</div>
+                </div>
+                <div className="rounded-xl bg-[#0B1018] border border-slate-800 p-2.5">
+                  <div className="text-[10px] text-slate-400">User → Editor</div>
+                  <div className="text-base font-mono font-black text-violet-300">{refRates.editorToUserPct}%</div>
+                </div>
+                <div className="rounded-xl bg-[#0B1018] border border-slate-800 p-2.5">
+                  <div className="text-[10px] text-slate-400">User → User</div>
+                  <div className="text-base font-mono font-black text-[#FDE047]">{refRates.userToUserPct}%</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Game Policy */}
+            <div className="rounded-2xl bg-[#12141D] border border-slate-800 p-4 space-y-2">
+              <h4 className="text-sm font-bold text-[#FDE08D]">{policies.gamePolicyTitle}</h4>
+              <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">
+                {policies.gamePolicyBody}
+              </p>
+            </div>
+
+            {/* Privacy Policy */}
+            <div className="rounded-2xl bg-[#12141D] border border-slate-800 p-4 space-y-2">
+              <h4 className="text-sm font-bold text-emerald-300">Privacy Policy</h4>
+              <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">
+                {policies.privacyPolicyBody}
+              </p>
+            </div>
+
+            {/* Game Merchant Policy */}
+            <div className="rounded-2xl bg-[#12141D] border border-amber-800/45 p-4 space-y-2">
+              <h4 className="text-sm font-bold text-amber-300">{policies.merchantPolicyTitle}</h4>
+              <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">
+                {policies.merchantPolicyBody}
+              </p>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

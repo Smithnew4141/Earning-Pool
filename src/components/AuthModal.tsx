@@ -19,6 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import {
+  completePasswordReset,
+  registerPlatformAccount,
+  requestPasswordResetCode,
+  verifyPasswordResetCode,
+} from '../lib/platformApi';
 
 export interface EmailOtpSession {
   token: string;
@@ -148,8 +154,16 @@ export function AuthModal({
 
   // Email & Password state
   const [pwEmail, setPwEmail] = useState('');
+  const [pwPhone, setPwPhone] = useState('');
+  const [pwParentCode, setPwParentCode] = useState('');
   const [pwValue, setPwValue] = useState('');
   const [pwMode, setPwMode] = useState<'signin' | 'signup'>(defaultMode);
+
+  // Forgot Password 6-digit email code state
+  const [resetStep, setResetStep] = useState<'none' | 'code' | 'new_pw'>('none');
+  const [resetCode, setResetCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetNewPw, setResetNewPw] = useState('');
 
   // Email 6-digit verification state (2nd popup step)
   const [verifyEmailAddr, setVerifyEmailAddr] = useState('');
@@ -278,8 +292,18 @@ export function AuthModal({
       setErrorMsg('Enter a valid email address.');
       return;
     }
-    if (pwValue.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    if (pwMode === 'signup') {
+      const cleanedPhone = normalizePhone(pwPhone);
+      if (cleanedPhone.replace(/\D/g, '').length < 7) {
+        setErrorMsg('Enter a valid phone number (minimum 7 digits).');
+        return;
+      }
+      if (pwValue.length < 8) {
+        setErrorMsg('Password must be at least 8 characters or digits.');
+        return;
+      }
+    } else if (pwValue.length < 6) {
+      setErrorMsg('Enter your password (at least 6 characters).');
       return;
     }
     setBusy('pw_submit');
@@ -297,7 +321,6 @@ export function AuthModal({
           completeAndShowSuccess(`Welcome back! Signed in as ${trimmed}.`);
           return;
         }
-        // Account exists but email isn't verified yet -> open verification popup step
         setVerifyEmailAddr(trimmed);
         setEmailCode('');
         setLinkSentFallback(true);
@@ -309,6 +332,14 @@ export function AuthModal({
         setView('email_verify');
         await requestEmailCode(trimmed);
       } else {
+        // Also persist Email + Phone + Password (scrypt hashed) + referral chain on backend
+        await registerPlatformAccount({
+          email: trimmed,
+          phone: normalizePhone(pwPhone),
+          password: pwValue,
+          parentCode: pwParentCode.trim().toUpperCase() || undefined,
+        }).catch(() => {});
+
         const cred = await createUserWithEmailAndPassword(auth, trimmed, pwValue);
         onPasswordAuthenticated?.(trimmed);
         setPwValue('');
@@ -320,7 +351,6 @@ export function AuthModal({
         } catch {
           // continue into verification popup step
         }
-        // Transition to dedicated 2nd popup step for 6-digit email verification code
         setView('email_verify');
         await requestEmailCode(trimmed);
       }
@@ -338,18 +368,73 @@ export function AuthModal({
   const handleForgotPassword = async () => {
     const trimmed = pwEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setErrorMsg('Enter your email address first to reset your password.');
+      setErrorMsg('Enter your email address first to receive the 6-digit reset code.');
       return;
     }
     setBusy('pw_reset');
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await sendPasswordResetEmail(auth, trimmed);
-      setInfoMsg(`Password reset email sent to ${trimmed}.`);
-      onNotify('ok', `Password reset link sent to ${trimmed}.`);
+      const res = await requestPasswordResetCode(trimmed);
+      if (res.ok) {
+        setResetStep('code');
+        setResetCode('');
+        setInfoMsg(`A 6-digit reset code was sent to ${trimmed}.`);
+        onNotify('ok', `6-digit reset code sent to ${trimmed}.`);
+      }
     } catch (err) {
-      setErrorMsg(mapFirebaseEmailPasswordError(err));
+      // Fallback: also allow Firebase reset link if email OTP isn't configured yet
+      setErrorMsg(err instanceof Error ? err.message : 'Could not send 6-digit code.');
+      try {
+        await sendPasswordResetEmail(auth, trimmed);
+        setInfoMsg(`A password reset link was sent to ${trimmed}.`);
+      } catch {
+        // leave primary error visible
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVerifyResetCode = async () => {
+    const trimmed = pwEmail.trim().toLowerCase();
+    const clean = resetCode.replace(/\D/g, '').slice(0, 6);
+    if (clean.length !== 6) {
+      setErrorMsg('Enter the 6-digit code sent to your email.');
+      return;
+    }
+    setBusy('pw_reset_verify');
+    setErrorMsg(null);
+    try {
+      const res = await verifyPasswordResetCode(trimmed, clean);
+      setResetToken(res.resetToken);
+      setResetStep('new_pw');
+      setInfoMsg('Code verified! Enter your new password (at least 8 characters or digits).');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid 6-digit code.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCompleteReset = async () => {
+    const trimmed = pwEmail.trim().toLowerCase();
+    if (resetNewPw.length < 8) {
+      setErrorMsg('New password must be at least 8 characters or digits.');
+      return;
+    }
+    setBusy('pw_reset_save');
+    setErrorMsg(null);
+    try {
+      const res = await completePasswordReset(trimmed, resetToken, resetNewPw);
+      setResetStep('none');
+      setResetCode('');
+      setResetToken('');
+      setResetNewPw('');
+      setInfoMsg(res.message);
+      onNotify('ok', 'Password reset successfully.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
       setBusy(null);
     }
@@ -801,7 +886,7 @@ export function AuthModal({
                 </div>
               )}
 
-              {tab === 'password' && (
+              {tab === 'password' && resetStep === 'none' && (
                 <form
                   className="space-y-3"
                   onSubmit={(e) => {
@@ -811,7 +896,7 @@ export function AuthModal({
                 >
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-300">
-                      {pwMode === 'signup' ? 'Option 1 · Create account with email' : 'Sign in with email & password'}
+                      {pwMode === 'signup' ? 'Create account (Email + Phone + 8+ Password)' : 'Sign in with email & password'}
                     </span>
                     <button
                       type="button"
@@ -838,6 +923,37 @@ export function AuthModal({
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
                     />
                   </div>
+                  {pwMode === 'signup' && (
+                    <>
+                      <div>
+                        <label htmlFor="auth-pw-phone" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          Phone number
+                        </label>
+                        <input
+                          id="auth-pw-phone"
+                          type="tel"
+                          autoComplete="tel"
+                          value={pwPhone}
+                          onChange={(e) => setPwPhone(e.target.value)}
+                          placeholder="+1 555 010 9999"
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="auth-pw-ref" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          Parent Referral Code (optional)
+                        </label>
+                        <input
+                          id="auth-pw-ref"
+                          type="text"
+                          value={pwParentCode}
+                          onChange={(e) => setPwParentCode(e.target.value.toUpperCase())}
+                          placeholder="e.g. EPADMIN01"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
+                        />
+                      </div>
+                    </>
+                  )}
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <label htmlFor="auth-pw-input" className="block text-xs font-semibold text-slate-300">
@@ -860,7 +976,7 @@ export function AuthModal({
                       autoComplete={pwMode === 'signin' ? 'current-password' : 'new-password'}
                       value={pwValue}
                       onChange={(e) => setPwValue(e.target.value)}
-                      placeholder={pwMode === 'signup' ? 'Create a password (6+ chars)' : 'Enter password'}
+                      placeholder={pwMode === 'signup' ? 'Minimum 8 characters or digits' : 'Enter password'}
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
                     />
                   </div>
@@ -878,6 +994,68 @@ export function AuthModal({
                       : 'Sign In'}
                   </button>
                 </form>
+              )}
+
+              {tab === 'password' && resetStep === 'code' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#FDE08D]">Enter 6-Digit Reset Code</span>
+                    <button
+                      type="button"
+                      onClick={() => { setResetStep('none'); setErrorMsg(null); }}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Back
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-center text-lg font-mono tracking-[0.4em] text-white outline-none focus:border-[#EAB308]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleVerifyResetCode()}
+                    className="w-full min-h-[44px] rounded-xl bg-[#EAB308] hover:bg-[#FACC15] text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {busy === 'pw_reset_verify' ? 'Verifying...' : 'Verify 6-Digit Code'}
+                  </button>
+                </div>
+              )}
+
+              {tab === 'password' && resetStep === 'new_pw' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-emerald-300">Set New Password (8+ chars/digits)</span>
+                    <button
+                      type="button"
+                      onClick={() => { setResetStep('none'); setErrorMsg(null); }}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <input
+                    type="password"
+                    value={resetNewPw}
+                    onChange={(e) => setResetNewPw(e.target.value)}
+                    placeholder="Enter new password (min 8 characters)"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleCompleteReset()}
+                    className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {busy === 'pw_reset_save' ? 'Saving...' : 'Reset Password'}
+                  </button>
+                </div>
               )}
 
               {tab === 'phone' && (

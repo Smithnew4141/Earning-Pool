@@ -1,0 +1,394 @@
+import { useCallback, useEffect, useState } from 'react';
+import { GitBranch, Percent, RefreshCw, ShieldAlert, Trash2, UserPlus } from 'lucide-react';
+import {
+  clearAllReferralAuditLogs,
+  DEFAULT_REFERRAL_RATES,
+  deleteReferralAuditLog,
+  fetchReferralAuditLogs,
+  fetchReferralChain,
+  fetchReferralRates,
+  linkReferralNode,
+  saveReferralRates,
+} from '../lib/platformApi';
+import type { ReferralAuditLogEntry, ReferralHierarchyNode, ReferralTierRates } from '../types/platform';
+
+interface AdminReferralsPanelProps {
+  isAdmin: boolean;
+  adminSessionToken?: string | null;
+  onNotify: (kind: 'ok' | 'err', msg: string) => void;
+}
+
+export function AdminReferralsPanel({
+  isAdmin,
+  adminSessionToken = null,
+  onNotify,
+}: AdminReferralsPanelProps) {
+  const [rates, setRates] = useState<ReferralTierRates>(DEFAULT_REFERRAL_RATES);
+  const [nodes, setNodes] = useState<ReferralHierarchyNode[]>([]);
+  const [auditLogs, setAuditLogs] = useState<ReferralAuditLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingRates, setSavingRates] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkForm, setLinkForm] = useState({
+    displayName: '',
+    email: '',
+    phone: '',
+    role: 'MODERATOR' as 'MODERATOR' | 'EDITOR' | 'USER',
+    referralCode: '',
+    parentCode: 'EPADMIN01',
+  });
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [r, chain] = await Promise.all([
+        fetchReferralRates(),
+        fetchReferralChain(adminSessionToken).catch(() => ({ role: 'USER' as const, nodes: [], myNode: null })),
+      ]);
+      setRates(r);
+      setNodes(chain.nodes || []);
+      if (isAdmin) {
+        const logs = await fetchReferralAuditLogs(adminSessionToken).catch(() => []);
+        setAuditLogs(logs);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [adminSessionToken, isAdmin]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleSaveRates = async () => {
+    setSavingRates(true);
+    try {
+      const saved = await saveReferralRates(
+        {
+          adminToModeratorPct: Number(rates.adminToModeratorPct),
+          moderatorToEditorPct: Number(rates.moderatorToEditorPct),
+          editorToUserPct: Number(rates.editorToUserPct),
+          userToUserPct: Number(rates.userToUserPct),
+        },
+        adminSessionToken
+      );
+      setRates(saved);
+      onNotify('ok', 'MLM referral bonus rates updated.');
+      if (isAdmin) {
+        const logs = await fetchReferralAuditLogs(adminSessionToken).catch(() => []);
+        setAuditLogs(logs);
+      }
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to update bonus rates.');
+    } finally {
+      setSavingRates(false);
+    }
+  };
+
+  const handleLinkNode = async () => {
+    if (!linkForm.displayName.trim() || !linkForm.referralCode.trim()) {
+      onNotify('err', 'Enter display name and referral code.');
+      return;
+    }
+    setLinking(true);
+    try {
+      await linkReferralNode(
+        {
+          uid: `node_${Date.now()}`,
+          displayName: linkForm.displayName.trim(),
+          email: linkForm.email.trim() || undefined,
+          phone: linkForm.phone.trim() || undefined,
+          role: linkForm.role,
+          referralCode: linkForm.referralCode.trim().toUpperCase(),
+          parentCode: linkForm.parentCode.trim().toUpperCase() || undefined,
+        },
+        adminSessionToken
+      );
+      setLinkForm({
+        displayName: '',
+        email: '',
+        phone: '',
+        role: 'MODERATOR',
+        referralCode: '',
+        parentCode: 'EPADMIN01',
+      });
+      onNotify('ok', 'Hierarchy node linked and recorded in audit log.');
+      await loadAll();
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to link referral node.');
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  const handleDeleteLog = async (logId: string) => {
+    if (!isAdmin) return;
+    try {
+      await deleteReferralAuditLog(logId, adminSessionToken);
+      setAuditLogs((prev) => prev.filter((l) => l.logId !== logId));
+      onNotify('ok', 'Audit log entry deleted.');
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to delete audit log.');
+    }
+  };
+
+  const handleClearLogs = async () => {
+    if (!isAdmin) return;
+    try {
+      await clearAllReferralAuditLogs(adminSessionToken);
+      setAuditLogs([]);
+      onNotify('ok', 'All referral chain audit logs cleared.');
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to clear audit logs.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <GitBranch className="w-4 h-4 text-emerald-400" />
+            Hierarchical Referral Chain & Bonus Structure
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Admin → Moderator → Editor → User → User. UI displays each member&apos;s direct <span className="font-mono">parentCode</span>, while the full original chain stays preserved in the audit log (deletable by Admin only).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadAll()}
+          className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* MLM Bonus Rate Configuration */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Percent className="w-4 h-4 text-amber-400" />
+            Chain Bonus Rates (%)
+          </h3>
+          <button
+            type="button"
+            onClick={() => void handleSaveRates()}
+            disabled={savingRates}
+            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+          >
+            {savingRates ? 'Saving...' : 'Save Bonus Rates'}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { key: 'adminToModeratorPct' as const, label: 'Moderator → Admin (%)', desc: 'Set by Admin for Moderators' },
+            { key: 'moderatorToEditorPct' as const, label: 'Editor → Moderator (%)', desc: 'Set by Moderator (or Admin)' },
+            { key: 'editorToUserPct' as const, label: 'User → Editor (%)', desc: 'Set by Editor (or Admin)' },
+            { key: 'userToUserPct' as const, label: 'User → User (%)', desc: 'Direct peer referral bonus' },
+          ].map((item) => (
+            <label key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5">
+              <span className="text-xs font-semibold text-slate-200 block">{item.label}</span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                step={0.1}
+                value={rates[item.key]}
+                onChange={(e) => setRates((p) => ({ ...p, [item.key]: Number(e.target.value) }))}
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sm font-mono font-bold text-emerald-300"
+              />
+              <span className="text-[10px] text-slate-500 block">{item.desc}</span>
+            </label>
+          ))}
+        </div>
+      </section>
+
+      {/* Link New Hierarchy Node (Admin Only) */}
+      {isAdmin && (
+        <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <UserPlus className="w-4 h-4 text-sky-400" />
+            Add / Link Hierarchy Node
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <input
+              type="text"
+              placeholder="Display Name"
+              value={linkForm.displayName}
+              onChange={(e) => setLinkForm((p) => ({ ...p, displayName: e.target.value }))}
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+            />
+            <input
+              type="email"
+              placeholder="Email (optional)"
+              value={linkForm.email}
+              onChange={(e) => setLinkForm((p) => ({ ...p, email: e.target.value }))}
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+            />
+            <input
+              type="text"
+              placeholder="Phone (optional)"
+              value={linkForm.phone}
+              onChange={(e) => setLinkForm((p) => ({ ...p, phone: e.target.value }))}
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+            />
+            <select
+              value={linkForm.role}
+              onChange={(e) =>
+                setLinkForm((p) => ({ ...p, role: e.target.value as 'MODERATOR' | 'EDITOR' | 'USER' }))
+              }
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+            >
+              <option value="MODERATOR">MODERATOR (under Admin)</option>
+              <option value="EDITOR">EDITOR (under Moderator)</option>
+              <option value="USER">USER (under Editor / User)</option>
+            </select>
+            <input
+              type="text"
+              placeholder="New Referral Code (e.g. EPMOD01)"
+              value={linkForm.referralCode}
+              onChange={(e) => setLinkForm((p) => ({ ...p, referralCode: e.target.value.toUpperCase() }))}
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+            />
+            <input
+              type="text"
+              placeholder="Direct Parent Code (e.g. EPADMIN01)"
+              value={linkForm.parentCode}
+              onChange={(e) => setLinkForm((p) => ({ ...p, parentCode: e.target.value.toUpperCase() }))}
+              className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleLinkNode()}
+            disabled={linking}
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+          >
+            {linking ? 'Linking...' : 'Link Node to Chain'}
+          </button>
+        </section>
+      )}
+
+      {/* Hierarchy Table */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+          <h3 className="text-sm font-bold text-white">Active Referral Hierarchy ({nodes.length})</h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-950 text-slate-400 uppercase text-[10px]">
+              <tr>
+                <th className="px-4 py-2.5">Member</th>
+                <th className="px-4 py-2.5">Role</th>
+                <th className="px-4 py-2.5">Own Code</th>
+                <th className="px-4 py-2.5">Direct Parent Code</th>
+                {isAdmin && <th className="px-4 py-2.5">Full Backend Chain</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {nodes.length === 0 ? (
+                <tr>
+                  <td colSpan={isAdmin ? 5 : 4} className="px-4 py-6 text-center text-slate-500">
+                    No hierarchy nodes found yet.
+                  </td>
+                </tr>
+              ) : (
+                nodes.map((n) => (
+                  <tr key={n.uid} className="hover:bg-slate-800/40">
+                    <td className="px-4 py-2.5 font-medium text-white">
+                      <div>{n.displayName}</div>
+                      {n.email && <div className="text-[10px] text-slate-400">{n.email}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-bold text-amber-300">{n.role}</td>
+                    <td className="px-4 py-2.5 font-mono text-emerald-300">{n.referralCode}</td>
+                    <td className="px-4 py-2.5 font-mono text-sky-300">{n.parentCode || 'ROOT'}</td>
+                    {isAdmin && (
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-300">
+                        {n.chainCodes.join(' → ')}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Referral Audit Log — Admin Delete ONLY */}
+      {isAdmin && (
+        <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-rose-400" />
+                Referral Chain Audit Log ({auditLogs.length})
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Preserves original full referral chain for every link and user-to-user referral. Only Admin can delete entries.
+              </p>
+            </div>
+            {auditLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleClearLogs()}
+                className="px-3 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700 text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear All
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-950 text-slate-400 uppercase text-[10px]">
+                <tr>
+                  <th className="px-4 py-2.5">Event</th>
+                  <th className="px-4 py-2.5">Target</th>
+                  <th className="px-4 py-2.5">Direct Parent</th>
+                  <th className="px-4 py-2.5">Preserved Chain</th>
+                  <th className="px-4 py-2.5">Note</th>
+                  <th className="px-4 py-2.5 text-right">Admin Delete</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                      No referral chain audit entries yet.
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((l) => (
+                    <tr key={l.logId} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-2.5 font-mono text-[10px] text-amber-300">{l.eventType}</td>
+                      <td className="px-4 py-2.5 text-white">{l.targetName} ({l.targetRole})</td>
+                      <td className="px-4 py-2.5 font-mono text-sky-300">{l.directParentCode || '—'}</td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-300">
+                        {l.fullChainCodes.length > 0 ? l.fullChainCodes.join(' → ') : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-400 max-w-xs truncate">{l.note}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteLog(l.logId)}
+                          className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800 text-rose-300 cursor-pointer"
+                          title="Delete audit entry (Admin only)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

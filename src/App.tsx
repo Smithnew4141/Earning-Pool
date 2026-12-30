@@ -17,6 +17,7 @@ import { HowToPlayModal } from './components/HowToPlayModal';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
 import { UserLiveChatView } from './components/SupportChatView';
+import { fetchPlatformAppearance } from './lib/platformApi';
 import { WalletView } from './components/WalletView';
 import { WinnersView } from './components/WinnersView';
 import {
@@ -345,10 +346,14 @@ function PlatformShell() {
       (err) => console.warn('Currencies read skipped:', err.message)
     );
     const uSlab = onSnapshot(
-      query(collection(db, 'slabConfigs'), limit(100)),
+      query(collection(db, 'slabConfigs'), limit(200)),
       (snap) => {
         if (!snap.empty) {
-          setSlabs(snap.docs.map((d) => d.data() as SlabConfig));
+          const remote = snap.docs.map((d) => d.data() as SlabConfig);
+          const merged = new Map<string, SlabConfig>();
+          for (const def of buildDefaultSlabs()) merged.set(def.slabId, def);
+          for (const s of remote) merged.set(s.slabId, s);
+          setSlabs(Array.from(merged.values()));
         }
       },
       (err) => console.warn('Slabs read skipped:', err.message)
@@ -1013,18 +1018,17 @@ function PlatformShell() {
         </>
       )}
 
-      {/* Toast Notification */}
+      {/* Centered Borderless Text Notification */}
       {notice && (
         <div
-          className={`fixed z-50 max-w-sm px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border shadow-2xl ${
-            !isBoard && userTab !== 'support'
-              ? 'bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 sm:left-6 sm:translate-x-0'
-              : 'bottom-4 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-5'
-          } ${
-            notice.kind === 'ok'
-              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
-              : 'bg-red-950/95 border-red-500/50 text-red-100'
+          role="status"
+          aria-live="polite"
+          className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[60] pointer-events-none select-none max-w-[84vw] sm:max-w-md px-3 text-center text-sm sm:text-base md:text-lg font-extrabold tracking-wide leading-snug ${
+            notice.kind === 'ok' ? 'text-[#FEF3C7]' : 'text-rose-300'
           }`}
+          style={{
+            textShadow: '0 2px 10px rgba(0,0,0,0.98), 0 0 22px rgba(0,0,0,0.95), 0 1px 2px rgba(0,0,0,1)',
+          }}
         >
           {notice.msg}
         </div>

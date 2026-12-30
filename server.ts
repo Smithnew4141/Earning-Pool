@@ -2554,6 +2554,1089 @@ async function createServer() {
     fs.createReadStream(filePath).pipe(res);
   });
 
+  // ---------------- PLATFORM DATA STORAGE HELPERS ----------------
+  const PLATFORM_DATA_DIR = path.resolve(__dirname, 'data');
+  const APPEARANCE_FILE = path.join(PLATFORM_DATA_DIR, 'platform-appearance.json');
+  const POLICIES_FILE = path.join(PLATFORM_DATA_DIR, 'policies.json');
+  const REFERRAL_MLM_FILE = path.join(PLATFORM_DATA_DIR, 'referral-mlm.json');
+  const MERCHANTS_FILE = path.join(PLATFORM_DATA_DIR, 'merchants.json');
+  const AUTH_ACCOUNTS_FILE = path.join(PLATFORM_DATA_DIR, 'auth-accounts.json');
+
+  function ensurePlatformDataDir(): void {
+    try {
+      fs.mkdirSync(PLATFORM_DATA_DIR, { recursive: true });
+    } catch {
+      // ignore if read-only
+    }
+  }
+
+  function readJsonFile<T>(filePath: string, fallback: T): T {
+    try {
+      if (fs.existsSync(filePath)) {
+        return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+      }
+    } catch {
+      // return fallback
+    }
+    return fallback;
+  }
+
+  function writeJsonFile(filePath: string, data: unknown): void {
+    ensurePlatformDataDir();
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  // ---------------- CUSTOM THEMES, MARGINS & ROLE TOGGLES ----------------
+  const DEFAULT_APPEARANCE = {
+    feltTheme: 'emerald' as 'emerald' | 'royal_blue' | 'crimson' | 'imperial_purple' | 'obsidian',
+    railTheme: 'walnut_gold' as 'walnut_gold' | 'obsidian_gold' | 'rose_gold' | 'platinum',
+    accentHex: '#EAB308',
+    boardBackgroundHex: '#060509',
+    outerRailPaddingPx: 18,
+    innerBezelPaddingPx: 6,
+    boardOuterMarginPx: 12,
+    buttonGapPx: 14,
+    buttonRowGapPx: 14,
+    bottomSafeMarginPx: 16,
+    roleToggles: {
+      adminCustomThemesEnabled: true,
+      editorPortalEnabled: true,
+      editorCanSetUserBonus: true,
+      moderatorPortalEnabled: true,
+      moderatorCanSetEditorBonus: true,
+      userCanReferUsers: true,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  const appearancePatchSchema = z.object({
+    feltTheme: z.enum(['emerald', 'royal_blue', 'crimson', 'imperial_purple', 'obsidian']).optional(),
+    railTheme: z.enum(['walnut_gold', 'obsidian_gold', 'rose_gold', 'platinum']).optional(),
+    accentHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    boardBackgroundHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    outerRailPaddingPx: z.number().min(8).max(36).optional(),
+    innerBezelPaddingPx: z.number().min(2).max(16).optional(),
+    boardOuterMarginPx: z.number().min(0).max(40).optional(),
+    buttonGapPx: z.number().min(6).max(32).optional(),
+    buttonRowGapPx: z.number().min(6).max(32).optional(),
+    bottomSafeMarginPx: z.number().min(6).max(48).optional(),
+    roleToggles: z
+      .object({
+        adminCustomThemesEnabled: z.boolean().optional(),
+        editorPortalEnabled: z.boolean().optional(),
+        editorCanSetUserBonus: z.boolean().optional(),
+        moderatorPortalEnabled: z.boolean().optional(),
+        moderatorCanSetEditorBonus: z.boolean().optional(),
+        userCanReferUsers: z.boolean().optional(),
+      })
+      .optional(),
+  });
+
+  app.get('/api/platform/appearance', (_req, res) => {
+    const saved = readJsonFile(APPEARANCE_FILE, DEFAULT_APPEARANCE);
+    res.json({
+      ...DEFAULT_APPEARANCE,
+      ...saved,
+      roleToggles: { ...DEFAULT_APPEARANCE.roleToggles, ...(saved.roleToggles || {}) },
+    });
+  });
+
+  app.post('/api/platform/appearance', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin authorization required to update themes and margins.' });
+      return;
+    }
+    const parsed = appearancePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid theme or margin values.' });
+      return;
+    }
+    const current = readJsonFile(APPEARANCE_FILE, DEFAULT_APPEARANCE);
+    const next = {
+      ...DEFAULT_APPEARANCE,
+      ...current,
+      ...parsed.data,
+      roleToggles: {
+        ...DEFAULT_APPEARANCE.roleToggles,
+        ...(current.roleToggles || {}),
+        ...(parsed.data.roleToggles || {}),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFile(APPEARANCE_FILE, next);
+    res.json(next);
+  });
+
+  // ---------------- ADMIN BACKEND LAYOUT & ELEMENT CUSTOMIZER ----------------
+  const ADMIN_LAYOUT_FILE = path.join(PLATFORM_DATA_DIR, 'admin-layout.json');
+  const DEFAULT_ADMIN_LAYOUT_SERVER = {
+    contentWidthPct: 96,
+    sidePaddingPx: 20,
+    sectionGapPx: 20,
+    navGapPx: 14,
+    navFontSizePx: 13,
+    cardRadiusPx: 12,
+    cardPaddingPx: 20,
+    fontScale: 1,
+    bgHex: '#0B1120',
+    headerBgHex: '#0F172A',
+    headerBorderHex: '#1E293B',
+    cardBgHex: '#0F172A',
+    textHex: '#F1F5F9',
+    accentHex: '#10B981',
+    elements: {} as Record<string, {
+      widthPct?: number;
+      paddingPx?: number;
+      borderRadiusPx?: number;
+      fontScale?: number;
+      bgHex?: string;
+      borderHex?: string;
+      textHex?: string;
+    }>,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const hexColorOpt = z.string().regex(/^#[0-9a-fA-F]{6}$/).optional();
+  const elementStyleSchema = z.object({
+    widthPct: z.number().min(30).max(100).optional(),
+    paddingPx: z.number().min(4).max(64).optional(),
+    borderRadiusPx: z.number().min(0).max(40).optional(),
+    fontScale: z.number().min(0.75).max(1.45).optional(),
+    bgHex: hexColorOpt,
+    borderHex: hexColorOpt,
+    textHex: hexColorOpt,
+  });
+
+  const adminLayoutSchema = z.object({
+    contentWidthPct: z.number().min(50).max(100).optional(),
+    sidePaddingPx: z.number().min(8).max(64).optional(),
+    sectionGapPx: z.number().min(8).max(56).optional(),
+    navGapPx: z.number().min(8).max(36).optional(),
+    navFontSizePx: z.number().min(11).max(18).optional(),
+    cardRadiusPx: z.number().min(0).max(32).optional(),
+    cardPaddingPx: z.number().min(8).max(48).optional(),
+    fontScale: z.number().min(0.85).max(1.25).optional(),
+    bgHex: hexColorOpt,
+    headerBgHex: hexColorOpt,
+    headerBorderHex: hexColorOpt,
+    cardBgHex: hexColorOpt,
+    textHex: hexColorOpt,
+    accentHex: hexColorOpt,
+    elements: z.record(z.string().max(80), elementStyleSchema).optional(),
+  });
+
+  app.get('/api/platform/admin-layout', (_req, res) => {
+    const saved = readJsonFile(ADMIN_LAYOUT_FILE, DEFAULT_ADMIN_LAYOUT_SERVER);
+    res.json({
+      ...DEFAULT_ADMIN_LAYOUT_SERVER,
+      ...saved,
+      elements: saved.elements && typeof saved.elements === 'object' ? saved.elements : {},
+    });
+  });
+
+  app.post('/api/platform/admin-layout', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin authorization required to save backend layout settings.' });
+      return;
+    }
+    const parsed = adminLayoutSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid admin layout configuration values.' });
+      return;
+    }
+    const current = readJsonFile(ADMIN_LAYOUT_FILE, DEFAULT_ADMIN_LAYOUT_SERVER);
+    const d = parsed.data;
+    const next = {
+      ...DEFAULT_ADMIN_LAYOUT_SERVER,
+      ...current,
+      ...d,
+      elements: d.elements !== undefined ? d.elements : current.elements || {},
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFile(ADMIN_LAYOUT_FILE, next);
+    res.json(next);
+  });
+
+  // ---------------- FORMAL GAME, PRIVACY & MERCHANT POLICIES ----------------
+  const DEFAULT_PLATFORM_POLICIES = {
+    gamePolicyTitle: 'Earning Pool Game Policy',
+    gamePolicyBody:
+      '1. Fair Draw Integrity: Every 6-seat pool table locks automatically once all seats are filled and uses a verifiable commit-reveal draw mechanism.\n2. Pool & Main Balance Separation: Players transfer funds (minimum $5) from Main Balance to Pool Balance before joining a slab table. Funds may be returned to Main Balance at any time when not locked in an active round.\n3. Account Eligibility: Every Moderator, Editor, and User account must register with a verified email address, valid phone number, and a password of at least 8 characters or digits.\n4. Referral Hierarchy & Audit Protection: Each role displays its direct parent referral code (Admin -> Moderator -> Editor -> User). User-to-user referrals preserve the complete upstream chain in the protected audit log, which only the Admin can delete.\n5. Responsible Participation: Duplicate accounts, collusion, or automated abuse will result in suspension and forfeiture of unverified bonuses.',
+    privacyPolicyBody:
+      'We collect only essential account details (username, email address, phone number, and optional payment/KYC records for merchants) to operate accounts, process deposits and withdrawals, verify password resets via 6-digit email codes, and maintain auditable referral chains. Personal information is protected server-side, never sold to third parties, and merchant records are retained for compliance and audit integrity even after an account is closed.',
+    merchantPolicyTitle: 'Game Merchant Policy',
+    merchantPolicyBody:
+      '1. Mandatory KYC & Approval: All Payment Merchants must complete identity verification (KYC) and agree to this policy before processing platform liquidity.\n2. Exclusive Admin Oversight: The Payment Merchant Dashboard is strictly operated by the platform Admin, who may add, verify, reject, reward, or remove merchant accounts.\n3. Account Closure & Data Retention: A merchant may request closure of their account at any time. Upon closure, trading privileges stop immediately, while personal and KYC information remains securely stored in the system for financial audit and dispute resolution.\n4. Rewards & Commissions: Merchant bonus percentages and flat rewards are configured solely by the Admin from the backend.',
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'SYSTEM',
+  };
+
+  const policiesPatchSchema = z.object({
+    gamePolicyTitle: z.string().trim().min(3).max(120).optional(),
+    gamePolicyBody: z.string().trim().min(10).max(12000).optional(),
+    privacyPolicyBody: z.string().trim().min(10).max(12000).optional(),
+    merchantPolicyTitle: z.string().trim().min(3).max(120).optional(),
+    merchantPolicyBody: z.string().trim().min(10).max(12000).optional(),
+  });
+
+  app.get('/api/platform/policies', (_req, res) => {
+    const saved = readJsonFile(POLICIES_FILE, DEFAULT_PLATFORM_POLICIES);
+    res.json({ ...DEFAULT_PLATFORM_POLICIES, ...saved });
+  });
+
+  app.post('/api/platform/policies', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin authorization required to edit policies.' });
+      return;
+    }
+    const parsed = policiesPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid policy content.' });
+      return;
+    }
+    const cur = readJsonFile(POLICIES_FILE, DEFAULT_PLATFORM_POLICIES);
+    const next = {
+      ...DEFAULT_PLATFORM_POLICIES,
+      ...cur,
+      ...parsed.data,
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email || caller.uid,
+    };
+    writeJsonFile(POLICIES_FILE, next);
+    res.json(next);
+  });
+
+  // ---------------- HIERARCHICAL MLM REFERRAL CHAIN & AUDIT LOGS ----------------
+  type MlmRole = 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+  interface MlmNode {
+    uid: string;
+    displayName: string;
+    email?: string;
+    phone?: string;
+    role: MlmRole;
+    referralCode: string;
+    parentUid: string;
+    parentCode: string;
+    parentRole: MlmRole | '';
+    chainCodes: string[];
+    chainUids: string[];
+    createdAt: string;
+  }
+  interface MlmAuditEntry {
+    logId: string;
+    eventType: 'ACCOUNT_LINKED' | 'USER_REFERRED' | 'BONUS_RATE_UPDATED' | 'ROLE_CREATED';
+    actorUid: string;
+    actorName: string;
+    actorRole: MlmRole;
+    targetUid: string;
+    targetName: string;
+    targetRole: MlmRole;
+    directParentCode: string;
+    fullChainCodes: string[];
+    note: string;
+    createdAt: string;
+  }
+  interface MlmStore {
+    rates: {
+      adminToModeratorPct: number;
+      moderatorToEditorPct: number;
+      editorToUserPct: number;
+      userToUserPct: number;
+      updatedByRole: 'ADMIN' | 'MODERATOR' | 'EDITOR';
+      updatedAt: string;
+    };
+    nodes: MlmNode[];
+    auditLogs: MlmAuditEntry[];
+  }
+
+  function makeDefaultMlmStore(): MlmStore {
+    const now = new Date().toISOString();
+    return {
+      rates: {
+        adminToModeratorPct: 3,
+        moderatorToEditorPct: 2,
+        editorToUserPct: 4,
+        userToUserPct: 5,
+        updatedByRole: 'ADMIN',
+        updatedAt: now,
+      },
+      nodes: [
+        {
+          uid: 'root_admin',
+          displayName: 'Platform Admin',
+          email: ADMIN_EMAIL,
+          role: 'ADMIN',
+          referralCode: 'EPADMIN01',
+          parentUid: '',
+          parentCode: '',
+          parentRole: '',
+          chainCodes: ['EPADMIN01'],
+          chainUids: ['root_admin'],
+          createdAt: now,
+        },
+      ],
+      auditLogs: [],
+    };
+  }
+
+  function loadMlmStore(): MlmStore {
+    const def = makeDefaultMlmStore();
+    const raw = readJsonFile<Partial<MlmStore>>(REFERRAL_MLM_FILE, def);
+    const nodes = Array.isArray(raw.nodes) && raw.nodes.length > 0 ? raw.nodes : def.nodes;
+    return {
+      rates: { ...def.rates, ...(raw.rates || {}) },
+      nodes,
+      auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+    };
+  }
+
+  function findCallerMlmRole(caller: VerifiedCaller, store: MlmStore): MlmRole {
+    if (caller.isAdmin) return 'ADMIN';
+    const match = store.nodes.find(
+      (n) => n.uid === caller.uid || (caller.email && n.email && n.email.toLowerCase() === caller.email.toLowerCase())
+    );
+    if (match) return match.role;
+    return 'USER';
+  }
+
+  app.get('/api/referral/config', (_req, res) => {
+    res.json(loadMlmStore().rates);
+  });
+
+  const referralRatesSchema = z.object({
+    adminToModeratorPct: z.number().min(0).max(50).optional(),
+    moderatorToEditorPct: z.number().min(0).max(50).optional(),
+    editorToUserPct: z.number().min(0).max(50).optional(),
+    userToUserPct: z.number().min(0).max(50).optional(),
+  });
+
+  app.post('/api/referral/config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const parsed = referralRatesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Rates must be numbers between 0 and 50.' });
+      return;
+    }
+    const store = loadMlmStore();
+    const role = findCallerMlmRole(caller, store);
+    if (role === 'USER') {
+      res.status(403).json({ error: 'Only Admin, Moderator, or Editor can update referral bonus rates.' });
+      return;
+    }
+    const d = parsed.data;
+    if (role === 'ADMIN') {
+      if (d.adminToModeratorPct !== undefined) store.rates.adminToModeratorPct = d.adminToModeratorPct;
+      if (d.moderatorToEditorPct !== undefined) store.rates.moderatorToEditorPct = d.moderatorToEditorPct;
+      if (d.editorToUserPct !== undefined) store.rates.editorToUserPct = d.editorToUserPct;
+      if (d.userToUserPct !== undefined) store.rates.userToUserPct = d.userToUserPct;
+      store.rates.updatedByRole = 'ADMIN';
+    } else if (role === 'MODERATOR') {
+      if (d.moderatorToEditorPct === undefined) {
+        res.status(403).json({ error: 'Moderators can only configure Editor bonus rates.' });
+        return;
+      }
+      store.rates.moderatorToEditorPct = d.moderatorToEditorPct;
+      store.rates.updatedByRole = 'MODERATOR';
+    } else if (role === 'EDITOR') {
+      if (d.editorToUserPct === undefined) {
+        res.status(403).json({ error: 'Editors can only configure User bonus rates.' });
+        return;
+      }
+      store.rates.editorToUserPct = d.editorToUserPct;
+      store.rates.updatedByRole = 'EDITOR';
+    }
+    const now = new Date().toISOString();
+    store.rates.updatedAt = now;
+    store.auditLogs.unshift({
+      logId: `reflog_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      eventType: 'BONUS_RATE_UPDATED',
+      actorUid: caller.uid,
+      actorName: caller.email || caller.uid,
+      actorRole: role,
+      targetUid: 'rates',
+      targetName: `${role} Bonus Config`,
+      targetRole: role,
+      directParentCode: '',
+      fullChainCodes: [],
+      note: `Updated rates: Admin→Mod ${store.rates.adminToModeratorPct}%, Mod→Ed ${store.rates.moderatorToEditorPct}%, Ed→User ${store.rates.editorToUserPct}%, User→User ${store.rates.userToUserPct}%`,
+      createdAt: now,
+    });
+    writeJsonFile(REFERRAL_MLM_FILE, store);
+    res.json(store.rates);
+  });
+
+  app.get('/api/referral/chain', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const store = loadMlmStore();
+    const role = findCallerMlmRole(caller, store);
+    const myNode =
+      store.nodes.find(
+        (n) => n.uid === caller.uid || (caller.email && n.email && n.email.toLowerCase() === caller.email.toLowerCase())
+      ) || null;
+    if (role === 'ADMIN') {
+      res.json({ role, nodes: store.nodes, myNode });
+      return;
+    }
+    // Non-admin callers only see their direct parentCode — never full chain or other users' PII
+    const safeMyNode = myNode
+      ? {
+          ...myNode,
+          chainCodes: myNode.parentCode ? [myNode.parentCode, myNode.referralCode] : [myNode.referralCode],
+          chainUids: myNode.parentUid ? [myNode.parentUid, myNode.uid] : [myNode.uid],
+        }
+      : null;
+    res.json({ role, nodes: safeMyNode ? [safeMyNode] : [], myNode: safeMyNode });
+  });
+
+  const linkReferralSchema = z.object({
+    uid: z.string().trim().min(2).max(128),
+    displayName: z.string().trim().min(1).max(80),
+    email: z.string().trim().toLowerCase().email().max(254).optional(),
+    phone: z.string().trim().min(6).max(32).optional(),
+    role: z.enum(['ADMIN', 'MODERATOR', 'EDITOR', 'USER']).default('USER'),
+    referralCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9_-]{3,24}$/),
+    parentCode: z.string().trim().toUpperCase().max(24).optional(),
+  });
+
+  function linkNodeIntoMlm(
+    store: MlmStore,
+    input: {
+      uid: string;
+      displayName: string;
+      email?: string;
+      phone?: string;
+      role: MlmRole;
+      referralCode: string;
+      parentCode?: string;
+    },
+    actor: { uid: string; name: string; role: MlmRole }
+  ): MlmNode {
+    const now = new Date().toISOString();
+    const cleanCode = input.referralCode.toUpperCase();
+    const requestedParentCode = (input.parentCode || '').trim().toUpperCase();
+    let parent: MlmNode | undefined;
+
+    if (requestedParentCode) {
+      parent = store.nodes.find((n) => n.referralCode.toUpperCase() === requestedParentCode);
+    }
+    if (!parent && input.role !== 'ADMIN') {
+      if (input.role === 'MODERATOR') parent = store.nodes.find((n) => n.role === 'ADMIN');
+      else if (input.role === 'EDITOR')
+        parent = store.nodes.find((n) => n.role === 'MODERATOR') || store.nodes.find((n) => n.role === 'ADMIN');
+      else
+        parent =
+          store.nodes.find((n) => n.role === 'EDITOR') ||
+          store.nodes.find((n) => n.role === 'MODERATOR') ||
+          store.nodes.find((n) => n.role === 'ADMIN');
+    }
+
+    const chainCodes = parent ? [...parent.chainCodes, cleanCode] : [cleanCode];
+    const chainUids = parent ? [...parent.chainUids, input.uid] : [input.uid];
+    const node: MlmNode = {
+      uid: input.uid,
+      displayName: input.displayName,
+      ...(input.email ? { email: input.email } : {}),
+      ...(input.phone ? { phone: input.phone } : {}),
+      role: input.role,
+      referralCode: cleanCode,
+      parentUid: parent?.uid || '',
+      parentCode: parent?.referralCode || '',
+      parentRole: parent?.role || '',
+      chainCodes,
+      chainUids,
+      createdAt: now,
+    };
+
+    const existingIdx = store.nodes.findIndex((n) => n.uid === input.uid);
+    if (existingIdx >= 0) store.nodes[existingIdx] = node;
+    else store.nodes.unshift(node);
+
+    const eventType: MlmAuditEntry['eventType'] =
+      parent?.role === 'USER' && input.role === 'USER'
+        ? 'USER_REFERRED'
+        : actor.role === 'ADMIN'
+        ? 'ROLE_CREATED'
+        : 'ACCOUNT_LINKED';
+    store.auditLogs.unshift({
+      logId: `reflog_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      eventType,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorRole: actor.role,
+      targetUid: node.uid,
+      targetName: node.displayName,
+      targetRole: node.role,
+      directParentCode: node.parentCode,
+      fullChainCodes: node.chainCodes,
+      note:
+        eventType === 'USER_REFERRED'
+          ? `User referred by ${node.parentCode}; original chain preserved in audit log.`
+          : `Linked ${node.role} (${node.referralCode}) under ${node.parentCode || 'ROOT'}.`,
+      createdAt: now,
+    });
+    return node;
+  }
+
+  app.post('/api/referral/link', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const parsed = linkReferralSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid referral link payload.' });
+      return;
+    }
+    const store = loadMlmStore();
+    const callerRole = findCallerMlmRole(caller, store);
+    if (!caller.isAdmin && (parsed.data.uid !== caller.uid || parsed.data.role !== 'USER')) {
+      res.status(403).json({ error: 'Only Admin can assign roles or link other accounts.' });
+      return;
+    }
+    const node = linkNodeIntoMlm(store, parsed.data, {
+      uid: caller.uid,
+      name: caller.email || caller.uid,
+      role: callerRole,
+    });
+    writeJsonFile(REFERRAL_MLM_FILE, store);
+    res.json({ node });
+  });
+
+  app.get('/api/referral/audit-logs', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required to view referral chain audit logs.' });
+      return;
+    }
+    res.json({ logs: loadMlmStore().auditLogs });
+  });
+
+  app.delete('/api/referral/audit-logs/:logId', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can delete audit log entries.' });
+      return;
+    }
+    const logId = String(req.params.logId || '');
+    const store = loadMlmStore();
+    const before = store.auditLogs.length;
+    store.auditLogs = store.auditLogs.filter((l) => l.logId !== logId);
+    if (store.auditLogs.length === before) {
+      res.status(404).json({ error: 'Audit log entry not found.' });
+      return;
+    }
+    writeJsonFile(REFERRAL_MLM_FILE, store);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/referral/audit-logs', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can clear audit logs.' });
+      return;
+    }
+    const store = loadMlmStore();
+    store.auditLogs = [];
+    writeJsonFile(REFERRAL_MLM_FILE, store);
+    res.json({ ok: true });
+  });
+
+  // ---------------- ADMIN-EXCLUSIVE PAYMENT MERCHANT DASHBOARD ----------------
+  interface ServerMerchantRecord {
+    merchantId: string;
+    fullName: string;
+    businessName: string;
+    email: string;
+    phone: string;
+    country: string;
+    kycDocType: 'NATIONAL_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'BUSINESS_REG';
+    kycDocNumber: string;
+    kycStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
+    agreedToMerchantPolicy: boolean;
+    status: 'ACTIVE' | 'CLOSED' | 'REMOVED';
+    commissionBonusPct: number;
+    flatRewardMinor: number;
+    totalRewardsEarnedMinor: number;
+    retainedPersonalData: boolean;
+    closedAt?: string;
+    closedBy?: string;
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+  interface MerchantStore {
+    config: {
+      defaultCommissionPct: number;
+      defaultFlatRewardMinor: number;
+      kycRequired: boolean;
+      updatedAt: string;
+    };
+    merchants: ServerMerchantRecord[];
+  }
+
+  function loadMerchantStore(): MerchantStore {
+    const def: MerchantStore = {
+      config: {
+        defaultCommissionPct: 1.5,
+        defaultFlatRewardMinor: 500,
+        kycRequired: true,
+        updatedAt: new Date().toISOString(),
+      },
+      merchants: [],
+    };
+    const raw = readJsonFile<Partial<MerchantStore>>(MERCHANTS_FILE, def);
+    return {
+      config: { ...def.config, ...(raw.config || {}) },
+      merchants: Array.isArray(raw.merchants) ? raw.merchants : [],
+    };
+  }
+
+  const createMerchantSchema = z.object({
+    fullName: z.string().trim().min(2).max(120),
+    businessName: z.string().trim().min(2).max(140),
+    email: emailSchema,
+    phone: z.string().trim().min(6).max(32),
+    country: z.string().trim().min(2).max(80),
+    kycDocType: z.enum(['NATIONAL_ID', 'PASSPORT', 'DRIVING_LICENSE', 'BUSINESS_REG']),
+    kycDocNumber: z.string().trim().min(4).max(80),
+    agreedToMerchantPolicy: z.boolean().refine((v) => v === true, 'Merchant must agree to the Game Merchant Policy.'),
+    commissionBonusPct: z.number().min(0).max(50).optional(),
+    flatRewardMinor: z.number().min(0).max(10_000_000).optional(),
+    notes: z.string().trim().max(500).optional(),
+  });
+
+  const patchMerchantSchema = z.object({
+    kycStatus: z.enum(['PENDING', 'VERIFIED', 'REJECTED']).optional(),
+    status: z.enum(['ACTIVE', 'CLOSED', 'REMOVED']).optional(),
+    commissionBonusPct: z.number().min(0).max(50).optional(),
+    flatRewardMinor: z.number().min(0).max(10_000_000).optional(),
+    totalRewardsEarnedMinor: z.number().min(0).max(100_000_000).optional(),
+    notes: z.string().trim().max(500).optional(),
+  });
+
+  app.get('/api/merchants', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Payment Merchant Dashboard is accessible to Admin only.' });
+      return;
+    }
+    res.json(loadMerchantStore());
+  });
+
+  app.post('/api/merchants', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can add payment merchants.' });
+      return;
+    }
+    const parsed = createMerchantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid merchant KYC data.' });
+      return;
+    }
+    const store = loadMerchantStore();
+    const now = new Date().toISOString();
+    const d = parsed.data;
+    const merchant: ServerMerchantRecord = {
+      merchantId: `mrc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      fullName: d.fullName,
+      businessName: d.businessName,
+      email: d.email,
+      phone: d.phone,
+      country: d.country,
+      kycDocType: d.kycDocType,
+      kycDocNumber: d.kycDocNumber,
+      kycStatus: 'PENDING',
+      agreedToMerchantPolicy: true,
+      status: 'ACTIVE',
+      commissionBonusPct: d.commissionBonusPct ?? store.config.defaultCommissionPct,
+      flatRewardMinor: d.flatRewardMinor ?? store.config.defaultFlatRewardMinor,
+      totalRewardsEarnedMinor: 0,
+      retainedPersonalData: true,
+      ...(d.notes ? { notes: d.notes } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.merchants.unshift(merchant);
+    writeJsonFile(MERCHANTS_FILE, store);
+    res.status(201).json({ merchant });
+  });
+
+  app.post('/api/merchants/config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can configure merchant rewards.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        defaultCommissionPct: z.number().min(0).max(50).optional(),
+        defaultFlatRewardMinor: z.number().min(0).max(10_000_000).optional(),
+        kycRequired: z.boolean().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid merchant reward configuration.' });
+      return;
+    }
+    const store = loadMerchantStore();
+    store.config = {
+      ...store.config,
+      ...parsed.data,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFile(MERCHANTS_FILE, store);
+    res.json({ config: store.config });
+  });
+
+  app.patch('/api/merchants/:merchantId', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can modify merchant accounts.' });
+      return;
+    }
+    const parsed = patchMerchantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid merchant update payload.' });
+      return;
+    }
+    const store = loadMerchantStore();
+    const target = store.merchants.find((m) => m.merchantId === req.params.merchantId);
+    if (!target) {
+      res.status(404).json({ error: 'Merchant not found.' });
+      return;
+    }
+    Object.assign(target, parsed.data, {
+      retainedPersonalData: true,
+      updatedAt: new Date().toISOString(),
+    });
+    if (parsed.data.status === 'CLOSED') {
+      target.closedAt = new Date().toISOString();
+      target.closedBy = caller.email || caller.uid;
+    }
+    writeJsonFile(MERCHANTS_FILE, store);
+    res.json({ merchant: target });
+  });
+
+  app.post('/api/merchants/:merchantId/close', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const store = loadMerchantStore();
+    const target = store.merchants.find((m) => m.merchantId === req.params.merchantId);
+    if (!target) {
+      res.status(404).json({ error: 'Merchant not found.' });
+      return;
+    }
+    if (!caller.isAdmin && caller.email.toLowerCase() !== target.email.toLowerCase()) {
+      res.status(403).json({ error: 'Not authorized to close this merchant account.' });
+      return;
+    }
+    // Personal & KYC information intentionally retained for compliance and audit integrity
+    target.status = 'CLOSED';
+    target.retainedPersonalData = true;
+    target.closedAt = new Date().toISOString();
+    target.closedBy = caller.email || caller.uid;
+    target.updatedAt = target.closedAt;
+    writeJsonFile(MERCHANTS_FILE, store);
+    res.json({ merchant: target });
+  });
+
+  app.delete('/api/merchants/:merchantId', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can remove merchant accounts.' });
+      return;
+    }
+    const store = loadMerchantStore();
+    const before = store.merchants.length;
+    store.merchants = store.merchants.filter((m) => m.merchantId !== req.params.merchantId);
+    if (store.merchants.length === before) {
+      res.status(404).json({ error: 'Merchant not found.' });
+      return;
+    }
+    writeJsonFile(MERCHANTS_FILE, store);
+    res.json({ ok: true });
+  });
+
+  // ---------------- ACCOUNT REGISTRATION (EMAIL+PHONE+PW>=8) & 6-DIGIT PASSWORD RESET ----------------
+  interface StoredAccount {
+    uid: string;
+    email: string;
+    phone: string;
+    displayName: string;
+    role: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+    referralCode: string;
+    parentCode: string;
+    password: ScryptPasswordRecord;
+    createdAt: string;
+    updatedAt: string;
+  }
+  interface ResetChallenge {
+    email: string;
+    codeHash: string;
+    expiresAtMs: number;
+    attempts: number;
+    resetTokenHash?: string;
+    resetExpiresAtMs?: number;
+  }
+  const passwordResetChallenges = new Map<string, ResetChallenge>();
+
+  function loadAccounts(): StoredAccount[] {
+    const raw = readJsonFile<{ accounts?: StoredAccount[] }>(AUTH_ACCOUNTS_FILE, { accounts: [] });
+    return Array.isArray(raw.accounts) ? raw.accounts : [];
+  }
+
+  function saveAccounts(accounts: StoredAccount[]): void {
+    writeJsonFile(AUTH_ACCOUNTS_FILE, { accounts });
+  }
+
+  const registerAccountSchema = z.object({
+    email: emailSchema,
+    phone: z.string().trim().regex(/^\+?[0-9\-\s()]{7,24}$/, 'Enter a valid phone number.'),
+    password: z.string().min(8, 'Password must be at least 8 characters or digits.').max(128),
+    displayName: z.string().trim().min(1).max(80).optional(),
+    role: z.enum(['USER', 'EDITOR', 'MODERATOR']).optional(),
+    parentCode: z.string().trim().toUpperCase().max(24).optional(),
+  });
+
+  app.post('/api/auth/account/register', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`acct_reg:${ip}`, 15, 10 * 60_000)) {
+      res.status(429).json({ error: 'Too many registration attempts. Please try again later.' });
+      return;
+    }
+    const parsed = registerAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration details.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    const requestedRole = parsed.data.role || 'USER';
+    if (requestedRole !== 'USER' && (!caller || !caller.isAdmin)) {
+      res.status(403).json({ error: 'Only Admin can create Moderator or Editor accounts.' });
+      return;
+    }
+    const accounts = loadAccounts();
+    const existing = accounts.find((a) => a.email === parsed.data.email);
+    const now = new Date().toISOString();
+    const uid = existing?.uid || `usr_${crypto.randomBytes(8).toString('hex')}`;
+    const displayName = parsed.data.displayName || parsed.data.email.split('@')[0];
+    const referralCode = existing?.referralCode || `EP${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    const mlmStore = loadMlmStore();
+    const node = linkNodeIntoMlm(
+      mlmStore,
+      {
+        uid,
+        displayName,
+        email: parsed.data.email,
+        phone: parsed.data.phone,
+        role: requestedRole,
+        referralCode,
+        parentCode: parsed.data.parentCode,
+      },
+      {
+        uid: caller?.uid || uid,
+        name: caller?.email || displayName,
+        role: caller?.isAdmin ? 'ADMIN' : requestedRole,
+      }
+    );
+    writeJsonFile(REFERRAL_MLM_FILE, mlmStore);
+
+    const acct: StoredAccount = {
+      uid,
+      email: parsed.data.email,
+      phone: parsed.data.phone,
+      displayName,
+      role: requestedRole,
+      referralCode,
+      parentCode: node.parentCode,
+      password: hashPasswordScrypt(parsed.data.password),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    if (existing) {
+      const idx = accounts.findIndex((a) => a.email === parsed.data.email);
+      accounts[idx] = acct;
+    } else {
+      accounts.push(acct);
+    }
+    saveAccounts(accounts);
+
+    const sealed = sealAuthToken({
+      uid: acct.uid,
+      email: acct.email,
+      displayName: acct.displayName,
+      role: 'USER',
+    });
+
+    res.status(existing ? 200 : 201).json({
+      ok: true,
+      uid: acct.uid,
+      referralCode: acct.referralCode,
+      parentCode: acct.parentCode,
+      role: acct.role,
+      token: sealed.token,
+      expiresAtMs: sealed.expiresAtMs,
+    });
+  });
+
+  app.post('/api/auth/password/forgot', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`pw_forgot:${ip}`, 8, 15 * 60_000)) {
+      res.status(429).json({ error: 'Too many password reset requests. Please wait before retrying.' });
+      return;
+    }
+    const parsed = z.object({ email: emailSchema }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const email = parsed.data.email;
+    const code = String(crypto.randomInt(100000, 999999));
+    const codeHash = crypto.createHash('sha256').update(`${email}:${code}`).digest('hex');
+    passwordResetChallenges.set(email, {
+      email,
+      codeHash,
+      expiresAtMs: Date.now() + 10 * 60_000,
+      attempts: 0,
+    });
+
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const fromEmail = process.env.AUTH_FROM_EMAIL?.trim() || 'no-reply@earningpool.app';
+    if (!resendKey) {
+      res.status(503).json({
+        ok: false,
+        needsConfig: true,
+        error: 'Email delivery is not configured yet (RESEND_API_KEY missing in Secrets). Use the Firebase reset link option below.',
+      });
+      return;
+    }
+
+    try {
+      const mailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [email],
+          subject: 'Your Earning Pool Password Reset Code',
+          text: `Your 6-digit password reset code is: ${code}. This code expires in 10 minutes.`,
+        }),
+      });
+      if (!mailRes.ok) {
+        res.status(502).json({ ok: false, error: 'Could not send reset email right now. Please try again.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        emailSent: true,
+        message: 'If an account exists for that email, a 6-digit reset code has been sent.',
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Email service error while sending reset code.' });
+    }
+  });
+
+  app.post('/api/auth/password/verify-code', (req, res) => {
+    const parsed = verifyOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code.' });
+      return;
+    }
+    const { email, code } = parsed.data;
+    const ch = passwordResetChallenges.get(email);
+    if (!ch || Date.now() > ch.expiresAtMs) {
+      passwordResetChallenges.delete(email);
+      res.status(400).json({ error: 'Reset code expired or not requested. Request a new 6-digit code.' });
+      return;
+    }
+    ch.attempts += 1;
+    if (ch.attempts > 5) {
+      passwordResetChallenges.delete(email);
+      res.status(429).json({ error: 'Too many invalid attempts. Request a new 6-digit code.' });
+      return;
+    }
+    const expectedHash = crypto.createHash('sha256').update(`${email}:${code}`).digest('hex');
+    if (!safeEqualHex(expectedHash, ch.codeHash)) {
+      res.status(400).json({ error: 'Incorrect 6-digit verification code.' });
+      return;
+    }
+    const resetToken = crypto.randomBytes(24).toString('hex');
+    ch.resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+    ch.resetExpiresAtMs = Date.now() + 10 * 60_000;
+    passwordResetChallenges.set(email, ch);
+    res.json({ ok: true, resetToken });
+  });
+
+  app.post('/api/auth/password/reset', (req, res) => {
+    const parsed = z
+      .object({
+        email: emailSchema,
+        resetToken: z.string().min(20).max(128),
+        newPassword: z.string().min(8, 'New password must be at least 8 characters or digits.').max(128),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password reset request.' });
+      return;
+    }
+    const { email, resetToken, newPassword } = parsed.data;
+    const ch = passwordResetChallenges.get(email);
+    if (!ch || !ch.resetTokenHash || !ch.resetExpiresAtMs || Date.now() > ch.resetExpiresAtMs) {
+      passwordResetChallenges.delete(email);
+      res.status(400).json({ error: 'Reset session expired. Please verify a new 6-digit code.' });
+      return;
+    }
+    const providedHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+    if (!safeEqualHex(providedHash, ch.resetTokenHash)) {
+      res.status(403).json({ error: 'Invalid reset token.' });
+      return;
+    }
+    const accounts = loadAccounts();
+    const acct = accounts.find((a) => a.email === email);
+    if (acct) {
+      acct.password = hashPasswordScrypt(newPassword);
+      acct.updatedAt = new Date().toISOString();
+      saveAccounts(accounts);
+    } else {
+      const now = new Date().toISOString();
+      accounts.push({
+        uid: `usr_${crypto.randomBytes(8).toString('hex')}`,
+        email,
+        phone: '',
+        displayName: email.split('@')[0],
+        role: 'USER',
+        referralCode: `EP${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        parentCode: '',
+        password: hashPasswordScrypt(newPassword),
+        createdAt: now,
+        updatedAt: now,
+      });
+      saveAccounts(accounts);
+    }
+    passwordResetChallenges.delete(email);
+    res.json({ ok: true, message: 'Password updated successfully. You can now sign in with your new password.' });
+  });
+
   // Unknown API route handler
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });

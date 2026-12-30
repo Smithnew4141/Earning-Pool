@@ -1,7 +1,7 @@
 import type { CurrencyCode, CurrencyConfig, SlabConfig, SystemFlags, TreasuryReserve } from '../types/platform';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'hidden25soul@gmail.com';
-export const SLAB_NUMBERS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const;
+export const SLAB_NUMBERS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200] as const;
 export const POOL_SEATS = 6;
 
 export const CURRENCY_ORDER: CurrencyCode[] = ['USD', 'EUR', 'GBP', 'INR', 'BRL', 'BDT', 'RUB', 'USDT'];
