@@ -496,5 +496,112 @@ export interface ReceivedSmsPaymentRecord {
   receivedAt: string;
 }
 
+export type AudioSlotKey =
+  | 'backgroundMusic'
+  | 'uiClick'
+  | 'joinSeat'
+  | 'roundLock'
+  | 'countdown'
+  | 'spinStart'
+  | 'winnerAnnouncement'
+  | 'winnerFanfare'
+  | 'otherWinner'
+  | 'coinsFly'
+  | 'coinsArrive'
+  | 'newRound';
 
+export interface AudioSlotConfig {
+  slot: AudioSlotKey;
+  url: string;
+  fileName?: string;
+  mimeType?: string;
+  volume: number; // 0..1
+  enabled: boolean;
+  loop: boolean;
+  updatedAt: string;
+}
 
+export interface AudioGlobalConfig {
+  slots: Record<AudioSlotKey, AudioSlotConfig>;
+  updatedAt: string;
+}
+
+export const AUDIO_SLOT_META: ReadonlyArray<{
+  key: AudioSlotKey;
+  label: string;
+  description: string;
+  group: 'background' | 'effects';
+}> = [
+  {
+    key: 'backgroundMusic',
+    label: 'Background Music',
+    description: 'Looping lobby & game table ambient soundtrack',
+    group: 'background',
+  },
+  {
+    key: 'uiClick',
+    label: 'Button Click',
+    description: 'Menu, navigation, and button tap sound',
+    group: 'effects',
+  },
+  {
+    key: 'joinSeat',
+    label: 'Join Seat / Pool',
+    description: 'Plays when a player sits at the table',
+    group: 'effects',
+  },
+  {
+    key: 'roundLock',
+    label: 'Round Lock (6/6)',
+    description: 'Plays when all 6 seats fill and countdown starts',
+    group: 'effects',
+  },
+  {
+    key: 'countdown',
+    label: 'Countdown Timer',
+    description: 'Tick/bell sound during draw & fill countdowns',
+    group: 'effects',
+  },
+  {
+    key: 'spinStart',
+    label: 'Winner Spin',
+    description: 'Plays as the spotlight cycles across seats',
+    group: 'effects',
+  },
+  {
+    key: 'winnerAnnouncement',
+    label: 'Winner Announcement',
+    description: 'Plays when the winning player banner appears',
+    group: 'effects',
+  },
+  {
+    key: 'winnerFanfare',
+    label: 'You Won Fanfare',
+    description: 'Celebration track when the current user wins',
+    group: 'effects',
+  },
+  {
+    key: 'otherWinner',
+    label: 'Other Winner Sound',
+    description: 'Chord played when another player wins the round',
+    group: 'effects',
+  },
+  {
+    key: 'coinsFly',
+    label: 'Coins Flying',
+    description: 'Plays while prize coins fly to the winner seat',
+    group: 'effects',
+  },
+  {
+    key: 'coinsArrive',
+    label: 'Coins Arrival',
+    description: 'Plays when prize coins land on the winner',
+    group: 'effects',
+  },
+  {
+    key: 'newRound',
+    label: 'New Round / Next Table',
+    description: 'Plays when advancing to the next table cycle',
+    group: 'effects',
+  },
+];

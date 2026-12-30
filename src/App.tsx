@@ -3,6 +3,7 @@ import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, ty
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
+  fetchGlobalAudioConfig,
   isSoundMuted,
   sfxClick,
   stopBackgroundAmbience,
@@ -253,6 +254,7 @@ function PlatformShell() {
 
   useEffect(() => {
     preloadGoogleTranslate();
+    void fetchGlobalAudioConfig();
   }, []);
 
   useEffect(() => {

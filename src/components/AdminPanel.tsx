@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, ShieldCheck, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import { AdminLoginPage } from './AdminLoginPage';
+import { AdminMusicPanel } from './AdminMusicPanel';
 import { ConfigurationBarsPanel } from './ConfigurationBarsPanel';
 import { DepositAutomationAdminPanel } from './DepositAutomationAdminPanel';
 import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
@@ -68,7 +69,7 @@ import {
   type WithdrawalRecord,
 } from '../types/platform';
 
-export type AdminTab = 'treasury' | 'deposits' | 'withdrawals' | 'telemetry' | 'support' | 'config' | 'qa';
+export type AdminTab = 'treasury' | 'deposits' | 'withdrawals' | 'telemetry' | 'support' | 'music' | 'config' | 'qa';
 
 interface AdminPanelProps {
   isAdmin: boolean;
@@ -127,6 +128,7 @@ export function AdminPanel({
       { id: 'withdrawals', label: 'Withdrawal Maintenance', perm: 'manage_withdrawals' },
       { id: 'telemetry', label: 'Users & Credits', perm: 'manage_users' },
       { id: 'support', label: 'Live Chat', perm: 'manage_support' },
+      { id: 'music', label: 'Custom Music', perm: 'manage_config' },
       { id: 'config', label: 'Configuration', perm: 'manage_config' },
       { id: 'qa', label: 'QA Suite', perm: 'manage_qa' },
     ];
@@ -1863,6 +1865,16 @@ export function AdminPanel({
             onToggleCurrencyWithdrawals={(cur) => handleToggleCurrencyFlag(cur, 'withdrawalsEnabled')}
             onOpenConfig={() => setTab('config')}
             onRefresh={loadAdminData}
+            onNotify={onNotify}
+          />
+        )}
+
+        {/* TAB: CUSTOM MUSIC INTEGRATION */}
+        {tab === 'music' && (
+          <AdminMusicPanel
+            isAdmin={isAdmin}
+            adminEmailSessionActive={adminEmailSessionActive}
+            adminSessionToken={adminSessionToken}
             onNotify={onNotify}
           />
         )}

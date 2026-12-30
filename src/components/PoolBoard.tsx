@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ChevronRight, Crown, Play, Plus, Wallet as WalletIcon, X } from 'lucide-react';
+import { ChevronRight, Crown, Play, Plus, Wallet as WalletIcon, X } from 'lucide-react';
 import {
   sfxAnnouncement,
   sfxCoinsArrive,
@@ -218,8 +218,6 @@ export function PoolBoard({
   onClearFastForward,
   onNotify,
   hasRealDeposit = false,
-  onOpenHowToPlay,
-  onGoToDeposit,
 }: PoolBoardProps) {
   const currencySlabs = useMemo(
     () => slabs.filter((s) => s.currency === currency).sort((a, b) => a.slabNumber - b.slabNumber),
@@ -937,34 +935,6 @@ export function PoolBoard({
         backgroundSize: '100% 100%, 20px 20px',
       }}
     >
-      {/* DEMO PLAYGROUND BANNER (visible until first real deposit unlocks live play) */}
-      {!hasRealDeposit && (
-        <div className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0D0B12]/92 border border-[#C5912C]/55 shadow-xl backdrop-blur-md max-w-[94vw]">
-          <span className="text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-[#FDE08D] whitespace-nowrap">
-            Demo Playground
-          </span>
-          {onOpenHowToPlay && (
-            <button
-              type="button"
-              onClick={onOpenHowToPlay}
-              className="px-2.5 py-1 rounded-full bg-[#1C1E28] hover:bg-[#272A38] border border-slate-700 text-[10px] sm:text-[11px] font-bold text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <BookOpen className="w-3 h-3 text-[#FDE047]" />
-              <span>How to Play</span>
-            </button>
-          )}
-          {onGoToDeposit && (
-            <button
-              type="button"
-              onClick={onGoToDeposit}
-              className="px-2.5 py-1 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[10px] sm:text-[11px] font-black text-slate-950 cursor-pointer whitespace-nowrap"
-            >
-              Deposit to Play Live
-            </button>
-          )}
-        </div>
-      )}
-
       {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — SHIFTED UP FOR CLEAN BOTTOM CONTROL CLEARANCE */}
       <div className="relative w-full max-w-[1160px] h-full max-h-[560px] mx-auto my-auto">
         {/* Soft Under-Table Ambient Shadow & Glow */}
@@ -1330,12 +1300,15 @@ export function PoolBoard({
         })()}
       </div>
 
-      {/* BOTTOM-LEFT: ICON + LIVE USER BALANCE (NO "BALANCE" WORD) */}
-      <div className="fixed bottom-2 left-2.5 sm:bottom-3 sm:left-4 z-40">
+      {/* UNIFIED CENTERED BOTTOM DOCK: Main Balance · [Add to Pool: Table # | Slab | Next Table] · Play */}
+      <div className="fixed bottom-2.5 sm:bottom-3.5 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center max-w-[98vw]">
+        {/* Quick Balance Top-Up Popover */}
         {showBalancePicker && (
-          <div className="mb-2 w-[216px] sm:w-[244px] bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/60 rounded-2xl p-2.5 shadow-2xl space-y-2">
+          <div className="mb-2.5 w-[236px] sm:w-[264px] bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/65 rounded-2xl p-3 shadow-2xl space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-[#FDE08D]">{currency}</span>
+              <span className="text-[11px] font-bold text-[#FDE08D] uppercase tracking-wider">
+                Main Balance ({currency})
+              </span>
               <button
                 type="button"
                 onClick={() => setShowBalancePicker(false)}
@@ -1345,14 +1318,14 @@ export function PoolBoard({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-4 gap-1.5">
               {quickAddAmounts.map((amt) => (
                 <button
                   key={amt}
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void handleSubmitAddBalance(amt)}
-                  className="py-1 rounded-lg bg-[#1A1B24] hover:bg-[#262735] border border-[#C5912C]/35 text-[10px] font-bold text-white cursor-pointer disabled:opacity-50"
+                  className="py-1.5 rounded-lg bg-[#1A1B24] hover:bg-[#262735] border border-[#C5912C]/35 text-[10px] font-bold text-white cursor-pointer disabled:opacity-50"
                 >
                   +{amt}
                 </button>
@@ -1380,28 +1353,12 @@ export function PoolBoard({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setShowTablePicker(false);
-            setShowBalancePicker((v) => !v);
-          }}
-          aria-label="Add funds"
-          className="min-h-[36px] sm:min-h-[42px] px-3 sm:px-4 py-1.5 rounded-full bg-[#0D0B12]/92 hover:bg-[#181522] border border-[#C5912C]/65 text-xs sm:text-sm font-mono font-extrabold tabular-nums text-[#FDE08D] shadow-lg backdrop-blur-md flex items-center gap-2 cursor-pointer whitespace-nowrap"
-        >
-          <WalletIcon className="w-4 h-4 text-[#EAB308] shrink-0" />
-          <span>{formatMinor(effectiveBalanceMinor, currency, false)}</span>
-          <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-        </button>
-      </div>
-
-      {/* BOTTOM-CENTER: TABLE NUMBER, SLAB SELECTOR & NEXT TABLE OPTION */}
-      <div className="fixed bottom-2 left-1/2 -translate-x-1/2 sm:bottom-3 z-40 flex flex-col items-center">
+        {/* Slab & Table Picker Popover */}
         {showTablePicker && (
-          <div className="mb-2 w-[264px] sm:w-[320px] bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/65 rounded-2xl p-3 shadow-2xl space-y-2.5">
+          <div className="mb-2.5 w-[274px] sm:w-[340px] bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/65 rounded-2xl p-3 shadow-2xl space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-[#FDE08D] uppercase tracking-wider">
-                Choose Slab ({currency})
+                Add to Pool · Choose Slab ({currency})
               </span>
               <button
                 type="button"
@@ -1412,7 +1369,7 @@ export function PoolBoard({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-5 gap-1.5 max-h-[150px] overflow-y-auto no-scrollbar">
+            <div className="grid grid-cols-5 gap-1.5 max-h-[156px] overflow-y-auto no-scrollbar">
               {currencySlabs
                 .filter((s) => s.enabled)
                 .map((slab) => {
@@ -1445,57 +1402,97 @@ export function PoolBoard({
             <button
               type="button"
               onClick={() => void handleNextTable(false)}
-              className="w-full py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
             >
-              <span>Join Next Table (#{currentTableNumber + 1})</span>
+              <span>Next Table (#{currentTableNumber + 1})</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        <div className="min-h-[36px] sm:min-h-[42px] rounded-full bg-[#0D0B12]/92 border border-[#C5912C]/65 shadow-lg backdrop-blur-md flex items-center overflow-hidden">
+        {/* Single Centered Luxury Dock Row */}
+        <div className="flex items-end gap-1.5 sm:gap-2.5 px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-3xl bg-[#0B0A10]/92 border border-[#C5912C]/50 backdrop-blur-md shadow-[0_14px_40px_rgba(0,0,0,0.85)]">
+          {/* 1. Main Balance */}
           <button
             type="button"
             onClick={() => {
-              setShowBalancePicker(false);
-              setShowTablePicker((v) => !v);
+              setShowTablePicker(false);
+              setShowBalancePicker((v) => !v);
             }}
-            className="h-full px-3 sm:px-4 py-1.5 hover:bg-[#1A1724] flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold text-[#FDE08D] cursor-pointer whitespace-nowrap"
+            aria-label="Main Balance"
+            className="min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-4 py-1.5 rounded-2xl bg-[#13151D] hover:bg-[#1C1F2B] border border-[#C5912C]/55 text-[11px] sm:text-sm font-mono font-extrabold tabular-nums text-[#FDE08D] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
           >
-            <span>Table #{currentTableNumber}</span>
-            <span className="text-slate-500">·</span>
-            <span className="font-mono text-white">
-              Slab {selectedSlab?.slabNumber ?? selectedSlabNum}
+            <WalletIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#EAB308] shrink-0" />
+            <span className="notranslate" translate="no">
+              {formatMinor(effectiveBalanceMinor, currency, false)}
             </span>
+            <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           </button>
+
+          {/* 2. Center Group: "Add to Pool" label above Table #, Slab, Next Table */}
+          <div className="flex flex-col items-center">
+            <span className="mb-0.5 text-[8px] sm:text-[9px] font-extrabold uppercase tracking-[0.14em] text-[#F5D377]/85 leading-none whitespace-nowrap">
+              Add to Pool
+            </span>
+            <div className="min-h-[38px] sm:min-h-[44px] rounded-2xl bg-[#13151D] border border-[#C5912C]/55 flex items-center overflow-hidden shadow-inner">
+              {/* Table Number Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBalancePicker(false);
+                  setShowTablePicker((v) => !v);
+                }}
+                aria-label="Table number"
+                className="h-full min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-1.5 hover:bg-[#1E212E] text-[10px] sm:text-xs font-extrabold text-[#FDE08D] cursor-pointer whitespace-nowrap transition-colors"
+              >
+                Table #{currentTableNumber}
+              </button>
+
+              {/* Slab Selector Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBalancePicker(false);
+                  setShowTablePicker((v) => !v);
+                }}
+                aria-label="Select slab"
+                className="h-full min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-1.5 border-l border-[#C5912C]/35 hover:bg-[#1E212E] text-[10px] sm:text-xs font-mono font-bold text-white cursor-pointer whitespace-nowrap transition-colors"
+              >
+                Slab {selectedSlab?.slabNumber ?? selectedSlabNum}
+              </button>
+
+              {/* Next Table Button */}
+              <button
+                type="button"
+                onClick={() => void handleNextTable(false)}
+                title={`Next Table (#${currentTableNumber + 1})`}
+                aria-label="Next table"
+                className="h-full min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-1.5 border-l border-[#C5912C]/35 bg-emerald-950/50 hover:bg-emerald-900/70 text-emerald-300 hover:text-emerald-200 text-[10px] sm:text-xs font-extrabold flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <span className="hidden sm:inline">Next</span>
+                <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Play Button */}
           <button
             type="button"
-            onClick={() => void handleNextTable(false)}
-            title={`Join Next Table (#${currentTableNumber + 1})`}
-            aria-label="Join Next Table"
-            className="h-full px-2 sm:px-2.5 py-1.5 border-l border-[#C5912C]/40 hover:bg-[#1E1A2A] text-emerald-400 hover:text-emerald-300 flex items-center cursor-pointer"
+            onClick={() => {
+              if (isLockedOrSpinning) {
+                onNotify('ok', 'Round is in progress — next table opens automatically.');
+                return;
+              }
+              void handleJoin();
+            }}
+            disabled={busy === 'join' || (!isLockedOrSpinning && !canJoin && !isSeated)}
+            className="min-h-[38px] sm:min-h-[44px] px-4 sm:px-6 py-1.5 rounded-2xl border-2 border-[#FEF08A] text-[11px] sm:text-sm font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 shadow-[0_6px_22px_rgba(234,179,8,0.45)] flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
-            <ChevronRight className="w-4 h-4" />
+            <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-slate-950 shrink-0" />
+            <span>Play</span>
           </button>
         </div>
       </div>
-
-      {/* BOTTOM-RIGHT: ALWAYS CLEAN "PLAY" BUTTON */}
-      <button
-        type="button"
-        onClick={() => {
-          if (isLockedOrSpinning) {
-            onNotify('ok', 'Round is in progress — next table opens automatically.');
-            return;
-          }
-          void handleJoin();
-        }}
-        disabled={busy === 'join' || (!isLockedOrSpinning && !canJoin && !isSeated)}
-        className="fixed bottom-2 right-2.5 sm:bottom-3 sm:right-4 z-40 min-h-[36px] sm:min-h-[42px] px-5 sm:px-7 py-1.5 rounded-full border-2 border-[#FEF08A] text-xs sm:text-sm font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 shadow-[0_8px_24px_rgba(234,179,8,0.45)] flex items-center justify-center gap-1.5 whitespace-nowrap"
-      >
-        <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-slate-950 shrink-0" />
-        <span>Play</span>
-      </button>
     </div>
   );
 }

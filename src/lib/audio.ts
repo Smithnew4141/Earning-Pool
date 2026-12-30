@@ -1,14 +1,30 @@
-// Studio-grade Web Audio synthesizer for Earning Pool
-// Sound Palette:
-// - Background: Warm Felt Piano & Soft Percussion Groove
-// - Click: Crisp Tactile Ivory/Wood Click
-// - Join & Round Lock: Celestial Harp Plucks & Arpeggios
-// - Countdown: Pure Tuned Bells (distinct warm bronze / silver / escalating gold bells)
-// - Winner Announcement: Regal Flourish + Spoken "Congratulations!"
-// - Coin Moving: Sparkling Gold Coin Cascade + Landing Chime
-// - Start New Round: Energetic Percussion Roll & Gleaming Bells
+// Studio-grade Web Audio synthesizer + Custom Admin Audio URL Engine for Earning Pool
+// Supports:
+// - Separate user customization for Background Music vs Other Music / SFX (and per-component controls)
+// - Admin-uploaded custom audio tracks for every component (synced from /api/audio/config)
+// - Built-in Web Audio synth fallback for every component whenever no custom audio is uploaded
+
+import type { AudioGlobalConfig, AudioSlotConfig, AudioSlotKey } from '../types/platform';
+import { AUDIO_SLOT_META } from '../types/platform';
 
 const MUTE_STORAGE_KEY = 'earning_pool_sound_muted';
+const AUDIO_PREFS_STORAGE_KEY = 'earning_pool_audio_prefs_v1';
+
+export interface UserAudioPrefs {
+  bgEnabled: boolean;
+  bgVolume: number; // 0..1
+  sfxEnabled: boolean;
+  sfxVolume: number; // 0..1
+  slotOverrides: Partial<Record<AudioSlotKey, { enabled?: boolean; volume?: number }>>;
+}
+
+const DEFAULT_PREFS: UserAudioPrefs = {
+  bgEnabled: true,
+  bgVolume: 0.55,
+  sfxEnabled: true,
+  sfxVolume: 0.85,
+  slotOverrides: {},
+};
 
 let audioCtx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
@@ -20,6 +36,14 @@ let bgStarted = false;
 let bgBeatTimer: ReturnType<typeof setInterval> | null = null;
 let bgStep = 0;
 
+// Custom HTMLAudio state
+let globalAudioConfig: AudioGlobalConfig | null = null;
+let customBgAudio: HTMLAudioElement | null = null;
+let customBgUrl = '';
+let previewAudio: HTMLAudioElement | null = null;
+let previewSlotActive: AudioSlotKey | null = null;
+let configFetchedOnce = false;
+
 function readInitialMuted(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -29,7 +53,250 @@ function readInitialMuted(): boolean {
   }
 }
 
+function clamp01(v: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(1, v));
+}
+
+function readInitialPrefs(): UserAudioPrefs {
+  if (typeof window === 'undefined') return { ...DEFAULT_PREFS, slotOverrides: {} };
+  try {
+    const raw = window.localStorage.getItem(AUDIO_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PREFS, slotOverrides: {} };
+    const parsed = JSON.parse(raw) as Partial<UserAudioPrefs>;
+    return {
+      bgEnabled: typeof parsed.bgEnabled === 'boolean' ? parsed.bgEnabled : true,
+      bgVolume: clamp01(Number(parsed.bgVolume), DEFAULT_PREFS.bgVolume),
+      sfxEnabled: typeof parsed.sfxEnabled === 'boolean' ? parsed.sfxEnabled : true,
+      sfxVolume: clamp01(Number(parsed.sfxVolume), DEFAULT_PREFS.sfxVolume),
+      slotOverrides:
+        parsed.slotOverrides && typeof parsed.slotOverrides === 'object' ? parsed.slotOverrides : {},
+    };
+  } catch {
+    return { ...DEFAULT_PREFS, slotOverrides: {} };
+  }
+}
+
 let muted = readInitialMuted();
+let prefs: UserAudioPrefs = readInitialPrefs();
+
+function persistPrefs(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent('ep-audio-prefs-updated', { detail: getUserAudioPrefs() }));
+}
+
+function getSlotAdminConfig(slot: AudioSlotKey): AudioSlotConfig | null {
+  return globalAudioConfig?.slots?.[slot] || null;
+}
+
+function isSlotPlayable(slot: AudioSlotKey): boolean {
+  if (muted) return false;
+  const adminCfg = getSlotAdminConfig(slot);
+  if (adminCfg && !adminCfg.enabled) return false;
+
+  const override = prefs.slotOverrides[slot];
+  if (slot === 'backgroundMusic') {
+    if (!prefs.bgEnabled) return false;
+    if (override?.enabled === false) return false;
+    return true;
+  }
+  if (!prefs.sfxEnabled) return false;
+  if (override?.enabled === false) return false;
+  return true;
+}
+
+function computeSlotVolume(slot: AudioSlotKey): number {
+  const adminCfg = getSlotAdminConfig(slot);
+  const adminVol = adminCfg ? clamp01(adminCfg.volume, slot === 'backgroundMusic' ? 0.55 : 0.85) : slot === 'backgroundMusic' ? 0.55 : 0.85;
+  const override = prefs.slotOverrides[slot];
+  const userSlotVol = override?.volume !== undefined ? clamp01(override.volume, 1) : 1;
+  const busVol = slot === 'backgroundMusic' ? clamp01(prefs.bgVolume, 0.55) : clamp01(prefs.sfxVolume, 0.85);
+  return Math.max(0, Math.min(1, busVol * userSlotVol * adminVol));
+}
+
+function getCustomSlotUrl(slot: AudioSlotKey): string {
+  const cfg = getSlotAdminConfig(slot);
+  if (!cfg || !cfg.url) return '';
+  return cfg.url.trim();
+}
+
+export function getUserAudioPrefs(): UserAudioPrefs {
+  return {
+    bgEnabled: prefs.bgEnabled,
+    bgVolume: prefs.bgVolume,
+    sfxEnabled: prefs.sfxEnabled,
+    sfxVolume: prefs.sfxVolume,
+    slotOverrides: { ...prefs.slotOverrides },
+  };
+}
+
+export function updateUserAudioPrefs(patch: Partial<Omit<UserAudioPrefs, 'slotOverrides'>>): UserAudioPrefs {
+  if (typeof patch.bgEnabled === 'boolean') prefs.bgEnabled = patch.bgEnabled;
+  if (patch.bgVolume !== undefined) prefs.bgVolume = clamp01(patch.bgVolume, prefs.bgVolume);
+  if (typeof patch.sfxEnabled === 'boolean') prefs.sfxEnabled = patch.sfxEnabled;
+  if (patch.sfxVolume !== undefined) prefs.sfxVolume = clamp01(patch.sfxVolume, prefs.sfxVolume);
+  persistPrefs();
+  syncBusGainsAndCustomBg();
+  return getUserAudioPrefs();
+}
+
+export function updateUserSlotPref(
+  slot: AudioSlotKey,
+  patch: { enabled?: boolean; volume?: number }
+): UserAudioPrefs {
+  const prev = prefs.slotOverrides[slot] || {};
+  prefs.slotOverrides = {
+    ...prefs.slotOverrides,
+    [slot]: {
+      ...prev,
+      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+      ...(patch.volume !== undefined ? { volume: clamp01(patch.volume, 1) } : {}),
+    },
+  };
+  persistPrefs();
+  syncBusGainsAndCustomBg();
+  return getUserAudioPrefs();
+}
+
+export function resetUserAudioPrefs(): UserAudioPrefs {
+  prefs = { ...DEFAULT_PREFS, slotOverrides: {} };
+  persistPrefs();
+  syncBusGainsAndCustomBg();
+  return getUserAudioPrefs();
+}
+
+export function getGlobalAudioConfig(): AudioGlobalConfig | null {
+  return globalAudioConfig;
+}
+
+export function applyGlobalAudioConfig(cfg: AudioGlobalConfig | null): void {
+  globalAudioConfig = cfg;
+  configFetchedOnce = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ep-audio-config-updated', { detail: cfg }));
+  }
+  syncBusGainsAndCustomBg();
+}
+
+export async function fetchGlobalAudioConfig(force = false): Promise<AudioGlobalConfig | null> {
+  if (typeof window === 'undefined') return null;
+  if (configFetchedOnce && !force && globalAudioConfig) return globalAudioConfig;
+  try {
+    const res = await fetch('/api/audio/config', { cache: 'no-store' });
+    if (!res.ok) return globalAudioConfig;
+    const data = (await res.json()) as AudioGlobalConfig;
+    if (data && data.slots) {
+      applyGlobalAudioConfig(data);
+    }
+    return globalAudioConfig;
+  } catch {
+    return globalAudioConfig;
+  }
+}
+
+export function stopPreviewAudio(): void {
+  if (previewAudio) {
+    try {
+      previewAudio.pause();
+      previewAudio.src = '';
+    } catch {
+      // ignore
+    }
+    previewAudio = null;
+  }
+  previewSlotActive = null;
+}
+
+export function getActivePreviewSlot(): AudioSlotKey | null {
+  return previewSlotActive;
+}
+
+export function previewAudioSlot(slot: AudioSlotKey, customUrl?: string, volumeOverride?: number): void {
+  stopPreviewAudio();
+  const url = (customUrl !== undefined ? customUrl : getCustomSlotUrl(slot)).trim();
+  const vol = clamp01(volumeOverride !== undefined ? volumeOverride : computeSlotVolume(slot) || 0.75, 0.75);
+
+  if (url) {
+    try {
+      const a = new Audio(url);
+      a.volume = Math.max(0.05, vol);
+      a.loop = slot === 'backgroundMusic';
+      a.onended = () => {
+        if (previewAudio === a) {
+          previewAudio = null;
+          previewSlotActive = null;
+        }
+      };
+      previewAudio = a;
+      previewSlotActive = slot;
+      void a.play().catch(() => {
+        stopPreviewAudio();
+      });
+      return;
+    } catch {
+      // fall through to synth preview
+    }
+  }
+
+  // Built-in synth preview (temporarily bypass mute check only if user explicitly clicks Preview? Keep unmuted or resume ctx)
+  const wasMuted = muted;
+  if (wasMuted) {
+    setSoundMuted(false);
+  }
+  unlockAndStartAudio();
+  switch (slot) {
+    case 'backgroundMusic':
+      playPianoNote(261.63, 1.4, 0.06, 0, 'sfx');
+      playPianoNote(329.63, 1.3, 0.05, 0.14, 'sfx');
+      playPianoNote(392.0, 1.3, 0.05, 0.28, 'sfx');
+      playPianoNote(493.88, 1.4, 0.045, 0.42, 'sfx');
+      break;
+    case 'uiClick':
+      sfxClick();
+      break;
+    case 'joinSeat':
+      sfxJoinSeat(true);
+      break;
+    case 'roundLock':
+      sfxLockCountdown();
+      break;
+    case 'countdown':
+      sfxTick(true, false, 3);
+      break;
+    case 'spinStart':
+      sfxSpinStart();
+      break;
+    case 'winnerAnnouncement':
+      sfxAnnouncement('Winner', true);
+      break;
+    case 'winnerFanfare':
+      sfxWin();
+      break;
+    case 'otherWinner':
+      sfxSettle();
+      break;
+    case 'coinsFly':
+      sfxCoinsFly();
+      break;
+    case 'coinsArrive':
+      sfxCoinsArrive();
+      break;
+    case 'newRound':
+      sfxNewRound();
+      break;
+  }
+}
+
+export function getAudioSlotMeta(slot: AudioSlotKey) {
+  return AUDIO_SLOT_META.find((m) => m.key === slot);
+}
+
+// ---- Web Audio Graph ----
 
 function buildImpulseResponse(ctx: AudioContext, duration = 2.4, decay = 2.6): AudioBuffer {
   const rate = ctx.sampleRate;
@@ -66,7 +333,10 @@ function ensureGraph(): AudioContext | null {
     masterGain.gain.setValueAtTime(muted ? 0.0001 : 0.94, audioCtx.currentTime);
 
     sfxBus = audioCtx.createGain();
-    sfxBus.gain.setValueAtTime(0.92, audioCtx.currentTime);
+    sfxBus.gain.setValueAtTime(
+      !muted && prefs.sfxEnabled ? Math.max(0.0001, prefs.sfxVolume) : 0.0001,
+      audioCtx.currentTime
+    );
 
     bgBus = audioCtx.createGain();
     bgBus.gain.setValueAtTime(0.0001, audioCtx.currentTime);
@@ -99,6 +369,76 @@ function ensureGraph(): AudioContext | null {
   return audioCtx;
 }
 
+function stopCustomBgAudio(): void {
+  if (customBgAudio) {
+    try {
+      customBgAudio.pause();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function syncBusGainsAndCustomBg(): void {
+  const customUrl = getCustomSlotUrl('backgroundMusic');
+  const bgActive = isSlotPlayable('backgroundMusic');
+  const bgVol = computeSlotVolume('backgroundMusic');
+  const sfxActive = !muted && prefs.sfxEnabled;
+  const sfxVol = clamp01(prefs.sfxVolume, 0.85);
+
+  if (audioCtx && masterGain && bgBus && sfxBus) {
+    const now = audioCtx.currentTime;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.94, now, 0.08);
+
+    sfxBus.gain.cancelScheduledValues(now);
+    sfxBus.gain.setTargetAtTime(sfxActive ? Math.max(0.0001, sfxVol) : 0.0001, now, 0.08);
+
+    bgBus.gain.cancelScheduledValues(now);
+    // Mute built-in piano groove whenever a custom BG track is set and active
+    const useSynthBg = bgActive && !customUrl;
+    bgBus.gain.setTargetAtTime(useSynthBg ? Math.max(0.0001, bgVol * 0.85) : 0.0001, now, 0.25);
+  }
+
+  if (typeof window === 'undefined') return;
+  if (!bgActive || !customUrl) {
+    stopCustomBgAudio();
+    return;
+  }
+
+  if (!bgStarted) return;
+
+  if (!customBgAudio || customBgUrl !== customUrl) {
+    stopCustomBgAudio();
+    customBgUrl = customUrl;
+    customBgAudio = new Audio(customUrl);
+    customBgAudio.loop = true;
+    customBgAudio.preload = 'auto';
+  }
+  customBgAudio.volume = Math.max(0, Math.min(1, bgVol));
+  if (customBgAudio.paused) {
+    void customBgAudio.play().catch(() => {
+      // Autoplay blocked until next user gesture
+    });
+  }
+}
+
+function tryPlayCustomSfx(slot: AudioSlotKey): boolean {
+  if (!isSlotPlayable(slot)) return true; // Suppress synth too when disabled
+  const url = getCustomSlotUrl(slot);
+  if (!url) return false;
+  try {
+    const a = new Audio(url);
+    a.volume = Math.max(0.01, computeSlotVolume(slot));
+    void a.play().catch(() => {
+      // Silently ignore autoplay failures
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isSoundMuted(): boolean {
   return muted;
 }
@@ -117,12 +457,7 @@ export function setSoundMuted(nextMuted: boolean): void {
       // ignore
     }
   }
-  if (!audioCtx || !masterGain || !bgBus) return;
-  const now = audioCtx.currentTime;
-  masterGain.gain.cancelScheduledValues(now);
-  masterGain.gain.setTargetAtTime(nextMuted ? 0.0001 : 0.94, now, 0.08);
-  bgBus.gain.cancelScheduledValues(now);
-  bgBus.gain.setTargetAtTime(nextMuted ? 0.0001 : 0.5, now, 0.25);
+  syncBusGainsAndCustomBg();
 }
 
 export function toggleSoundMute(): boolean {
@@ -149,6 +484,7 @@ function playVoice(params: {
   reverbMix?: number;
   detuneCents?: number;
   bus?: 'sfx' | 'bg';
+  gainScale?: number;
 }) {
   if (muted) return;
   const ctx = ensureGraph();
@@ -157,7 +493,8 @@ function playVoice(params: {
     const start = ctx.currentTime + (params.delay ?? 0);
     const dur = Math.max(0.02, params.duration);
     const attack = params.attack ?? 0.01;
-    const peak = Math.max(0.0005, params.volume ?? 0.07);
+    const scale = params.gainScale ?? 1;
+    const peak = Math.max(0.0005, (params.volume ?? 0.07) * scale);
 
     const osc = ctx.createOscillator();
     osc.type = params.type ?? 'sine';
@@ -211,6 +548,7 @@ function playFilteredNoise(params: {
   filterType?: BiquadFilterType;
   bus?: 'sfx' | 'bg';
   reverbMix?: number;
+  gainScale?: number;
 }) {
   if (muted) return;
   const ctx = ensureGraph();
@@ -232,9 +570,10 @@ function playFilteredNoise(params: {
     filt.frequency.setValueAtTime(params.centerFreq, start);
     filt.Q.setValueAtTime(params.q ?? 2.2, start);
 
+    const scale = params.gainScale ?? 1;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(params.volume, start + 0.004);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0005, params.volume * scale), start + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, start + params.duration);
 
     src.connect(filt);
@@ -255,7 +594,6 @@ function playFilteredNoise(params: {
   }
 }
 
-// Warm felt-piano note (fundamental + soft harmonic overtones + subtle hammer felt transient)
 function playPianoNote(
   freq: number,
   duration = 1.6,
@@ -297,7 +635,6 @@ function playPianoNote(
     reverbMix: 0.4,
     bus,
   });
-  // Soft felt hammer thump
   playFilteredNoise({
     duration: 0.028,
     volume: volume * 0.16,
@@ -308,13 +645,13 @@ function playPianoNote(
   });
 }
 
-// Celestial plucked harp note
 function playHarpNote(
   freq: number,
   duration = 1.05,
   volume = 0.07,
   delay = 0,
-  bus: 'sfx' | 'bg' = 'sfx'
+  bus: 'sfx' | 'bg' = 'sfx',
+  gainScale = 1
 ) {
   playVoice({
     freq,
@@ -327,6 +664,7 @@ function playHarpNote(
     filterEndFreq: Math.max(420, freq * 1.6),
     reverbMix: 0.48,
     bus,
+    gainScale,
   });
   playVoice({
     freq: freq * 2,
@@ -337,6 +675,7 @@ function playHarpNote(
     attack: 0.004,
     reverbMix: 0.52,
     bus,
+    gainScale,
   });
   playFilteredNoise({
     duration: 0.018,
@@ -345,182 +684,76 @@ function playHarpNote(
     centerFreq: Math.min(4800, freq * 3.5),
     q: 2.2,
     bus,
+    gainScale,
   });
 }
 
-// Authentic tuned metallic-crystalline bell (classic bell harmonic partials)
 function playBellNote(
   freq: number,
   duration = 1.15,
   volume = 0.075,
   delay = 0,
-  bus: 'sfx' | 'bg' = 'sfx'
+  bus: 'sfx' | 'bg' = 'sfx',
+  gainScale = 1
 ) {
-  // Fundamental hum
-  playVoice({
-    freq,
-    duration,
-    type: 'sine',
-    volume,
-    delay,
-    attack: 0.003,
-    reverbMix: 0.5,
-    bus,
-  });
-  // Octave partial
-  playVoice({
-    freq: freq * 2.0,
-    duration: duration * 0.65,
-    type: 'sine',
-    volume: volume * 0.42,
-    delay,
-    attack: 0.002,
-    reverbMix: 0.52,
-    bus,
-  });
-  // Classic minor/metallic shimmer partial
-  playVoice({
-    freq: freq * 2.756,
-    duration: duration * 0.36,
-    type: 'sine',
-    volume: volume * 0.22,
-    delay,
-    attack: 0.002,
-    reverbMix: 0.48,
-    bus,
-  });
-  // Crisp bell strike sparkle
-  playVoice({
-    freq: freq * 4.07,
-    duration: duration * 0.18,
-    type: 'sine',
-    volume: volume * 0.11,
-    delay,
-    attack: 0.001,
-    reverbMix: 0.42,
-    bus,
-  });
+  playVoice({ freq, duration, type: 'sine', volume, delay, attack: 0.003, reverbMix: 0.5, bus, gainScale });
+  playVoice({ freq: freq * 2.0, duration: duration * 0.65, type: 'sine', volume: volume * 0.42, delay, attack: 0.002, reverbMix: 0.52, bus, gainScale });
+  playVoice({ freq: freq * 2.756, duration: duration * 0.36, type: 'sine', volume: volume * 0.22, delay, attack: 0.002, reverbMix: 0.48, bus, gainScale });
+  playVoice({ freq: freq * 4.07, duration: duration * 0.18, type: 'sine', volume: volume * 0.11, delay, attack: 0.001, reverbMix: 0.42, bus, gainScale });
 }
 
-// Soft acoustic percussion instruments
-function playSoftKick(volume = 0.075, delay = 0, bus: 'sfx' | 'bg' = 'bg') {
-  playVoice({
-    freq: 118,
-    endFreq: 42,
-    duration: 0.22,
-    type: 'sine',
-    volume,
-    delay,
-    attack: 0.004,
-    bus,
-  });
-  playFilteredNoise({ duration: 0.02, volume: volume * 0.22, delay, centerFreq: 480, q: 1.2, bus });
+function playSoftKick(volume = 0.075, delay = 0, bus: 'sfx' | 'bg' = 'bg', gainScale = 1) {
+  playVoice({ freq: 118, endFreq: 42, duration: 0.22, type: 'sine', volume, delay, attack: 0.004, bus, gainScale });
+  playFilteredNoise({ duration: 0.02, volume: volume * 0.22, delay, centerFreq: 480, q: 1.2, bus, gainScale });
 }
 
-function playSoftShaker(volume = 0.02, delay = 0, bus: 'sfx' | 'bg' = 'bg') {
-  playFilteredNoise({
-    duration: 0.065,
-    volume,
-    delay,
-    centerFreq: 6800,
-    q: 1.6,
-    filterType: 'highpass',
-    bus,
-    reverbMix: 0.2,
-  });
+function playSoftShaker(volume = 0.02, delay = 0, bus: 'sfx' | 'bg' = 'bg', gainScale = 1) {
+  playFilteredNoise({ duration: 0.065, volume, delay, centerFreq: 6800, q: 1.6, filterType: 'highpass', bus, reverbMix: 0.2, gainScale });
 }
 
-function playWoodRim(volume = 0.036, delay = 0, bus: 'sfx' | 'bg' = 'bg') {
-  playVoice({
-    freq: 920,
-    endFreq: 540,
-    duration: 0.042,
-    type: 'triangle',
-    volume,
-    delay,
-    attack: 0.002,
-    filterFreq: 2600,
-    reverbMix: 0.25,
-    bus,
-  });
-  playFilteredNoise({ duration: 0.018, volume: volume * 0.7, delay, centerFreq: 2300, q: 3.5, bus });
+function playWoodRim(volume = 0.036, delay = 0, bus: 'sfx' | 'bg' = 'bg', gainScale = 1) {
+  playVoice({ freq: 920, endFreq: 540, duration: 0.042, type: 'triangle', volume, delay, attack: 0.002, filterFreq: 2600, reverbMix: 0.25, bus, gainScale });
+  playFilteredNoise({ duration: 0.018, volume: volume * 0.7, delay, centerFreq: 2300, q: 3.5, bus, gainScale });
 }
 
-function playTimpaniHit(freq: number, volume = 0.11, delay = 0, duration = 0.55) {
-  playVoice({
-    freq: freq * 1.4,
-    endFreq: freq,
-    duration,
-    type: 'sine',
-    volume,
-    delay,
-    attack: 0.008,
-    reverbMix: 0.42,
-  });
-  playVoice({
-    freq: freq * 1.5,
-    endFreq: freq * 1.01,
-    duration: duration * 0.7,
-    type: 'triangle',
-    volume: volume * 0.45,
-    delay,
-    attack: 0.008,
-    filterFreq: 620,
-    reverbMix: 0.35,
-  });
-  playFilteredNoise({ duration: 0.05, volume: volume * 0.3, delay, centerFreq: 320, q: 1.0, reverbMix: 0.25 });
+function playTimpaniHit(freq: number, volume = 0.11, delay = 0, duration = 0.55, gainScale = 1) {
+  playVoice({ freq: freq * 1.4, endFreq: freq, duration, type: 'sine', volume, delay, attack: 0.008, reverbMix: 0.42, gainScale });
+  playVoice({ freq: freq * 1.5, endFreq: freq * 1.01, duration: duration * 0.7, type: 'triangle', volume: volume * 0.45, delay, attack: 0.008, filterFreq: 620, reverbMix: 0.35, gainScale });
+  playFilteredNoise({ duration: 0.05, volume: volume * 0.3, delay, centerFreq: 320, q: 1.0, reverbMix: 0.25, gainScale });
 }
 
-// ---- Background Music: Warm Felt Piano & Soft Percussion Groove (80 BPM, 8th-note grid = 375ms) ----
+// ---- Background Music Groove ----
 
 const PIANO_PROGRESSION: Array<{ bass: number; chord: number[]; melody: Array<number | null> }> = [
-  {
-    // Cmaj9
-    bass: 130.81,
-    chord: [246.94, 293.66, 329.63, 392.0],
-    melody: [523.25, null, 659.25, null, 587.33, null, 392.0, null],
-  },
-  {
-    // Am9
-    bass: 110.0,
-    chord: [196.0, 246.94, 261.63, 329.63],
-    melody: [493.88, null, 523.25, null, 659.25, null, 440.0, null],
-  },
-  {
-    // Fmaj9
-    bass: 174.61,
-    chord: [220.0, 261.63, 329.63, 392.0],
-    melody: [523.25, null, 440.0, null, 392.0, null, 493.88, null],
-  },
-  {
-    // G6add9
-    bass: 196.0,
-    chord: [246.94, 293.66, 329.63, 392.0],
-    melody: [587.33, null, 493.88, null, 440.0, null, 392.0, null],
-  },
+  { bass: 130.81, chord: [246.94, 293.66, 329.63, 392.0], melody: [523.25, null, 659.25, null, 587.33, null, 392.0, null] },
+  { bass: 110.0, chord: [196.0, 246.94, 261.63, 329.63], melody: [493.88, null, 523.25, null, 659.25, null, 440.0, null] },
+  { bass: 174.61, chord: [220.0, 261.63, 329.63, 392.0], melody: [523.25, null, 440.0, null, 392.0, null, 493.88, null] },
+  { bass: 196.0, chord: [246.94, 293.66, 329.63, 392.0], melody: [587.33, null, 493.88, null, 440.0, null, 392.0, null] },
 ];
 
 export function startBackgroundAmbience(): void {
-  if (bgStarted) return;
+  if (bgStarted) {
+    syncBusGainsAndCustomBg();
+    return;
+  }
   const ctx = ensureGraph();
   if (!ctx || !bgBus) return;
   bgStarted = true;
 
   try {
-    if (!muted) {
-      bgBus.gain.setTargetAtTime(0.5, ctx.currentTime, 0.7);
-    }
+    syncBusGainsAndCustomBg();
 
     const tickGroove = () => {
-      if (!audioCtx || !bgBus || muted) return;
+      if (!audioCtx || !bgBus) return;
+      if (!isSlotPlayable('backgroundMusic')) return;
+      if (getCustomSlotUrl('backgroundMusic')) return; // Custom track takes over BG channel
       if (typeof document !== 'undefined' && document.hidden) return;
 
       const barIndex = Math.floor(bgStep / 8) % PIANO_PROGRESSION.length;
-      const beat = bgStep % 8; // 0..7 eighth-notes per bar
+      const beat = bgStep % 8;
       const bar = PIANO_PROGRESSION[barIndex];
       bgStep += 1;
 
-      // Felt Piano: bass + rich rolled chord on beat 0, gentle echo on beat 4
       if (beat === 0) {
         playPianoNote(bar.bass, 2.8, 0.052, 0, 'bg');
         bar.chord.forEach((n, idx) => {
@@ -532,20 +765,17 @@ export function startBackgroundAmbience(): void {
         playPianoNote(bar.chord[3], 1.5, 0.024, 0.08, 'bg');
       }
 
-      // Expressive felt piano melody notes
       const melodyFreq = bar.melody[beat];
       if (melodyFreq) {
         playPianoNote(melodyFreq, 1.45, 0.036, 0.015, 'bg');
       }
 
-      // Soft luxury percussion groove: kick + brushed shaker + delicate wood rim
       if (beat === 0 || beat === 3 || beat === 6) {
         playSoftKick(beat === 0 ? 0.068 : 0.044, 0, 'bg');
       }
       if (beat === 2 || beat === 6) {
         playWoodRim(0.028, 0.01, 'bg');
       }
-      // Subtle swung brushed shaker on every eighth note
       playSoftShaker(beat % 2 === 0 ? 0.016 : 0.022, beat % 2 === 1 ? 0.035 : 0, 'bg');
     };
 
@@ -561,6 +791,7 @@ export function stopBackgroundAmbience(): void {
     clearInterval(bgBeatTimer);
     bgBeatTimer = null;
   }
+  stopCustomBgAudio();
   bgStarted = false;
 }
 
@@ -569,21 +800,27 @@ export function unlockAndStartAudio(): void {
   if (!ctx) return;
   if (!bgStarted) {
     startBackgroundAmbience();
-  } else if (bgBus && !muted) {
-    bgBus.gain.setTargetAtTime(0.5, ctx.currentTime, 0.35);
+  } else {
+    syncBusGainsAndCustomBg();
   }
 }
 
-// ---- Spoken "Congratulations" Helper ----
-function speakCongratulations(text: string): void {
-  if (muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+function slotGainScale(slot: AudioSlotKey): number {
+  const adminCfg = getSlotAdminConfig(slot);
+  const adminVol = adminCfg ? clamp01(adminCfg.volume, 0.85) : 0.85;
+  const userSlotVol = prefs.slotOverrides[slot]?.volume !== undefined ? clamp01(prefs.slotOverrides[slot]!.volume!, 1) : 1;
+  return adminVol * userSlotVol;
+}
+
+function speakCongratulations(text: string, volScale = 1): void {
+  if (muted || !prefs.sfxEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     const synth = window.speechSynthesis;
     synth.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 0.96;
     utter.pitch = 1.08;
-    utter.volume = 0.92;
+    utter.volume = Math.max(0.1, Math.min(1, 0.92 * prefs.sfxVolume * volScale));
     const voices = synth.getVoices();
     const preferred =
       voices.find((v) => /en/i.test(v.lang) && /(google|natural|samantha|victoria|karen|serena|aria|jenny)/i.test(v.name)) ||
@@ -596,172 +833,128 @@ function speakCongratulations(text: string): void {
   }
 }
 
-// ---- Distinct Gorgeous Purpose-Built Sounds ----
+// ---- Public Sound Triggers ----
 
-/** Click: Crisp tactile ivory/wood click sound */
 export function sfxClick(): void {
-  playFilteredNoise({ duration: 0.018, volume: 0.05, centerFreq: 3100, q: 3.4 });
-  playVoice({
-    freq: 1240,
-    endFreq: 720,
-    duration: 0.038,
-    type: 'triangle',
-    volume: 0.06,
-    attack: 0.002,
-    filterFreq: 3400,
-  });
-  playVoice({
-    freq: 460,
-    duration: 0.026,
-    type: 'sine',
-    volume: 0.038,
-    attack: 0.002,
-  });
+  if (tryPlayCustomSfx('uiClick')) return;
+  const s = slotGainScale('uiClick');
+  playFilteredNoise({ duration: 0.018, volume: 0.05, centerFreq: 3100, q: 3.4, gainScale: s });
+  playVoice({ freq: 1240, endFreq: 720, duration: 0.038, type: 'triangle', volume: 0.06, attack: 0.002, filterFreq: 3400, gainScale: s });
+  playVoice({ freq: 460, duration: 0.026, type: 'sine', volume: 0.038, attack: 0.002, gainScale: s });
 }
 
-/** Join Seat: Lush celestial harp pluck arpeggio */
 export function sfxJoinSeat(isSelf = true): void {
+  if (tryPlayCustomSfx('joinSeat')) return;
+  const s = slotGainScale('joinSeat');
   if (isSelf) {
     const harpChord = [392.0, 493.88, 587.33, 783.99, 987.77];
-    harpChord.forEach((f, idx) => {
-      playHarpNote(f, 1.05, 0.068, idx * 0.055, 'sfx');
-    });
+    harpChord.forEach((f, idx) => playHarpNote(f, 1.05, 0.068, idx * 0.055, 'sfx', s));
   } else {
     const base = [392.0, 440.0, 523.25][Math.floor(Math.random() * 3)];
-    playHarpNote(base, 0.65, 0.042, 0, 'sfx');
-    playHarpNote(base * 1.5, 0.78, 0.045, 0.065, 'sfx');
+    playHarpNote(base, 0.65, 0.042, 0, 'sfx', s);
+    playHarpNote(base * 1.5, 0.78, 0.045, 0.065, 'sfx', s);
   }
 }
 
-/** Round Lock: Grand sweeping celestial harp flourish when all 6 seats lock */
 export function sfxLockCountdown(): void {
+  if (tryPlayCustomSfx('roundLock')) return;
+  const s = slotGainScale('roundLock');
   const gliss = [261.63, 329.63, 392.0, 493.88, 523.25, 659.25, 783.99, 1046.5];
-  gliss.forEach((f, idx) => {
-    playHarpNote(f, 1.25, 0.062, idx * 0.048, 'sfx');
-  });
+  gliss.forEach((f, idx) => playHarpNote(f, 1.25, 0.062, idx * 0.048, 'sfx', s));
 }
 
-/** Countdown: Pure gorgeous tuned bells (warm bronze for fill, silver bell for draw, escalating gold bell for last 5s) */
 export function sfxTick(urgent = false, isFilling = false, secRemaining?: number): void {
+  if (tryPlayCustomSfx('countdown')) return;
+  const s = slotGainScale('countdown');
   if (isFilling) {
-    // Gentle warm bronze bell pulse during 15s waiting fill
-    playBellNote(440, 0.68, 0.042, 0, 'sfx');
+    playBellNote(440, 0.68, 0.042, 0, 'sfx', s);
     return;
   }
-
   if (urgent) {
-    // Escalating shimmering golden bell chime for the final 5 seconds
     const step = secRemaining ? Math.max(0, Math.min(4, 5 - secRemaining)) : 2;
     const bellFreq = 659.25 * Math.pow(1.075, step);
-    playBellNote(bellFreq, 0.95, 0.088, 0, 'sfx');
+    playBellNote(bellFreq, 0.95, 0.088, 0, 'sfx', s);
     return;
   }
-
-  // Delicate crystalline silver bell for 20s..6s draw countdown
-  playBellNote(783.99, 0.48, 0.045, 0, 'sfx');
+  playBellNote(783.99, 0.48, 0.045, 0, 'sfx', s);
 }
 
-/** Spotlight Spin Start: Rising sparkling harp glissando */
 export function sfxSpinStart(): void {
+  if (tryPlayCustomSfx('spinStart')) return;
+  const s = slotGainScale('spinStart');
   const notes = [392.0, 493.88, 587.33, 659.25, 783.99, 987.77, 1174.66];
-  notes.forEach((f, idx) => {
-    playHarpNote(f, 0.82, 0.058, idx * 0.052, 'sfx');
-  });
+  notes.forEach((f, idx) => playHarpNote(f, 0.82, 0.058, idx * 0.052, 'sfx', s));
 }
 
-/** Winner Announcement: Regal bell & harp bloom + spoken "Congratulations!" */
 export function sfxAnnouncement(winnerName?: string, isMe = false): void {
-  // Shimmering royal reveal chord
-  playBellNote(523.25, 1.2, 0.072, 0, 'sfx');
-  playBellNote(659.25, 1.25, 0.068, 0.07, 'sfx');
-  playBellNote(783.99, 1.35, 0.074, 0.14, 'sfx');
-  playHarpNote(1046.5, 1.5, 0.06, 0.2, 'sfx');
-  playHarpNote(1318.51, 1.4, 0.05, 0.26, 'sfx');
+  if (tryPlayCustomSfx('winnerAnnouncement')) return;
+  const s = slotGainScale('winnerAnnouncement');
+  playBellNote(523.25, 1.2, 0.072, 0, 'sfx', s);
+  playBellNote(659.25, 1.25, 0.068, 0.07, 'sfx', s);
+  playBellNote(783.99, 1.35, 0.074, 0.14, 'sfx', s);
+  playHarpNote(1046.5, 1.5, 0.06, 0.2, 'sfx', s);
+  playHarpNote(1318.51, 1.4, 0.05, 0.26, 'sfx', s);
 
   const phrase = isMe
     ? 'Congratulations! You won!'
     : winnerName
     ? `Congratulations to ${winnerName.split(' ')[0]}!`
     : 'Congratulations!';
-  speakCongratulations(phrase);
+  speakCongratulations(phrase, s);
 }
 
-/** Coin Moving: Sparkling gold coin cascade flying across the table */
 export function sfxCoinsFly(): void {
+  if (tryPlayCustomSfx('coinsFly')) return;
+  const s = slotGainScale('coinsFly');
   const coinPitches = [1760, 2093, 2349.32, 1975.53, 2637.02, 2217.46, 2793.83, 3135.96];
   coinPitches.forEach((f, idx) => {
     const delay = idx * 0.072;
-    playVoice({
-      freq: f,
-      endFreq: f * 1.015,
-      duration: 0.2,
-      type: 'sine',
-      volume: 0.048,
-      delay,
-      attack: 0.002,
-      reverbMix: 0.42,
-    });
-    playVoice({
-      freq: f * 1.5,
-      duration: 0.13,
-      type: 'triangle',
-      volume: 0.022,
-      delay,
-      attack: 0.002,
-      filterFreq: 6500,
-      reverbMix: 0.36,
-    });
+    playVoice({ freq: f, endFreq: f * 1.015, duration: 0.2, type: 'sine', volume: 0.048, delay, attack: 0.002, reverbMix: 0.42, gainScale: s });
+    playVoice({ freq: f * 1.5, duration: 0.13, type: 'triangle', volume: 0.022, delay, attack: 0.002, filterFreq: 6500, reverbMix: 0.36, gainScale: s });
   });
-  playFilteredNoise({
-    duration: 0.56,
-    volume: 0.025,
-    delay: 0.04,
-    centerFreq: 1600,
-    q: 1.0,
-    filterType: 'bandpass',
-    reverbMix: 0.35,
-  });
+  playFilteredNoise({ duration: 0.56, volume: 0.025, delay: 0.04, centerFreq: 1600, q: 1.0, filterType: 'bandpass', reverbMix: 0.35, gainScale: s });
 }
 
-/** Coin Arrival: Crisp shimmering treasure-chest landing bell */
 export function sfxCoinsArrive(): void {
-  playBellNote(1046.5, 0.9, 0.068, 0, 'sfx');
-  playBellNote(1318.51, 0.95, 0.052, 0.05, 'sfx');
-  playHarpNote(1567.98, 1.0, 0.042, 0.09, 'sfx');
+  if (tryPlayCustomSfx('coinsArrive')) return;
+  const s = slotGainScale('coinsArrive');
+  playBellNote(1046.5, 0.9, 0.068, 0, 'sfx', s);
+  playBellNote(1318.51, 0.95, 0.052, 0.05, 'sfx', s);
+  playHarpNote(1567.98, 1.0, 0.042, 0.09, 'sfx', s);
 }
 
-/** Start New Round: Energetic royal percussion roll + gleaming ascending bells */
 export function sfxNewRound(): void {
-  // Timpani & warm percussion roll
-  playTimpaniHit(98.0, 0.095, 0, 0.45);
-  playSoftKick(0.08, 0.08, 'sfx');
-  playWoodRim(0.052, 0.14, 'sfx');
-  playSoftShaker(0.04, 0.16, 'sfx');
-  playTimpaniHit(130.81, 0.115, 0.22, 0.62);
-  playWoodRim(0.055, 0.26, 'sfx');
-  playSoftShaker(0.045, 0.3, 'sfx');
-
-  // Gleaming ascending bells blooming right over the percussion hit
-  playBellNote(523.25, 0.95, 0.062, 0.24, 'sfx');
-  playBellNote(659.25, 1.0, 0.064, 0.32, 'sfx');
-  playBellNote(783.99, 1.15, 0.068, 0.4, 'sfx');
-  playBellNote(1046.5, 1.35, 0.072, 0.49, 'sfx');
+  if (tryPlayCustomSfx('newRound')) return;
+  const s = slotGainScale('newRound');
+  playTimpaniHit(98.0, 0.095, 0, 0.45, s);
+  playSoftKick(0.08, 0.08, 'sfx', s);
+  playWoodRim(0.052, 0.14, 'sfx', s);
+  playSoftShaker(0.04, 0.16, 'sfx', s);
+  playTimpaniHit(130.81, 0.115, 0.22, 0.62, s);
+  playWoodRim(0.055, 0.26, 'sfx', s);
+  playSoftShaker(0.045, 0.3, 'sfx', s);
+  playBellNote(523.25, 0.95, 0.062, 0.24, 'sfx', s);
+  playBellNote(659.25, 1.0, 0.064, 0.32, 'sfx', s);
+  playBellNote(783.99, 1.15, 0.068, 0.4, 'sfx', s);
+  playBellNote(1046.5, 1.35, 0.072, 0.49, 'sfx', s);
 }
 
-/** Celebratory Winner Fanfare when YOU win */
 export function sfxWin(): void {
-  playTimpaniHit(130.81, 0.11, 0, 0.72);
-  playHarpNote(523.25, 1.0, 0.072, 0.0, 'sfx');
-  playHarpNote(659.25, 1.05, 0.072, 0.07, 'sfx');
-  playHarpNote(783.99, 1.1, 0.075, 0.14, 'sfx');
-  playBellNote(1046.5, 1.4, 0.085, 0.22, 'sfx');
-  playBellNote(1318.51, 1.35, 0.064, 0.32, 'sfx');
-  playBellNote(1567.98, 1.45, 0.06, 0.42, 'sfx');
+  if (tryPlayCustomSfx('winnerFanfare')) return;
+  const s = slotGainScale('winnerFanfare');
+  playTimpaniHit(130.81, 0.11, 0, 0.72, s);
+  playHarpNote(523.25, 1.0, 0.072, 0.0, 'sfx', s);
+  playHarpNote(659.25, 1.05, 0.072, 0.07, 'sfx', s);
+  playHarpNote(783.99, 1.1, 0.075, 0.14, 'sfx', s);
+  playBellNote(1046.5, 1.4, 0.085, 0.22, 'sfx', s);
+  playBellNote(1318.51, 1.35, 0.064, 0.32, 'sfx', s);
+  playBellNote(1567.98, 1.45, 0.06, 0.42, 'sfx', s);
 }
 
-/** Warm dignified harp & bell chord when another player wins */
 export function sfxSettle(): void {
-  playHarpNote(392.0, 0.9, 0.055, 0, 'sfx');
-  playHarpNote(493.88, 0.95, 0.05, 0.08, 'sfx');
-  playBellNote(587.33, 1.0, 0.045, 0.16, 'sfx');
+  if (tryPlayCustomSfx('otherWinner')) return;
+  const s = slotGainScale('otherWinner');
+  playHarpNote(392.0, 0.9, 0.055, 0, 'sfx', s);
+  playHarpNote(493.88, 0.95, 0.05, 0.08, 'sfx', s);
+  playBellNote(587.33, 1.0, 0.045, 0.16, 'sfx', s);
 }

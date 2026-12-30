@@ -2181,8 +2181,377 @@ async function createServer() {
         'POST /api/auth/admin/change-password',
         'GET /api/auth/session',
         'POST /api/auth/logout',
+        'GET /api/audio/config',
+        'POST /api/audio/config',
+        'POST /api/audio/upload',
+        'DELETE /api/audio/slot/:slot',
+        'GET /api/audio/files/:filename',
       ],
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Custom Audio & Music Integration Endpoints (Admin upload, public playback)
+  // ---------------------------------------------------------------------------
+  const AUDIO_SLOTS = [
+    'backgroundMusic',
+    'uiClick',
+    'joinSeat',
+    'roundLock',
+    'countdown',
+    'spinStart',
+    'winnerAnnouncement',
+    'winnerFanfare',
+    'otherWinner',
+    'coinsFly',
+    'coinsArrive',
+    'newRound',
+  ] as const;
+  type ServerAudioSlotKey = (typeof AUDIO_SLOTS)[number];
+
+  interface ServerAudioSlotConfig {
+    slot: ServerAudioSlotKey;
+    url: string;
+    fileName?: string;
+    mimeType?: string;
+    volume: number;
+    enabled: boolean;
+    loop: boolean;
+    updatedAt: string;
+  }
+
+  interface ServerAudioGlobalConfig {
+    slots: Record<ServerAudioSlotKey, ServerAudioSlotConfig>;
+    updatedAt: string;
+  }
+
+  const AUDIO_DATA_DIR = path.resolve(__dirname, 'data');
+  const AUDIO_UPLOADS_DIR = path.resolve(AUDIO_DATA_DIR, 'audio-uploads');
+  const AUDIO_CONFIG_FILE = path.resolve(AUDIO_DATA_DIR, 'audio-config.json');
+  const AUDIO_MAX_BYTES = 8 * 1024 * 1024; // 8 MB max per track
+
+  const EXT_TO_MIME: Record<string, string> = {
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.webm': 'audio/webm',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.flac': 'audio/flac',
+  };
+
+  const MIME_TO_EXT: Record<string, string> = {
+    'audio/mpeg': '.mp3',
+    'audio/mp3': '.mp3',
+    'audio/wav': '.wav',
+    'audio/x-wav': '.wav',
+    'audio/wave': '.wav',
+    'audio/ogg': '.ogg',
+    'audio/webm': '.webm',
+    'audio/mp4': '.m4a',
+    'audio/x-m4a': '.m4a',
+    'audio/aac': '.aac',
+    'audio/flac': '.flac',
+  };
+
+  function ensureAudioDirs(): void {
+    try {
+      fs.mkdirSync(AUDIO_UPLOADS_DIR, { recursive: true });
+    } catch {
+      // ignore if read-only fs
+    }
+  }
+
+  function buildDefaultAudioConfig(): ServerAudioGlobalConfig {
+    const now = new Date().toISOString();
+    const slots = {} as Record<ServerAudioSlotKey, ServerAudioSlotConfig>;
+    for (const slot of AUDIO_SLOTS) {
+      slots[slot] = {
+        slot,
+        url: '',
+        volume: slot === 'backgroundMusic' ? 0.55 : 0.85,
+        enabled: true,
+        loop: slot === 'backgroundMusic',
+        updatedAt: now,
+      };
+    }
+    return { slots, updatedAt: now };
+  }
+
+  function loadAudioConfig(): ServerAudioGlobalConfig {
+    ensureAudioDirs();
+    const base = buildDefaultAudioConfig();
+    try {
+      if (fs.existsSync(AUDIO_CONFIG_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(AUDIO_CONFIG_FILE, 'utf8')) as Partial<ServerAudioGlobalConfig>;
+        if (parsed?.slots && typeof parsed.slots === 'object') {
+          for (const slot of AUDIO_SLOTS) {
+            const item = parsed.slots[slot];
+            if (item && typeof item === 'object') {
+              base.slots[slot] = {
+                slot,
+                url: typeof item.url === 'string' ? item.url : '',
+                ...(typeof item.fileName === 'string' ? { fileName: item.fileName } : {}),
+                ...(typeof item.mimeType === 'string' ? { mimeType: item.mimeType } : {}),
+                volume: typeof item.volume === 'number' && Number.isFinite(item.volume) ? Math.max(0, Math.min(1, item.volume)) : base.slots[slot].volume,
+                enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
+                loop: slot === 'backgroundMusic',
+                updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : base.updatedAt,
+              };
+            }
+          }
+          if (typeof parsed.updatedAt === 'string') base.updatedAt = parsed.updatedAt;
+        }
+      }
+    } catch {
+      // return defaults if file corrupt
+    }
+    return base;
+  }
+
+  function saveAudioConfig(cfg: ServerAudioGlobalConfig): void {
+    ensureAudioDirs();
+    fs.writeFileSync(AUDIO_CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+  }
+
+  function removeLocalUploadedFileIfOwned(urlStr: string): void {
+    const prefix = '/api/audio/files/';
+    if (!urlStr || !urlStr.startsWith(prefix)) return;
+    const fname = urlStr.slice(prefix.length);
+    if (!/^[a-zA-Z0-9_-]+\.(mp3|wav|ogg|webm|m4a|aac|flac)$/.test(fname)) return;
+    const target = path.resolve(AUDIO_UPLOADS_DIR, fname);
+    if (!target.startsWith(AUDIO_UPLOADS_DIR + path.sep)) return;
+    try {
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  function isValidAudioUrl(raw: string): boolean {
+    if (raw === '') return true;
+    if (raw.startsWith('/api/audio/files/')) {
+      const fname = raw.slice('/api/audio/files/'.length);
+      return /^[a-zA-Z0-9_-]+\.(mp3|wav|ogg|webm|m4a|aac|flac)$/.test(fname);
+    }
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  const audioConfigPatchSchema = z.object({
+    slot: z.enum(AUDIO_SLOTS),
+    url: z.string().max(600).optional(),
+    fileName: z.string().max(160).optional(),
+    volume: z.number().min(0).max(1).optional(),
+    enabled: z.boolean().optional(),
+  });
+
+  app.get('/api/audio/config', (_req, res) => {
+    res.json(loadAudioConfig());
+  });
+
+  app.post('/api/audio/config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = audioConfigPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid audio configuration payload.' });
+      return;
+    }
+    const { slot, url, fileName, volume, enabled } = parsed.data;
+    if (url !== undefined && !isValidAudioUrl(url.trim())) {
+      res.status(400).json({ error: 'Audio URL must be a valid https:// link or uploaded file.' });
+      return;
+    }
+
+    const cfg = loadAudioConfig();
+    const cur = cfg.slots[slot];
+    const now = new Date().toISOString();
+
+    if (url !== undefined) {
+      const nextUrl = url.trim();
+      if (cur.url !== nextUrl && cur.url.startsWith('/api/audio/files/')) {
+        removeLocalUploadedFileIfOwned(cur.url);
+      }
+      cur.url = nextUrl;
+      if (!nextUrl) {
+        delete cur.fileName;
+        delete cur.mimeType;
+      } else if (fileName) {
+        cur.fileName = fileName.slice(0, 140);
+      } else if (nextUrl.startsWith('https://')) {
+        cur.fileName = nextUrl.split('/').pop()?.split('?')[0]?.slice(0, 120) || 'External Audio';
+      }
+    }
+    if (volume !== undefined) cur.volume = volume;
+    if (enabled !== undefined) cur.enabled = enabled;
+    cur.updatedAt = now;
+    cfg.updatedAt = now;
+
+    try {
+      saveAudioConfig(cfg);
+      res.json(cfg);
+    } catch {
+      res.status(500).json({ error: 'Failed to persist audio configuration.' });
+    }
+  });
+
+  app.post(
+    '/api/audio/upload',
+    express.raw({
+      type: ['audio/*', 'application/octet-stream'],
+      limit: `${AUDIO_MAX_BYTES}`,
+    }),
+    async (req, res) => {
+      const caller = await resolveAuthCaller(req);
+      if (!caller || !caller.isAdmin) {
+        res.status(403).json({ error: 'Admin authorization required.' });
+        return;
+      }
+      const slotRaw = String(req.query.slot || '').trim();
+      if (!AUDIO_SLOTS.includes(slotRaw as ServerAudioSlotKey)) {
+        res.status(400).json({ error: 'Invalid audio slot.' });
+        return;
+      }
+      const slot = slotRaw as ServerAudioSlotKey;
+      const bodyBuf = req.body as Buffer;
+      if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length === 0) {
+        res.status(400).json({ error: 'Empty audio file.' });
+        return;
+      }
+      if (bodyBuf.length > AUDIO_MAX_BYTES) {
+        res.status(413).json({ error: 'Audio file exceeds 8 MB limit.' });
+        return;
+      }
+
+      const rawName = String(req.query.fileName || 'track.mp3').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+      const headerMime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const origExt = path.extname(rawName).toLowerCase();
+      const ext = EXT_TO_MIME[origExt] ? origExt : MIME_TO_EXT[headerMime] || '';
+      if (!ext || !EXT_TO_MIME[ext]) {
+        res.status(400).json({ error: 'Unsupported audio format. Upload MP3, WAV, OGG, M4A, AAC, WebM, or FLAC.' });
+        return;
+      }
+      const mimeType = EXT_TO_MIME[ext];
+
+      ensureAudioDirs();
+      const safeName = `${slot}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+      const destPath = path.resolve(AUDIO_UPLOADS_DIR, safeName);
+      if (!destPath.startsWith(AUDIO_UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid destination path.' });
+        return;
+      }
+
+      try {
+        fs.writeFileSync(destPath, bodyBuf);
+        const cfg = loadAudioConfig();
+        const cur = cfg.slots[slot];
+        if (cur.url.startsWith('/api/audio/files/')) {
+          removeLocalUploadedFileIfOwned(cur.url);
+        }
+        const now = new Date().toISOString();
+        const publicUrl = `/api/audio/files/${safeName}`;
+        cfg.slots[slot] = {
+          slot,
+          url: publicUrl,
+          fileName: rawName,
+          mimeType,
+          volume: cur.volume,
+          enabled: true,
+          loop: slot === 'backgroundMusic',
+          updatedAt: now,
+        };
+        cfg.updatedAt = now;
+        saveAudioConfig(cfg);
+        res.json({ url: publicUrl, config: cfg });
+      } catch {
+        res.status(500).json({ error: 'Failed to store uploaded audio file.' });
+      }
+    }
+  );
+
+  app.delete('/api/audio/slot/:slot', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const slotRaw = String(req.params.slot || '').trim();
+    if (!AUDIO_SLOTS.includes(slotRaw as ServerAudioSlotKey)) {
+      res.status(400).json({ error: 'Invalid audio slot.' });
+      return;
+    }
+    const slot = slotRaw as ServerAudioSlotKey;
+    const cfg = loadAudioConfig();
+    const cur = cfg.slots[slot];
+    if (cur.url.startsWith('/api/audio/files/')) {
+      removeLocalUploadedFileIfOwned(cur.url);
+    }
+    const now = new Date().toISOString();
+    cfg.slots[slot] = {
+      slot,
+      url: '',
+      volume: slot === 'backgroundMusic' ? 0.55 : 0.85,
+      enabled: true,
+      loop: slot === 'backgroundMusic',
+      updatedAt: now,
+    };
+    cfg.updatedAt = now;
+    try {
+      saveAudioConfig(cfg);
+      res.json(cfg);
+    } catch {
+      res.status(500).json({ error: 'Failed to reset audio slot.' });
+    }
+  });
+
+  app.get('/api/audio/files/:filename', (req, res) => {
+    const fname = String(req.params.filename || '');
+    if (!/^[a-zA-Z0-9_-]+\.(mp3|wav|ogg|webm|m4a|aac|flac)$/.test(fname)) {
+      res.status(400).json({ error: 'Invalid audio filename.' });
+      return;
+    }
+    const filePath = path.resolve(AUDIO_UPLOADS_DIR, fname);
+    if (!filePath.startsWith(AUDIO_UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Audio file not found.' });
+      return;
+    }
+    const ext = path.extname(fname).toLowerCase();
+    const contentType = EXT_TO_MIME[ext] || 'application/octet-stream';
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const range = req.headers.range;
+
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', contentType);
+
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (m) {
+        const start = m[1] ? parseInt(m[1], 10) : 0;
+        const end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+        if (start <= end && start < total) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+      }
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      return;
+    }
+
+    res.setHeader('Content-Length', String(total));
+    fs.createReadStream(filePath).pipe(res);
   });
 
   // Unknown API route handler
