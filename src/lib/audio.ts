@@ -317,59 +317,63 @@ function buildImpulseResponse(ctx: AudioContext, duration = 2.4, decay = 2.6): A
 
 function ensureGraph(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
 
-  if (!audioCtx) {
-    audioCtx = new Ctx();
+    if (!audioCtx) {
+      audioCtx = new Ctx();
 
-    const compressor = audioCtx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-16, audioCtx.currentTime);
-    compressor.knee.setValueAtTime(18, audioCtx.currentTime);
-    compressor.ratio.setValueAtTime(3.2, audioCtx.currentTime);
-    compressor.attack.setValueAtTime(0.008, audioCtx.currentTime);
-    compressor.release.setValueAtTime(0.18, audioCtx.currentTime);
+      const compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-16, audioCtx.currentTime);
+      compressor.knee.setValueAtTime(18, audioCtx.currentTime);
+      compressor.ratio.setValueAtTime(3.2, audioCtx.currentTime);
+      compressor.attack.setValueAtTime(0.008, audioCtx.currentTime);
+      compressor.release.setValueAtTime(0.18, audioCtx.currentTime);
 
-    masterGain = audioCtx.createGain();
-    masterGain.gain.setValueAtTime(muted ? 0.0001 : 0.94, audioCtx.currentTime);
+      masterGain = audioCtx.createGain();
+      masterGain.gain.setValueAtTime(muted ? 0.0001 : 0.94, audioCtx.currentTime);
 
-    sfxBus = audioCtx.createGain();
-    sfxBus.gain.setValueAtTime(
-      !muted && prefs.sfxEnabled ? Math.max(0.0001, prefs.sfxVolume) : 0.0001,
-      audioCtx.currentTime
-    );
+      sfxBus = audioCtx.createGain();
+      sfxBus.gain.setValueAtTime(
+        !muted && prefs.sfxEnabled ? Math.max(0.0001, prefs.sfxVolume) : 0.0001,
+        audioCtx.currentTime
+      );
 
-    bgBus = audioCtx.createGain();
-    bgBus.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      bgBus = audioCtx.createGain();
+      bgBus.gain.setValueAtTime(0.0001, audioCtx.currentTime);
 
-    reverbNode = audioCtx.createConvolver();
-    reverbNode.buffer = buildImpulseResponse(audioCtx, 2.4, 2.6);
+      reverbNode = audioCtx.createConvolver();
+      reverbNode.buffer = buildImpulseResponse(audioCtx, 2.4, 2.6);
 
-    const reverbFilter = audioCtx.createBiquadFilter();
-    reverbFilter.type = 'lowpass';
-    reverbFilter.frequency.setValueAtTime(3600, audioCtx.currentTime);
+      const reverbFilter = audioCtx.createBiquadFilter();
+      reverbFilter.type = 'lowpass';
+      reverbFilter.frequency.setValueAtTime(3600, audioCtx.currentTime);
 
-    reverbSend = audioCtx.createGain();
-    reverbSend.gain.setValueAtTime(0.28, audioCtx.currentTime);
+      reverbSend = audioCtx.createGain();
+      reverbSend.gain.setValueAtTime(0.28, audioCtx.currentTime);
 
-    sfxBus.connect(masterGain);
-    sfxBus.connect(reverbSend);
-    bgBus.connect(masterGain);
-    bgBus.connect(reverbSend);
-    reverbSend.connect(reverbNode);
-    reverbNode.connect(reverbFilter);
-    reverbFilter.connect(masterGain);
+      sfxBus.connect(masterGain);
+      sfxBus.connect(reverbSend);
+      bgBus.connect(masterGain);
+      bgBus.connect(reverbSend);
+      reverbSend.connect(reverbNode);
+      reverbNode.connect(reverbFilter);
+      reverbFilter.connect(masterGain);
 
-    masterGain.connect(compressor);
-    compressor.connect(audioCtx.destination);
+      masterGain.connect(compressor);
+      compressor.connect(audioCtx.destination);
+    }
+
+    if (audioCtx.state === 'suspended') {
+      void audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  } catch {
+    return null;
   }
-
-  if (audioCtx.state === 'suspended') {
-    void audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
 }
 
 function stopCustomBgAudio(): void {
@@ -799,12 +803,16 @@ export function stopBackgroundAmbience(): void {
 }
 
 export function unlockAndStartAudio(): void {
-  const ctx = ensureGraph();
-  if (!ctx) return;
-  if (!bgStarted) {
-    startBackgroundAmbience();
-  } else {
-    syncBusGainsAndCustomBg();
+  try {
+    const ctx = ensureGraph();
+    if (!ctx) return;
+    if (!bgStarted) {
+      startBackgroundAmbience();
+    } else {
+      syncBusGainsAndCustomBg();
+    }
+  } catch {
+    // ignore audio unlock failures so UI clicks are never interrupted
   }
 }
 
@@ -839,11 +847,15 @@ function speakCongratulations(text: string, volScale = 1): void {
 // ---- Public Sound Triggers ----
 
 export function sfxClick(): void {
-  if (tryPlayCustomSfx('uiClick')) return;
-  const s = slotGainScale('uiClick');
-  playFilteredNoise({ duration: 0.018, volume: 0.05, centerFreq: 3100, q: 3.4, gainScale: s });
-  playVoice({ freq: 1240, endFreq: 720, duration: 0.038, type: 'triangle', volume: 0.06, attack: 0.002, filterFreq: 3400, gainScale: s });
-  playVoice({ freq: 460, duration: 0.026, type: 'sine', volume: 0.038, attack: 0.002, gainScale: s });
+  try {
+    if (tryPlayCustomSfx('uiClick')) return;
+    const s = slotGainScale('uiClick');
+    playFilteredNoise({ duration: 0.018, volume: 0.05, centerFreq: 3100, q: 3.4, gainScale: s });
+    playVoice({ freq: 1240, endFreq: 720, duration: 0.038, type: 'triangle', volume: 0.06, attack: 0.002, filterFreq: 3400, gainScale: s });
+    playVoice({ freq: 460, duration: 0.026, type: 'sine', volume: 0.038, attack: 0.002, gainScale: s });
+  } catch {
+    // ignore SFX errors
+  }
 }
 
 export function sfxJoinSeat(isSelf = true): void {
@@ -965,51 +977,55 @@ export function sfxSettle(): void {
 let openingPlayedInSession = false;
 
 export function playOpeningMusic(force = false): void {
-  if (muted) return;
-  if (openingPlayedInSession && !force) return;
-  if (!isSlotPlayable('openingMusic')) return;
-  const ctx = ensureGraph();
-  if (!ctx) return;
-  // Wait for user gesture if browser keeps AudioContext suspended
-  if (ctx.state === 'suspended' && !force) return;
-  openingPlayedInSession = true;
+  try {
+    if (muted) return;
+    if (openingPlayedInSession && !force) return;
+    if (!isSlotPlayable('openingMusic')) return;
+    const ctx = ensureGraph();
+    if (!ctx) return;
+    // Wait for user gesture if browser keeps AudioContext suspended
+    if (ctx.state === 'suspended' && !force) return;
+    openingPlayedInSession = true;
 
-  const url = getCustomSlotUrl('openingMusic');
-  if (url) {
-    try {
-      const a = new Audio(url);
-      a.volume = Math.max(0.08, Math.min(1, computeSlotVolume('openingMusic') || 0.72));
-      a.loop = false;
-      void a.play().catch(() => {
-        openingPlayedInSession = false;
-      });
-      return;
-    } catch {
-      // fall through to synthesized opening music
+    const url = getCustomSlotUrl('openingMusic');
+    if (url) {
+      try {
+        const a = new Audio(url);
+        a.volume = Math.max(0.08, Math.min(1, computeSlotVolume('openingMusic') || 0.72));
+        a.loop = false;
+        void a.play().catch(() => {
+          openingPlayedInSession = false;
+        });
+        return;
+      } catch {
+        // fall through to synthesized opening music
+      }
     }
-  }
 
-  const s = slotGainScale('openingMusic') || 0.9;
-  // Grand luxury velvet & golden casino opening fanfare (~2.8s)
-  playTimpaniHit(98.0, 0.13, 0.0, 0.7, s);
-  playPianoNote(196.0, 2.2, 0.052, 0.02, 'sfx');
-  playPianoNote(246.94, 2.1, 0.045, 0.08, 'sfx');
-  playPianoNote(293.66, 2.0, 0.045, 0.14, 'sfx');
-  playHarpNote(293.66, 1.0, 0.06, 0.18, 'sfx', s);
-  playHarpNote(392.0, 1.05, 0.065, 0.28, 'sfx', s);
-  playHarpNote(493.88, 1.1, 0.068, 0.38, 'sfx', s);
-  playHarpNote(587.33, 1.15, 0.072, 0.48, 'sfx', s);
-  playHarpNote(783.99, 1.25, 0.076, 0.58, 'sfx', s);
-  playTimpaniHit(130.81, 0.12, 0.72, 0.6, s);
-  playBellNote(523.25, 1.4, 0.072, 0.74, 'sfx', s);
-  playBellNote(659.25, 1.45, 0.074, 0.86, 'sfx', s);
-  playBellNote(783.99, 1.5, 0.078, 0.98, 'sfx', s);
-  playBellNote(1046.5, 1.75, 0.085, 1.12, 'sfx', s);
-  playHarpNote(1318.51, 1.55, 0.055, 1.28, 'sfx', s);
-  playPianoNote(261.63, 2.2, 0.05, 1.12, 'sfx');
-  playPianoNote(329.63, 2.1, 0.044, 1.16, 'sfx');
-  playPianoNote(392.0, 2.0, 0.044, 1.2, 'sfx');
-  playPianoNote(523.25, 2.2, 0.04, 1.24, 'sfx');
+    const s = slotGainScale('openingMusic') || 0.9;
+    // Grand luxury velvet & golden casino opening fanfare (~2.8s)
+    playTimpaniHit(98.0, 0.13, 0.0, 0.7, s);
+    playPianoNote(196.0, 2.2, 0.052, 0.02, 'sfx');
+    playPianoNote(246.94, 2.1, 0.045, 0.08, 'sfx');
+    playPianoNote(293.66, 2.0, 0.045, 0.14, 'sfx');
+    playHarpNote(293.66, 1.0, 0.06, 0.18, 'sfx', s);
+    playHarpNote(392.0, 1.05, 0.065, 0.28, 'sfx', s);
+    playHarpNote(493.88, 1.1, 0.068, 0.38, 'sfx', s);
+    playHarpNote(587.33, 1.15, 0.072, 0.48, 'sfx', s);
+    playHarpNote(783.99, 1.25, 0.076, 0.58, 'sfx', s);
+    playTimpaniHit(130.81, 0.12, 0.72, 0.6, s);
+    playBellNote(523.25, 1.4, 0.072, 0.74, 'sfx', s);
+    playBellNote(659.25, 1.45, 0.074, 0.86, 'sfx', s);
+    playBellNote(783.99, 1.5, 0.078, 0.98, 'sfx', s);
+    playBellNote(1046.5, 1.75, 0.085, 1.12, 'sfx', s);
+    playHarpNote(1318.51, 1.55, 0.055, 1.28, 'sfx', s);
+    playPianoNote(261.63, 2.2, 0.05, 1.12, 'sfx');
+    playPianoNote(329.63, 2.1, 0.044, 1.16, 'sfx');
+    playPianoNote(392.0, 2.0, 0.044, 1.2, 'sfx');
+    playPianoNote(523.25, 2.2, 0.04, 1.24, 'sfx');
+  } catch {
+    // ignore audio playback errors
+  }
 }
 
 export function resetOpeningMusicFlag(): void {

@@ -44,6 +44,7 @@ import {
   syncUserAccountAndTelemetry,
 } from './lib/ledgerEngine';
 import type {
+  AdminPermissionKey,
   CurrencyCode,
   CurrencyConfig,
   DepositRecord,
@@ -76,6 +77,8 @@ const INITIAL_DEMO_CREDITS: Record<CurrencyCode, number> = {
   RUB: 0,
   USDT: 0,
 };
+
+const EMPTY_PERMISSIONS: AdminPermissionKey[] = [];
 
 function readIsPortraitMobile(): boolean {
   if (typeof window === 'undefined') return false;
@@ -197,14 +200,16 @@ function PlatformShell() {
     const syncFromLocation = () => {
       const route = parseAppRoute();
       if (route.mode === 'admin') {
-        setMode('admin');
-        if (route.adminTab) setAdminInitialTab(route.adminTab);
+        setMode((prev) => (prev === 'admin' ? prev : 'admin'));
+        if (route.adminTab) {
+          setAdminInitialTab((prev) => (prev === route.adminTab ? prev : route.adminTab));
+        }
       } else {
-        setMode('user');
-        setUserTabState(route.userTab);
-        setWalletFocusState(route.walletFocus);
+        setMode((prev) => (prev === 'user' ? prev : 'user'));
+        setUserTabState((prev) => (prev === route.userTab ? prev : route.userTab));
+        setWalletFocusState((prev) => (prev === route.walletFocus ? prev : route.walletFocus));
         if (route.authMode) {
-          setAuthModalMode(route.authMode);
+          setAuthModalMode((prev) => (prev === route.authMode ? prev : route.authMode!));
         }
       }
     };
@@ -340,26 +345,38 @@ function PlatformShell() {
 
   // Unlock opening fanfare & velvet background lounge ambience on launch / first gesture
   useEffect(() => {
-    playOpeningMusic(false);
-    const onFirstGesture = () => {
-      unlockAndStartAudio();
+    try {
       playOpeningMusic(false);
+    } catch {
+      // ignore initial autoplay errors
+    }
+    const onFirstGesture = () => {
+      try {
+        unlockAndStartAudio();
+        playOpeningMusic(false);
+      } catch {
+        // ignore audio errors
+      }
     };
     const onDocClick = (e: MouseEvent) => {
-      unlockAndStartAudio();
-      playOpeningMusic(false);
-      const target = e.target as HTMLElement | null;
-      const btn = target?.closest('button, [role="button"]') as HTMLButtonElement | null;
-      if (!btn || btn.disabled || btn.dataset.silentClick === 'true') return;
-      sfxClick();
+      try {
+        unlockAndStartAudio();
+        playOpeningMusic(false);
+        const target = e.target as HTMLElement | null;
+        const btn = target?.closest('button, [role="button"]') as HTMLButtonElement | null;
+        if (!btn || btn.disabled || btn.dataset.silentClick === 'true') return;
+        sfxClick();
+      } catch {
+        // never interrupt UI button clicks if audio fails
+      }
     };
     window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
     window.addEventListener('keydown', onFirstGesture, { once: true });
-    document.addEventListener('click', onDocClick, true);
+    document.addEventListener('click', onDocClick, false);
     return () => {
       window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
-      document.removeEventListener('click', onDocClick, true);
+      document.removeEventListener('click', onDocClick, false);
       stopBackgroundAmbience();
     };
   }, []);
@@ -635,7 +652,7 @@ function PlatformShell() {
     }
     setHowToPlayOpen(false);
     setUserTab('pools');
-  }, [activeSlab, handleUpdateDemoRoom]);
+  }, [activeSlab, handleUpdateDemoRoom, setUserTab]);
 
   const handleGoToDeposit = useCallback(() => {
     setHowToPlayOpen(false);
@@ -704,8 +721,9 @@ function PlatformShell() {
         )}
         <AdminPanel
           isAdmin={isAdmin}
-          userPermissions={profile?.permissions || []}
+          userPermissions={profile?.permissions ?? EMPTY_PERMISSIONS}
           initialTab={adminInitialTab}
+          onTabChange={(next) => setAdminInitialTab(next)}
           adminEmailSessionActive={adminEmailSessionActive}
           adminSessionToken={adminEmailSessionActive ? emailSession?.token || null : null}
           onAdminSessionRotated={(next) => setEmailSession(next)}
@@ -1024,7 +1042,7 @@ function PlatformShell() {
                 demoCreditsMinor={activeDemoCredits}
                 isAdmin={isAdmin}
                 adminEmailSessionActive={adminEmailSessionActive}
-                userPermissions={profile?.permissions || []}
+                userPermissions={profile?.permissions ?? EMPTY_PERMISSIONS}
                 onOpenDeposit={() => navigateUser('wallet', 'deposit')}
                 onOpenWithdraw={() => navigateUser('wallet', 'withdraw')}
                 onOpenAdmin={() => {

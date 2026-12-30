@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -100,6 +100,7 @@ interface AdminPanelProps {
   isAdmin: boolean;
   userPermissions?: AdminPermissionKey[];
   initialTab?: AdminTab;
+  onTabChange?: (next: AdminTab) => void;
   adminEmailSessionActive?: boolean;
   adminSessionToken?: string | null;
   onAdminSessionRotated?: (session: {
@@ -128,6 +129,7 @@ export function AdminPanel({
   isAdmin,
   userPermissions = [],
   initialTab,
+  onTabChange,
   adminEmailSessionActive = false,
   adminSessionToken = null,
   onAdminSessionRotated,
@@ -191,36 +193,66 @@ export function AdminPanel({
     return 'treasury';
   });
 
+  const visibleTabIdsKey = visibleTabs.map((t) => t.id).join(',');
+  const tabRef = useRef<AdminTab>(tab);
+  tabRef.current = tab;
+  const prevInitialTabRef = useRef<AdminTab | undefined>(initialTab);
+
   const setTab = (next: AdminTab) => {
+    tabRef.current = next;
     setTabState(next);
+    onTabChange?.(next);
     navigateHash(buildAdminHash(next));
   };
 
+  // Only follow initialTab when the parent genuinely navigates to a different tab
   useEffect(() => {
-    if (initialTab && visibleTabs.some((t) => t.id === initialTab)) {
-      setTabState(initialTab);
-      navigateHash(buildAdminHash(initialTab), true);
-    } else if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === tab)) {
-      setTabState(visibleTabs[0].id);
-      navigateHash(buildAdminHash(visibleTabs[0].id), true);
-    } else if (isAdmin || userPermissions.length > 0 || adminEmailSessionActive) {
-      const currentRoute = parseAppRoute();
-      if (currentRoute.mode === 'admin' && !currentRoute.adminTab) {
-        navigateHash(buildAdminHash(tab), true);
+    if (initialTab && initialTab !== prevInitialTabRef.current) {
+      prevInitialTabRef.current = initialTab;
+      if (visibleTabs.some((t) => t.id === initialTab) && tabRef.current !== initialTab) {
+        tabRef.current = initialTab;
+        setTabState(initialTab);
       }
     }
-  }, [initialTab, visibleTabs, tab, isAdmin, userPermissions.length, adminEmailSessionActive]);
+  }, [initialTab, visibleTabIdsKey]);
+
+  // Fallback only if current tab is no longer permitted; normalize bare #/admin once
+  useEffect(() => {
+    if (visibleTabs.length === 0) return;
+    const isCurrentAllowed = visibleTabs.some((t) => t.id === tabRef.current);
+    if (!isCurrentAllowed) {
+      const fallback = visibleTabs[0].id;
+      tabRef.current = fallback;
+      setTabState(fallback);
+      onTabChange?.(fallback);
+      navigateHash(buildAdminHash(fallback), true);
+      return;
+    }
+    if (isAdmin || userPermissions.length > 0 || adminEmailSessionActive) {
+      const currentRoute = parseAppRoute();
+      if (currentRoute.mode === 'admin' && !currentRoute.adminTab) {
+        navigateHash(buildAdminHash(tabRef.current), true);
+      }
+    }
+  }, [visibleTabIdsKey, isAdmin, userPermissions.length, adminEmailSessionActive]);
 
   useEffect(() => {
     const onHashChange = () => {
       const route = parseAppRoute();
-      if (route.mode === 'admin' && route.adminTab && visibleTabs.some((t) => t.id === route.adminTab)) {
+      if (
+        route.mode === 'admin' &&
+        route.adminTab &&
+        route.adminTab !== tabRef.current &&
+        visibleTabs.some((t) => t.id === route.adminTab)
+      ) {
+        tabRef.current = route.adminTab;
+        prevInitialTabRef.current = route.adminTab;
         setTabState(route.adminTab);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [visibleTabs]);
+  }, [visibleTabIdsKey]);
 
   const [loading, setLoading] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -546,7 +578,8 @@ export function AdminPanel({
       onRefreshConfig();
       await loadAdminData();
     } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, `treasuryReserves/${editReserveCur}`);
+      console.error('Reserve update error:', e);
+      onNotify('err', e instanceof Error ? e.message : 'Failed to update treasury reserves.');
     }
   };
 
@@ -569,7 +602,8 @@ export function AdminPanel({
       await loadAdminData();
       onNotify('ok', 'Platform configuration saved.');
     } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, 'systemFlags/global');
+      console.error('Config update error:', e);
+      onNotify('err', e instanceof Error ? e.message : 'Failed to save platform configuration.');
     }
   };
 

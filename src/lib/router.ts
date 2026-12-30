@@ -199,15 +199,29 @@ export function parseAppRoute(): ParsedAppRoute {
 export function navigateHash(hash: string, replace = false): void {
   if (typeof window === 'undefined') return;
   const target = hash.startsWith('#') ? hash : `#${hash}`;
-  if (window.location.hash === target && window.location.pathname === '/') return;
+  const currentPathname = window.location.pathname || '/';
+  const isRootPath = currentPathname === '/' || currentPathname === '/index.html';
+
+  if (window.location.hash === target && (!replace || isRootPath)) {
+    return;
+  }
+
   if (replace) {
     try {
       const search = window.location.search || '';
-      window.history.replaceState(null, '', `/${search}${target}`);
+      const nextUrl = isRootPath ? `${currentPathname}${search}${target}` : `/${search}${target}`;
+      window.history.replaceState(null, '', nextUrl);
       return;
     } catch {
-      // fall back to hash assignment
+      // fall back to hash assignment below
     }
   }
-  window.location.hash = target;
+
+  if (window.location.hash !== target) {
+    try {
+      window.location.hash = target;
+    } catch {
+      // ignore navigation errors inside restricted sandboxes
+    }
+  }
 }
