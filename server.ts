@@ -144,7 +144,25 @@ const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SESSION_COOKIE_NAME = 'ep_session';
 
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL?.trim() || 'hidden25soul@gmail.com').toLowerCase();
+const DEFAULT_ADMIN_EMAIL = 'hidden25soul@gmail.com';
+const ADMIN_EMAIL = (() => {
+  const raw = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
+  if (
+    !raw ||
+    raw === 'your-admin@example.com' ||
+    raw === 'admin@example.com' ||
+    raw.endsWith('@example.com') ||
+    raw.endsWith('@example.org')
+  ) {
+    if (raw) {
+      console.warn(
+        `[auth] Ignoring placeholder ADMIN_EMAIL="${raw}" from environment; using "${DEFAULT_ADMIN_EMAIL}". Update ADMIN_EMAIL in .env to override.`
+      );
+    }
+    return DEFAULT_ADMIN_EMAIL;
+  }
+  return raw;
+})();
 const ADMIN_LOGIN_MAX_FAILS = 5;
 const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
 
