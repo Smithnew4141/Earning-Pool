@@ -1334,6 +1334,66 @@ export async function cancelAndRefundWaitingRoom(room: Room, currentUid: string)
   }
 }
 
+export async function cancelAndRefundExpiredLockedRoom(
+  room: Room,
+  currentUid: string
+): Promise<{ refunded: boolean; refundMinor: number }> {
+  const ts = nowIso();
+  const rRef = doc(db, 'rooms', room.roomId);
+  const wRef = doc(db, 'wallets', walletDocId(currentUid, room.currency));
+  let refunded = false;
+  let refundMinor = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const rSnap = await tx.get(rRef);
+      if (!rSnap.exists()) return;
+      const liveRoom = rSnap.data() as Room;
+      if (liveRoom.status !== 'LOCKED_20S') return;
+
+      tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
+
+      if (liveRoom.seatUids.includes(currentUid)) {
+        const wSnap = await tx.get(wRef);
+        if (wSnap.exists()) {
+          const w = wSnap.data() as Wallet;
+          const refundAmt = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
+          if (refundAmt > 0) {
+            const updated: Wallet = {
+              ...w,
+              availableCashMinor: w.availableCashMinor + refundAmt,
+              escrowLockedMinor: w.escrowLockedMinor - refundAmt,
+              updatedAt: ts,
+            };
+            const refEntry = makeLedgerEntry({
+              idempotencyKey: `expired_refund_${room.roomId}_c${liveRoom.cycle}_${currentUid}`,
+              uid: currentUid,
+              currency: liveRoom.currency,
+              entryType: 'POOL_REFUND',
+              availableDeltaMinor: refundAmt,
+              escrowDeltaMinor: -refundAmt,
+              bonusDeltaMinor: 0,
+              walletAfter: updated,
+              refType: 'ROOM',
+              refId: room.roomId,
+              memo: `Expired round auto-refund (${liveRoom.currency} Slab ${liveRoom.slabNumber})`,
+              createdAt: ts,
+            });
+            tx.set(wRef, updated);
+            tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
+            refunded = true;
+            refundMinor = refundAmt;
+          }
+        }
+      }
+    });
+    return { refunded, refundMinor };
+  } catch (err) {
+    console.warn('Could not auto-recover expired locked room:', err);
+    return { refunded: false, refundMinor: 0 };
+  }
+}
+
 export async function settleLockedRoom(room: Room, callerUid: string): Promise<{ draw: DrawRecord; autoRejoined: boolean }> {
   if (room.status !== 'LOCKED_20S' || (room.seatCount !== POOL_SEATS && room.seatCount !== 4)) {
     throw new Error(`Room must be LOCKED_20S with ${POOL_SEATS}/${POOL_SEATS} seats to settle.`);

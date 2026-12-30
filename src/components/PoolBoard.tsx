@@ -15,6 +15,7 @@ import {
 import { computePoolMath, formatMinor, POOL_SEATS } from '../lib/config';
 import {
   addRobotSeatsToRoom,
+  cancelAndRefundExpiredLockedRoom,
   FAKE_TEST_PLAYER_NAMES,
   generateRobotSeat,
   getBotMainWalletMinor,
@@ -322,6 +323,8 @@ export function PoolBoard({
   const spinTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const payoutTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const autoSettledRoomRef = useRef<string | null>(null);
+  const settleRetriesRef = useRef<Record<string, number>>({});
+  const settleRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const robotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const robotBusyRef = useRef<boolean>(false);
@@ -381,6 +384,7 @@ export function PoolBoard({
   useEffect(() => {
     return () => {
       if (spinTimerRef.current) clearInterval(spinTimerRef.current);
+      if (settleRetryTimerRef.current) clearTimeout(settleRetryTimerRef.current);
       for (const id of payoutTimersRef.current) clearTimeout(id);
     };
   }, []);
@@ -402,17 +406,20 @@ export function PoolBoard({
     liveSlabRooms[0] ||
     null;
 
+  const isLiveTerminal =
+    liveActiveRoom?.status === 'SETTLED' || liveActiveRoom?.status === 'CANCELLED_REFUND';
+
   const usingDemoTable =
-    !uid || !hasRealDeposit || !liveActiveRoom || (liveActiveRoom.status === 'SETTLED' && Boolean(demoRoom));
+    !uid || !hasRealDeposit || !liveActiveRoom || (isLiveTerminal && Boolean(demoRoom));
 
   // Ensure demo playground immediately looks alive with simulated players when user hasn't deposited yet
   useEffect(() => {
     if (!selectedSlab || demoRoom) return;
-    if (!uid || !hasRealDeposit || !liveActiveRoom || liveActiveRoom.status === 'SETTLED') {
+    if (!uid || !hasRealDeposit || !liveActiveRoom || isLiveTerminal) {
       const initialSeats = !hasRealDeposit ? 4 : 0;
       onUpdateDemoRoomRef.current(selectedSlab.slabId, makeLocalSandboxRoom(selectedSlab, initialSeats));
     }
-  }, [selectedSlab?.slabId, demoRoom, uid, hasRealDeposit, liveActiveRoom?.status, liveActiveRoom?.roomId]);
+  }, [selectedSlab?.slabId, demoRoom, uid, hasRealDeposit, liveActiveRoom?.status, liveActiveRoom?.roomId, isLiveTerminal]);
 
   const fallbackDemoRoom = useMemo(() => {
     if (!selectedSlab) return null;
@@ -702,7 +709,7 @@ export function PoolBoard({
             ? `New ${currency} Slab ${selectedSlab.slabNumber} table spawned (${room.seatCount}/${POOL_SEATS}).`
             : `Joined table (${room.seatCount}/${POOL_SEATS}). ${room.status === 'LOCKED_20S' ? 'Draw timer locked!' : 'Stake locked 1:1.'}`
         );
-      } else if (uid && (!liveActiveRoom || liveActiveRoom.status === 'SETTLED')) {
+      } else if (uid && (!liveActiveRoom || isLiveTerminal)) {
         const previewBots =
           demoRoom && demoRoom.status === 'WAITING'
             ? demoRoom.seatUids
@@ -873,12 +880,46 @@ export function PoolBoard({
       setSpotlightSeat(null);
       setIsSpinning(false);
       const msg = e instanceof Error ? e.message : 'Failed to settle draw.';
-      onNotify(
-        'err',
-        msg.includes('commit envelope')
-          ? 'This older table expired after a server restart. Spawn a new table from Profile.'
-          : msg
-      );
+      const lower = msg.toLowerCase();
+      const isInvalidEnvelope =
+        lower.includes('commit envelope') ||
+        lower.includes('commit hash') ||
+        lower.includes('mismatched') ||
+        lower.includes('missing');
+      const retryCount = (settleRetriesRef.current[activeRoom.roomId] ?? 0) + 1;
+      settleRetriesRef.current[activeRoom.roomId] = retryCount;
+
+      if (uid && !usingDemoTable && (isInvalidEnvelope || retryCount >= 3)) {
+        const res = await cancelAndRefundExpiredLockedRoom(activeRoom, uid);
+        if (res.refunded && res.refundMinor > 0) {
+          persistPoolBalance(effectivePoolBalanceMinor + res.refundMinor);
+        }
+        delete settleRetriesRef.current[activeRoom.roomId];
+        autoSettledRoomRef.current = null;
+        if (selectedSlab) {
+          onUpdateDemoRoom(
+            slabKey,
+            makeLocalSandboxRoom(selectedSlab, 0, (activeRoom.cycle ?? 1) + 1)
+          );
+        }
+        onNotify(
+          'ok',
+          res.refunded
+            ? `Previous round expired — ${formatMinor(res.refundMinor, currency)} refunded. Fresh table is ready!`
+            : 'Previous round expired after a server update — a fresh table is now open!'
+        );
+      } else if (uid && !usingDemoTable && retryCount < 3) {
+        onNotify('err', `${msg} Retrying automatically...`);
+        if (settleRetryTimerRef.current) clearTimeout(settleRetryTimerRef.current);
+        const roomIdToRetry = activeRoom.roomId;
+        settleRetryTimerRef.current = setTimeout(() => {
+          if (autoSettledRoomRef.current === roomIdToRetry) {
+            autoSettledRoomRef.current = null;
+          }
+        }, 3000);
+      } else {
+        onNotify('err', msg);
+      }
     } finally {
       setBusy(null);
     }
@@ -1580,12 +1621,29 @@ export function PoolBoard({
                   return;
                 }
                 if (isLockedOrSpinning) {
-                  onNotify('ok', 'Round is in progress — next table opens automatically.');
-                  return;
+                  if (isSeated) {
+                    onNotify(
+                      'ok',
+                      remainingSec && remainingSec > 0
+                        ? `You're in this round (${remainingSec}s left) — next table opens automatically.`
+                        : 'Settling current round — next table opens automatically.'
+                    );
+                    return;
+                  }
+                  if (activeRoom && uid && !usingDemoTable && remainingSec === 0 && !isSpinning) {
+                    setBusy('join');
+                    void cancelAndRefundExpiredLockedRoom(activeRoom, uid)
+                      .then(() => {
+                        autoSettledRoomRef.current = null;
+                        return handleJoin();
+                      })
+                      .finally(() => setBusy(null));
+                    return;
+                  }
                 }
                 void handleJoin();
               }}
-              disabled={busy === 'join' || (!isLockedOrSpinning && !canJoin && !isSeated && hasPlayableRealFunds)}
+              disabled={busy === 'join' || (isSeated && isLockedOrSpinning) || (!isLockedOrSpinning && !canJoin && !isSeated && hasPlayableRealFunds)}
               className="shrink-0 min-h-[38px] sm:min-h-[42px] md:min-h-[46px] px-4.5 sm:px-6.5 md:px-7.5 py-1.5 rounded-full border-0 outline-none text-xs sm:text-sm md:text-[15px] font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 shadow-[0_6px_24px_rgba(234,179,8,0.5)] flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 md:w-4 md:h-4 fill-slate-950 shrink-0" />
