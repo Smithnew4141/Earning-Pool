@@ -484,7 +484,7 @@ service cloud.firestore {
 
     function isValidPaymentConfig(d) {
       return d.keys().hasAll(['configId', 'currencyCode', 'category', 'providerId', 'displayName', 'direction', 'receivingAccount', 'enabled', 'updatedBy', 'updatedAt'])
-        && d.keys().hasOnly(['configId', 'currencyCode', 'category', 'providerId', 'displayName', 'direction', 'receivingAccount', 'network', 'instructions', 'minAmount', 'maxAmount', 'enabled', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['configId', 'currencyCode', 'category', 'providerId', 'displayName', 'direction', 'receivingAccount', 'network', 'instructions', 'qrCodeUrl', 'minAmount', 'maxAmount', 'enabled', 'updatedBy', 'updatedAt'])
         && isValidId(d.configId)
         && isNonEmptyStr(d.currencyCode, 8)
         && d.category in ['MOBILE_BANKING', 'BANK_AND_CARD', 'EWALLET', 'CRYPTO']
@@ -494,6 +494,7 @@ service cloud.firestore {
         && isStr(d.receivingAccount, 240)
         && (!('network' in d) || isStr(d.network, 32))
         && (!('instructions' in d) || isStr(d.instructions, 320))
+        && (!('qrCodeUrl' in d) || (isStr(d.qrCodeUrl, 200000) && (d.qrCodeUrl == '' || d.qrCodeUrl.matches('^(https://[^\\s]+|data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+)$'))))
         && (!('minAmount' in d) || (d.minAmount is number && d.minAmount >= 0))
         && (!('maxAmount' in d) || (d.maxAmount is number && d.maxAmount >= 0))
         && d.enabled is bool

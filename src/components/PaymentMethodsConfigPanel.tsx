@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Pencil, Plus, QrCode, Trash2, Upload, X } from 'lucide-react';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
 import {
   BANK_AND_CARD_METHODS,
@@ -10,8 +10,72 @@ import {
   WORLD_CURRENCIES,
   type PaymentCategoryKey,
 } from '../lib/globalPayments';
-import { adminDeletePaymentMethodConfig, adminSavePaymentMethodConfig } from '../lib/ledgerEngine';
+import {
+  adminDeletePaymentMethodConfig,
+  adminSavePaymentMethodConfig,
+  QR_CODE_URL_MAX_LENGTH,
+  QR_CODE_URL_PATTERN,
+} from '../lib/ledgerEngine';
 import type { PaymentMethodConfig } from '../types/platform';
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const TARGET_DATA_URL_MAX = 150000;
+
+async function optimizeQrImageFile(file: File): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type)) {
+    throw new Error('Please upload a PNG, JPG, or WebP QR code image.');
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error('QR code image must be smaller than 5 MB.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image file.'));
+      el.src = objectUrl;
+    });
+
+    const maxDims = [440, 360, 280, 220];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image processing is not supported in this browser.');
+
+    for (const maxDim of maxDims) {
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const width = Math.max(1, Math.round((img.naturalWidth || maxDim) * scale));
+      const height = Math.max(1, Math.round((img.naturalHeight || maxDim) * scale));
+      canvas.width = width;
+      canvas.height = height;
+      // White background keeps transparent QR codes sharp and scannable on dark UI
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      if (pngUrl.length <= TARGET_DATA_URL_MAX && QR_CODE_URL_PATTERN.test(pngUrl)) {
+        return pngUrl;
+      }
+
+      for (const quality of [0.9, 0.8, 0.68]) {
+        const webpUrl = canvas.toDataURL('image/webp', quality);
+        if (webpUrl.length <= TARGET_DATA_URL_MAX && QR_CODE_URL_PATTERN.test(webpUrl)) {
+          return webpUrl;
+        }
+        const jpgUrl = canvas.toDataURL('image/jpeg', quality);
+        if (jpgUrl.length <= TARGET_DATA_URL_MAX && QR_CODE_URL_PATTERN.test(jpgUrl)) {
+          return jpgUrl;
+        }
+      }
+    }
+
+    throw new Error('Image is still too large after compression. Please use a simpler QR screenshot or an https:// URL.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 interface PaymentMethodsConfigPanelProps {
   isAdmin: boolean;
@@ -44,9 +108,13 @@ export function PaymentMethodsConfigPanel({
   const [instructions, setInstructions] = useState<string>('');
   const [minAmount, setMinAmount] = useState<string>('');
   const [maxAmount, setMaxAmount] = useState<string>('');
+  const [qrCodeUrl, setQrCodeUrl] = useState<string>('');
+  const [qrUploading, setQrUploading] = useState<boolean>(false);
+  const [previewQr, setPreviewQr] = useState<{ title: string; url: string } | null>(null);
   const [enabled, setEnabled] = useState<boolean>(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [filterText, setFilterText] = useState<string>('');
+  const qrInputRef = useRef<HTMLInputElement | null>(null);
 
   const currencyOptions: SearchableOption[] = useMemo(
     () => [
@@ -120,6 +188,8 @@ export function PaymentMethodsConfigPanel({
     setInstructions('');
     setMinAmount('');
     setMaxAmount('');
+    setQrCodeUrl('');
+    if (qrInputRef.current) qrInputRef.current.value = '';
     setEnabled(true);
   };
 
@@ -135,8 +205,31 @@ export function PaymentMethodsConfigPanel({
     setInstructions(c.instructions || '');
     setMinAmount(typeof c.minAmount === 'number' ? String(c.minAmount) : '');
     setMaxAmount(typeof c.maxAmount === 'number' ? String(c.maxAmount) : '');
+    setQrCodeUrl(c.qrCodeUrl || '');
+    if (qrInputRef.current) qrInputRef.current.value = '';
     setEnabled(c.enabled);
   };
+
+  const handleQrFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setQrUploading(true);
+    try {
+      const optimized = await optimizeQrImageFile(file);
+      setQrCodeUrl(optimized);
+      onNotify('ok', `QR code image ready (${Math.round(optimized.length / 1024)} KB). Click Save to apply.`);
+    } catch (err) {
+      onNotify('err', err instanceof Error ? err.message : 'Failed to process QR image.');
+    } finally {
+      setQrUploading(false);
+      if (qrInputRef.current) qrInputRef.current.value = '';
+    }
+  };
+
+  const hasValidQrPreview =
+    qrCodeUrl.trim().length > 0 &&
+    qrCodeUrl.trim().length <= QR_CODE_URL_MAX_LENGTH &&
+    QR_CODE_URL_PATTERN.test(qrCodeUrl.trim());
 
   const handleSave = async () => {
     if (!isAdmin) {
@@ -151,6 +244,10 @@ export function PaymentMethodsConfigPanel({
       onNotify('err', 'Enter the receiving account, wallet address, or merchant handle.');
       return;
     }
+    if (qrCodeUrl.trim() && !hasValidQrPreview) {
+      onNotify('err', 'QR code must be a valid PNG/JPG/WebP upload or an https:// image URL.');
+      return;
+    }
     setBusy('save');
     try {
       await adminSavePaymentMethodConfig({
@@ -163,6 +260,7 @@ export function PaymentMethodsConfigPanel({
         receivingAccount,
         network: category === 'CRYPTO' ? network : undefined,
         instructions,
+        qrCodeUrl: qrCodeUrl.trim() || undefined,
         minAmount: minAmount.trim() ? Number(minAmount) : undefined,
         maxAmount: maxAmount.trim() ? Number(maxAmount) : undefined,
         enabled,
@@ -299,8 +397,8 @@ export function PaymentMethodsConfigPanel({
           </div>
         </div>
 
-        <div className="flex items-end gap-2">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer pb-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer pb-2 shrink-0">
             <input
               type="checkbox"
               checked={enabled}
@@ -309,6 +407,82 @@ export function PaymentMethodsConfigPanel({
             />
             <span>Enabled</span>
           </label>
+
+          <div className="flex-1 min-w-[200px]">
+            <label className="text-slate-400 block mb-1">
+              Payment QR Code (shown in User App)
+            </label>
+            <div className="flex items-center gap-2 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 min-h-[38px]">
+              <input
+                ref={qrInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void handleQrFileChange(e)}
+                className="hidden"
+              />
+              {hasValidQrPreview ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewQr({
+                      title: displayName.trim() || `${currencyCode} ${providerId}`,
+                      url: qrCodeUrl.trim(),
+                    })
+                  }
+                  className="w-7 h-7 rounded bg-white p-0.5 shrink-0 overflow-hidden cursor-pointer border border-slate-600"
+                  title="Preview QR code"
+                >
+                  <img
+                    src={qrCodeUrl.trim()}
+                    alt="QR preview"
+                    className="w-full h-full object-contain"
+                  />
+                </button>
+              ) : (
+                <div className="w-7 h-7 rounded bg-slate-900 border border-dashed border-slate-700 flex items-center justify-center shrink-0">
+                  <QrCode className="w-3.5 h-3.5 text-slate-500" />
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={qrUploading}
+                onClick={() => qrInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 rounded cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Upload className="w-3 h-3" />
+                <span>{qrUploading ? 'Loading...' : hasValidQrPreview ? 'Replace QR' : 'Upload QR'}</span>
+              </button>
+
+              {hasValidQrPreview ? (
+                <span className="text-[10px] font-mono text-emerald-400 truncate flex-1">
+                  {qrCodeUrl.startsWith('data:') ? 'Uploaded' : 'URL set'}
+                </span>
+              ) : (
+                <input
+                  type="url"
+                  value={qrCodeUrl}
+                  onChange={(e) => setQrCodeUrl(e.target.value)}
+                  placeholder="or https:// QR image URL"
+                  className="flex-1 min-w-0 bg-transparent text-[11px] font-mono text-slate-200 placeholder:text-slate-500 focus:outline-none"
+                />
+              )}
+
+              {qrCodeUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQrCodeUrl('');
+                    if (qrInputRef.current) qrInputRef.current.value = '';
+                  }}
+                  title="Remove QR code"
+                  className="text-slate-400 hover:text-red-400 p-0.5 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="md:col-span-3">
@@ -367,18 +541,43 @@ export function PaymentMethodsConfigPanel({
                   <th className="px-3 py-2.5">Provider</th>
                   <th className="px-3 py-2.5">Direction</th>
                   <th className="px-3 py-2.5">Receiving Account / Address</th>
+                  <th className="px-3 py-2.5">QR Code</th>
                   <th className="px-3 py-2.5">Status</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredConfigs.map((c) => (
+                {filteredConfigs.map((c) => {
+                  const rowQrValid =
+                    typeof c.qrCodeUrl === 'string' &&
+                    c.qrCodeUrl.length > 0 &&
+                    QR_CODE_URL_PATTERN.test(c.qrCodeUrl);
+                  return (
                   <tr key={c.configId}>
                     <td className="px-4 py-2.5 font-mono font-bold text-amber-300">{c.currencyCode}</td>
                     <td className="px-3 py-2.5 text-slate-300">{CATEGORY_LABELS[c.category]}</td>
                     <td className="px-3 py-2.5 text-white font-semibold">{c.displayName}</td>
                     <td className="px-3 py-2.5 font-mono text-slate-300">{c.direction}</td>
                     <td className="px-3 py-2.5 font-mono text-slate-400 max-w-[220px] truncate">{c.receivingAccount}</td>
+                    <td className="px-3 py-2.5">
+                      {rowQrValid ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewQr({ title: `${c.currencyCode} · ${c.displayName}`, url: c.qrCodeUrl! })
+                          }
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                          title="Click to preview uploaded QR code"
+                        >
+                          <span className="w-7 h-7 rounded bg-white p-0.5 inline-flex items-center justify-center border border-slate-600">
+                            <img src={c.qrCodeUrl} alt={`${c.displayName} QR`} className="w-full h-full object-contain" />
+                          </span>
+                          <span>View</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">Auto</span>
+                      )}
+                    </td>
                     <td className={`px-3 py-2.5 font-mono font-semibold ${c.enabled ? 'text-emerald-400' : 'text-red-400'}`}>
                       {c.enabled ? 'ACTIVE' : 'OFF'}
                     </td>
@@ -411,12 +610,47 @@ export function PaymentMethodsConfigPanel({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {previewQr && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setPreviewQr(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-xs w-full space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-white truncate">{previewQr.title}</div>
+              <button
+                type="button"
+                onClick={() => setPreviewQr(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close QR preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-white rounded-xl p-3 flex items-center justify-center">
+              <img
+                src={previewQr.url}
+                alt={previewQr.title}
+                className="max-h-64 max-w-full object-contain"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400 text-center">
+              Customers see this QR code on the Deposit screen when paying via this method.
+            </p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

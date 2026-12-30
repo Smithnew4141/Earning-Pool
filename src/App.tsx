@@ -36,7 +36,7 @@ import {
   CURRENCY_ORDER,
   formatMinor,
 } from './lib/config';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth, db, googleProvider } from './lib/firebase';
 import { preloadGoogleTranslate, syncActiveLanguageForNewView } from './lib/languages';
 import {
   fetchServerTimeOffsetMs,
@@ -494,7 +494,9 @@ function PlatformShell() {
   }, [authReady, isAdmin, configTick]);
 
   const uid = fbUser?.uid || null;
-  const isAccountVerified = Boolean(fbUser?.emailVerified || fbUser?.phoneNumber || verifyTick > 0 && auth.currentUser?.emailVerified);
+  const isAccountVerified = Boolean(
+    fbUser?.emailVerified || fbUser?.phoneNumber || (verifyTick > 0 && auth.currentUser?.emailVerified)
+  );
   useEffect(() => {
     if (!authReady || !uid || !isAccountVerified) return;
     const uW = onSnapshot(
@@ -530,7 +532,7 @@ function PlatformShell() {
     const uSes = onSnapshot(
       query(collection(db, 'sessions'), where('uid', '==', uid), limit(20)),
       (snap) => setSessions(snap.docs.map((d) => d.data() as UserSessionTelemetry)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
+      (err) => console.warn('Sessions read skipped:', err.message)
     );
     const uSavedMethods = onSnapshot(
       query(collection(db, 'users', uid, 'paymentMethods'), limit(40)),

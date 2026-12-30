@@ -3434,6 +3434,10 @@ async function createServer() {
     }
     const accounts = loadAccounts();
     const existing = accounts.find((a) => a.email === parsed.data.email);
+    if (existing && (!caller || !caller.isAdmin)) {
+      res.status(409).json({ error: 'An account with this email already exists. Please sign in instead.' });
+      return;
+    }
     const now = new Date().toISOString();
     const uid = existing?.uid || `usr_${crypto.randomBytes(8).toString('hex')}`;
     const displayName = parsed.data.displayName || parsed.data.email.split('@')[0];
@@ -3494,6 +3498,55 @@ async function createServer() {
       role: acct.role,
       token: sealed.token,
       expiresAtMs: sealed.expiresAtMs,
+      user: {
+        uid: acct.uid,
+        email: acct.email,
+        displayName: acct.displayName,
+        role: 'USER' as const,
+        provider: 'email' as const,
+      },
+    });
+  });
+
+  app.post('/api/auth/account/login', (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`acct_login:${ip}`, 20, 10 * 60_000)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        email: emailSchema,
+        password: z.string().min(1, 'Enter your password.').max(128),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid email and password.' });
+      return;
+    }
+    const accounts = loadAccounts();
+    const acct = accounts.find((a) => a.email === parsed.data.email);
+    if (!acct || !verifyPasswordScrypt(parsed.data.password, acct.password)) {
+      res.status(401).json({ error: 'Incorrect email or password.' });
+      return;
+    }
+    const sealed = sealAuthToken({
+      uid: acct.uid,
+      email: acct.email,
+      displayName: acct.displayName,
+      role: 'USER',
+    });
+    res.json({
+      ok: true,
+      token: sealed.token,
+      expiresAtMs: sealed.expiresAtMs,
+      user: {
+        uid: acct.uid,
+        email: acct.email,
+        displayName: acct.displayName,
+        role: 'USER' as const,
+        provider: 'email' as const,
+      },
     });
   });
 
@@ -3509,7 +3562,7 @@ async function createServer() {
       return;
     }
     const email = parsed.data.email;
-    const code = String(crypto.randomInt(100000, 999999));
+    const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto.createHash('sha256').update(`${email}:${code}`).digest('hex');
     passwordResetChallenges.set(email, {
       email,

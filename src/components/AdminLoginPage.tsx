@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, Copy, ExternalLink, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../lib/config';
 import type { EmailOtpSession } from './AuthModal';
+
+const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${encodeURIComponent(
+  firebaseConfig.projectId
+)}/authentication/settings`;
 
 interface AdminStatusResponse {
   adminEmail: string;
@@ -30,6 +35,8 @@ export function AdminLoginPage({
   const [adminPassword, setAdminPassword] = useState('');
   const [busy, setBusy] = useState<'submit' | 'google' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,22 +113,39 @@ export function AdminLoginPage({
     if (!onGoogleSignIn) return;
     setBusy('google');
     setErrorMsg(null);
+    setUnauthorizedHost(null);
     try {
       await onGoogleSignIn();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname;
+        setUnauthorizedHost(host);
         setErrorMsg(
-          `Add "${window.location.hostname}" to Firebase Console → Authentication → Settings → Authorized domains.`
+          `Add "${host}" to Firebase Console → Authentication → Settings → Authorized domains.`
         );
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('Google Sign-In is not enabled in Firebase Console → Authentication → Sign-in method.');
       } else if (code === 'auth/popup-blocked') {
         setErrorMsg('Browser blocked the sign-in popup. Allow popups for this site and try again.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg('Google sign-in popup was closed before completing. Please try again.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Network error while connecting to Google. Check your connection and try again.');
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
       }
     } finally {
       setBusy(null);
     }
+  };
+
+  const handleCopyUnauthorizedHost = () => {
+    const host = unauthorizedHost || window.location.hostname;
+    navigator.clipboard?.writeText(host).catch(() => {});
+    setCopiedHost(true);
+    onNotify('ok', `Copied domain: ${host}`);
+    setTimeout(() => setCopiedHost(false), 1800);
   };
 
   return (
@@ -147,8 +171,29 @@ export function AdminLoginPage({
         </div>
 
         {errorMsg && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed">
-            {errorMsg}
+          <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed space-y-2">
+            <p>{errorMsg}</p>
+            {unauthorizedHost && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleCopyUnauthorizedHost}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer hover:bg-amber-300"
+                >
+                  {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedHost ? 'Copied Domain' : 'Copy Domain'}</span>
+                </button>
+                <a
+                  href={FIREBASE_AUTH_SETTINGS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-100 text-[11px] font-semibold hover:bg-slate-700"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Open Firebase Auth Settings</span>
+                </a>
+              </div>
+            )}
           </div>
         )}
 

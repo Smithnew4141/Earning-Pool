@@ -10,8 +10,11 @@ import {
 } from 'firebase/auth';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
   Crown,
+  ExternalLink,
   KeyRound,
   Mail,
   ShieldCheck,
@@ -21,13 +24,19 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { auth } from '../lib/firebase';
 import {
   completePasswordReset,
+  loginPlatformAccount,
   registerPlatformAccount,
   requestPasswordResetCode,
   verifyPasswordResetCode,
 } from '../lib/platformApi';
+
+const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${encodeURIComponent(
+  firebaseConfig.projectId
+)}/authentication/settings`;
 
 export interface EmailOtpSession {
   token: string;
@@ -162,6 +171,8 @@ export function AuthModal({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [otpNeedsConfig, setOtpNeedsConfig] = useState(false);
   const [pwNeedsEnable, setPwNeedsEnable] = useState(false);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   // Email & Password state
   const [pwEmail, setPwEmail] = useState('');
@@ -213,6 +224,8 @@ export function AuthModal({
       setInfoMsg(null);
       setOtpNeedsConfig(false);
       setPwNeedsEnable(false);
+      setUnauthorizedHost(null);
+      setResetStep('none');
       setEmailCode('');
       setPhoneCode('');
       setLinkSentFallback(false);
@@ -268,7 +281,18 @@ export function AuthModal({
     setInfoMsg(null);
     setOtpNeedsConfig(false);
     setPwNeedsEnable(false);
+    setUnauthorizedHost(null);
+    setResetStep('none');
     if (next !== 'phone') clearRecaptcha();
+  };
+
+  const handleCopyUnauthorizedHost = () => {
+    const host = unauthorizedHost || (typeof window !== 'undefined' ? window.location.hostname : '');
+    if (!host) return;
+    navigator.clipboard?.writeText(host).catch(() => {});
+    setCopiedHost(true);
+    onNotify('ok', `Copied domain: ${host}`);
+    setTimeout(() => setCopiedHost(false), 1800);
   };
 
   const requestEmailCode = async (targetEmail: string): Promise<boolean> => {
@@ -322,53 +346,118 @@ export function AuthModal({
     setInfoMsg(null);
     setPwNeedsEnable(false);
     setOtpNeedsConfig(false);
+    setUnauthorizedHost(null);
 
     try {
       if (pwMode === 'signin') {
-        const cred = await signInWithEmailAndPassword(auth, trimmed, pwValue);
-        onPasswordAuthenticated?.(trimmed);
-        setPwValue('');
-        if (cred.user.emailVerified) {
-          completeAndShowSuccess(`Welcome back! Signed in as ${trimmed}.`);
+        try {
+          const cred = await signInWithEmailAndPassword(auth, trimmed, pwValue);
+          onPasswordAuthenticated?.(trimmed);
+          setPwValue('');
+          if (cred.user.emailVerified) {
+            completeAndShowSuccess(`Welcome back! Signed in as ${trimmed}.`);
+            return;
+          }
+          setVerifyEmailAddr(trimmed);
+          setEmailCode('');
+          setLinkSentFallback(true);
+          try {
+            await sendEmailVerification(cred.user);
+          } catch {
+            // ignore rate limit
+          }
+          setView('email_verify');
+          await requestEmailCode(trimmed);
           return;
+        } catch (fbErr) {
+          const fbCode = (fbErr as { code?: string })?.code || '';
+          if (
+            fbCode === 'auth/operation-not-allowed' ||
+            fbCode === 'auth/unauthorized-domain' ||
+            fbCode === 'auth/invalid-credential' ||
+            fbCode === 'auth/user-not-found'
+          ) {
+            try {
+              const serverRes = await loginPlatformAccount({ email: trimmed, password: pwValue });
+              if (serverRes.ok && serverRes.token && serverRes.user) {
+                setPwValue('');
+                onEmailAuthenticated({
+                  token: serverRes.token,
+                  expiresAtMs: serverRes.expiresAtMs,
+                  user: serverRes.user,
+                });
+                onNotify('ok', `Signed in as ${serverRes.user.email}.`);
+                completeAndShowSuccess(`Welcome back! Signed in as ${serverRes.user.email}.`);
+                return;
+              }
+            } catch {
+              // Fall through to report the original Firebase/auth error
+            }
+          }
+          throw fbErr;
         }
-        setVerifyEmailAddr(trimmed);
-        setEmailCode('');
-        setLinkSentFallback(true);
-        try {
-          await sendEmailVerification(cred.user);
-        } catch {
-          // ignore rate limit
-        }
-        setView('email_verify');
-        await requestEmailCode(trimmed);
       } else {
-        // Also persist Email + Phone + Password (scrypt hashed) + referral chain on backend
-        await registerPlatformAccount({
-          email: trimmed,
-          phone: normalizePhone(pwPhone),
-          password: pwValue,
-          parentCode: pwParentCode.trim().toUpperCase() || undefined,
-        }).catch(() => {});
-
-        const cred = await createUserWithEmailAndPassword(auth, trimmed, pwValue);
-        onPasswordAuthenticated?.(trimmed);
-        setPwValue('');
-        setVerifyEmailAddr(trimmed);
-        setEmailCode('');
-        setLinkSentFallback(true);
+        // Persist Email + Phone + Password (scrypt hashed) + referral chain on backend
+        let backendSession: EmailOtpSession | null = null;
         try {
-          await sendEmailVerification(cred.user);
-        } catch {
-          // continue into verification popup step
+          const reg = await registerPlatformAccount({
+            email: trimmed,
+            phone: normalizePhone(pwPhone),
+            password: pwValue,
+            parentCode: pwParentCode.trim().toUpperCase() || undefined,
+          });
+          if (reg.ok && reg.token && reg.user) {
+            backendSession = {
+              token: reg.token,
+              expiresAtMs: reg.expiresAtMs || Date.now() + 24 * 60 * 60 * 1000,
+              user: reg.user,
+            };
+          }
+        } catch (regErr) {
+          const msg = regErr instanceof Error ? regErr.message : '';
+          if (msg.toLowerCase().includes('already exists')) {
+            setErrorMsg('An account with this email already exists. Switch to Sign In instead.');
+            return;
+          }
         }
-        setView('email_verify');
-        await requestEmailCode(trimmed);
+
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, trimmed, pwValue);
+          onPasswordAuthenticated?.(trimmed);
+          setPwValue('');
+          setVerifyEmailAddr(trimmed);
+          setEmailCode('');
+          setLinkSentFallback(true);
+          try {
+            await sendEmailVerification(cred.user);
+          } catch {
+            // continue into verification popup step
+          }
+          setView('email_verify');
+          await requestEmailCode(trimmed);
+          return;
+        } catch (fbErr) {
+          const fbCode = (fbErr as { code?: string })?.code || '';
+          if (
+            backendSession &&
+            (fbCode === 'auth/operation-not-allowed' || fbCode === 'auth/unauthorized-domain')
+          ) {
+            setPwValue('');
+            onEmailAuthenticated(backendSession);
+            onNotify('ok', `Account created for ${backendSession.user.email}.`);
+            completeAndShowSuccess(`Account created! Welcome to Earning Pool, ${backendSession.user.email}.`);
+            return;
+          }
+          throw fbErr;
+        }
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/operation-not-allowed') {
         setPwNeedsEnable(true);
+      }
+      if (code === 'auth/unauthorized-domain') {
+        setUnauthorizedHost(typeof window !== 'undefined' ? window.location.hostname : null);
       }
       setErrorMsg(mapFirebaseEmailPasswordError(err));
     } finally {
@@ -552,6 +641,10 @@ export function AuthModal({
       onNotify('ok', `SMS code sent to ${formatted}.`);
     } catch (err) {
       clearRecaptcha();
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain' || code === 'auth/app-not-authorized') {
+        setUnauthorizedHost(typeof window !== 'undefined' ? window.location.hostname : null);
+      }
       setErrorMsg(mapFirebasePhoneError(err));
     } finally {
       setBusy(null);
@@ -588,10 +681,15 @@ export function AuthModal({
   const handleGoogleClick = async () => {
     setBusy('google');
     setErrorMsg(null);
+    setUnauthorizedHost(null);
     try {
       await onGoogleSignIn();
       completeAndShowSuccess('Google account connected. Taking you to your Profile...');
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setUnauthorizedHost(typeof window !== 'undefined' ? window.location.hostname : null);
+      }
       setErrorMsg(mapFirebaseGoogleError(err));
     } finally {
       setBusy(null);
@@ -923,6 +1021,27 @@ export function AuthModal({
               {errorMsg && (
                 <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed space-y-2">
                   <p>{errorMsg}</p>
+                  {unauthorizedHost && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleCopyUnauthorizedHost}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer hover:bg-amber-300"
+                      >
+                        {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedHost ? 'Copied Domain' : 'Copy Domain'}</span>
+                      </button>
+                      <a
+                        href={FIREBASE_AUTH_SETTINGS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-100 text-[11px] font-semibold hover:bg-slate-700"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open Firebase Auth Settings</span>
+                      </a>
+                    </div>
+                  )}
                   {pwNeedsEnable && (
                     <button
                       type="button"
@@ -960,6 +1079,8 @@ export function AuthModal({
                         setPwMode(nextMode);
                         onModeChange?.(nextMode);
                         setErrorMsg(null);
+                        setUnauthorizedHost(null);
+                        setResetStep('none');
                       }}
                       className="text-[#FDE08D] hover:underline font-semibold cursor-pointer"
                     >

@@ -475,6 +475,7 @@
         "receivingAccount": { "type": "string", "maxLength": 240 },
         "network": { "type": "string", "maxLength": 32 },
         "instructions": { "type": "string", "maxLength": 320 },
+        "qrCodeUrl": { "type": "string", "maxLength": 200000, "pattern": "^(https://[^\\s]+|data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+)$" },
         "minAmount": { "type": "number" },
         "maxAmount": { "type": "number" },
         "enabled": { "type": "boolean" },

@@ -438,6 +438,7 @@ export interface PaymentMethodConfig {
   receivingAccount: string;
   network?: string;
   instructions?: string;
+  qrCodeUrl?: string; // Safe https:// URL or compressed data:image/(png|jpeg|jpg|webp);base64,... string
   minAmount?: number;
   maxAmount?: number;
   enabled: boolean;

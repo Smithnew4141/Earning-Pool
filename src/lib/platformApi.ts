@@ -437,11 +437,41 @@ export async function registerPlatformAccount(
   role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
   token?: string;
   expiresAtMs?: number;
+  user?: {
+    uid: string;
+    email: string;
+    displayName: string;
+    role: 'USER';
+    provider: 'email';
+  };
 }> {
   const headers = await getBearerHeaders(adminToken);
   const res = await fetch('/api/auth/account/register', {
     method: 'POST',
     headers,
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function loginPlatformAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<{
+  ok: boolean;
+  token: string;
+  expiresAtMs: number;
+  user: {
+    uid: string;
+    email: string;
+    displayName: string;
+    role: 'USER';
+    provider: 'email';
+  };
+}> {
+  const res = await fetch('/api/auth/account/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res);

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Coins,
   Copy,
+  Download,
   ExternalLink,
   History,
   Link2,
@@ -19,6 +20,7 @@ import {
   Smartphone,
   Trash2,
   Wallet as WalletIcon,
+  X,
 } from 'lucide-react';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
 import {
@@ -49,6 +51,7 @@ import {
   createSemiAutoDepositRequest,
   deleteUserPaymentMethod,
   openWithdrawalDispute,
+  QR_CODE_URL_PATTERN,
   requestWithdrawal,
   saveUserPaymentMethod,
   settleBlockchainVerifiedDeposit,
@@ -131,10 +134,13 @@ function resolveAdminPaymentConfig(
       c.category === category
   );
   const upper = isoCurrency.toUpperCase();
+  const providerLower = providerId.toLowerCase();
   return (
     matching.find((c) => c.currencyCode === upper && c.providerId === providerId) ||
+    matching.find((c) => c.currencyCode === upper && c.providerId.toLowerCase() === providerLower) ||
     matching.find((c) => c.currencyCode === upper && c.providerId === 'DEFAULT') ||
     matching.find((c) => c.currencyCode === 'GLOBAL' && c.providerId === providerId) ||
+    matching.find((c) => c.currencyCode === 'GLOBAL' && c.providerId.toLowerCase() === providerLower) ||
     matching.find((c) => c.currencyCode === 'GLOBAL' && c.providerId === 'DEFAULT') ||
     null
   );
@@ -219,6 +225,7 @@ export function WalletView({
   const [depTxRef, setDepTxRef] = useState<string>('');
   const [depScreenshotUrl, setDepScreenshotUrl] = useState<string>('');
   const [copiedDep, setCopiedDep] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
   // Locked conversion rate quote & Binance verification state
   const [rateQuote, setRateQuote] = useState<{
@@ -375,7 +382,14 @@ export function WalletView({
         : `ep_${depIsoCur.toLowerCase()}_${depCategory.slice(0, 3).toLowerCase()}_${uid.slice(0, 8)}`
       : '');
 
-  const isSetupPending = !configuredDepositAddress;
+  const safeCustomQrUrl =
+    typeof adminDepConfig?.qrCodeUrl === 'string' &&
+    adminDepConfig.qrCodeUrl.trim().length > 0 &&
+    QR_CODE_URL_PATTERN.test(adminDepConfig.qrCodeUrl.trim())
+      ? adminDepConfig.qrCodeUrl.trim()
+      : '';
+
+  const isSetupPending = !configuredDepositAddress && !safeCustomQrUrl;
 
   const depWorldMeta = getWorldCurrency(depIsoCur);
   const wdrWorldMeta = getWorldCurrency(wdrIsoCur);
@@ -1310,10 +1324,36 @@ export function WalletView({
 
           {/* Receiving Account / QR + Form Inputs */}
           <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start pt-1">
-            {depositAddress ? (
-              <div className="p-2.5 bg-white rounded-2xl shrink-0">
+            {safeCustomQrUrl ? (
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(true)}
+                className="group p-2 bg-white rounded-2xl shrink-0 flex flex-col items-center gap-1 cursor-pointer hover:ring-2 hover:ring-emerald-400 transition-all"
+                title="Tap to enlarge payment QR code"
+              >
+                <div className="w-[108px] h-[108px] flex items-center justify-center overflow-hidden rounded-lg">
+                  <img
+                    src={safeCustomQrUrl}
+                    alt={`${effectiveDepProviderKey} payment QR code`}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+                <span className="text-[9px] font-bold text-slate-700 leading-none group-hover:text-emerald-700">
+                  Tap to enlarge
+                </span>
+              </button>
+            ) : depositAddress ? (
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(true)}
+                className="group p-2.5 bg-white rounded-2xl shrink-0 flex flex-col items-center gap-1 cursor-pointer hover:ring-2 hover:ring-emerald-400 transition-all"
+                title="Tap to enlarge QR code"
+              >
                 <QRCodeSVG value={depositAddress} size={104} level="M" />
-              </div>
+                <span className="text-[9px] font-bold text-slate-700 leading-none group-hover:text-emerald-700">
+                  Tap to enlarge
+                </span>
+              </button>
             ) : (
               <div className="w-[124px] h-[124px] rounded-2xl border border-dashed border-amber-500/45 bg-[#07060A] flex flex-col items-center justify-center text-center p-2.5 shrink-0 gap-1.5">
                 <Coins className="w-6 h-6 text-amber-400/75" />
@@ -1939,6 +1979,96 @@ export function WalletView({
           </div>
         )}
       </section>
+
+      {qrModalOpen && (safeCustomQrUrl || depositAddress) && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setQrModalOpen(false)}
+        >
+          <div
+            className="bg-[#0F1014] border border-[#C5912C]/55 rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-extrabold text-white truncate">
+                  {adminDepConfig?.displayName || effectiveDepProviderKey}
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  {depCategory === 'CRYPTO'
+                    ? `${depCryptoToken} · ${activeDepNetMeta.id}`
+                    : `${depIsoCur} Deposit QR`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label="Close QR preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 flex items-center justify-center">
+              {safeCustomQrUrl ? (
+                <img
+                  src={safeCustomQrUrl}
+                  alt={`${effectiveDepProviderKey} payment QR code`}
+                  className="max-h-72 max-w-full object-contain"
+                />
+              ) : (
+                <QRCodeSVG value={depositAddress} size={220} level="M" />
+              )}
+            </div>
+
+            {uid && depositAddress && (
+              <div className="flex items-center gap-2">
+                <code
+                  className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3 py-2 truncate text-slate-200 notranslate"
+                  translate="no"
+                >
+                  {depositAddress}
+                </code>
+                <button
+                  type="button"
+                  onClick={copyAddr}
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center border border-slate-700 bg-slate-800/80 rounded-xl text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  aria-label="Copy receiving details"
+                >
+                  {copiedDep ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+            )}
+
+            {adminDepConfig?.instructions && (
+              <p className="text-[11px] text-amber-200/85 bg-[#1A160B] border border-[#C5912C]/35 rounded-xl px-3 py-2 leading-relaxed">
+                {adminDepConfig.instructions}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2">
+              {safeCustomQrUrl && (
+                <a
+                  href={safeCustomQrUrl}
+                  download={`${(adminDepConfig?.displayName || effectiveDepProviderKey).replace(/[^a-zA-Z0-9_-]/g, '_')}_QR.png`}
+                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Save QR Image</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className={`${safeCustomQrUrl ? 'px-4' : 'w-full'} min-h-[40px] py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer`}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

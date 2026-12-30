@@ -2425,6 +2425,22 @@ export async function deleteUserPaymentMethod(uid: string, methodId: string): Pr
   }
 }
 
+export const QR_CODE_URL_MAX_LENGTH = 200000;
+export const QR_CODE_URL_PATTERN = /^(https:\/\/[^\s]+|data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+)$/;
+
+export function sanitizeOptionalQrCodeUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > QR_CODE_URL_MAX_LENGTH) {
+    throw new Error('QR code image is too large. Please upload a smaller image or use an https:// link.');
+  }
+  if (!QR_CODE_URL_PATTERN.test(trimmed)) {
+    throw new Error('QR code must be a PNG/JPG/WebP image or a valid https:// URL.');
+  }
+  return trimmed;
+}
+
 export async function adminSavePaymentMethodConfig(params: {
   configId?: string;
   currencyCode: string;
@@ -2435,6 +2451,7 @@ export async function adminSavePaymentMethodConfig(params: {
   receivingAccount: string;
   network?: string;
   instructions?: string;
+  qrCodeUrl?: string;
   minAmount?: number;
   maxAmount?: number;
   enabled: boolean;
@@ -2444,6 +2461,7 @@ export async function adminSavePaymentMethodConfig(params: {
   const ts = nowIso();
   const safeCur = params.currencyCode.trim().toUpperCase().slice(0, 8) || 'GLOBAL';
   const safeProvider = params.providerId.trim().slice(0, 80);
+  const safeQrCodeUrl = sanitizeOptionalQrCodeUrl(params.qrCodeUrl);
   const configId = (
     params.configId ||
     `cfg_${safeCur}_${params.category}_${safeProvider}`
@@ -2461,6 +2479,7 @@ export async function adminSavePaymentMethodConfig(params: {
     receivingAccount: params.receivingAccount.trim().slice(0, 240),
     ...(params.network?.trim() ? { network: params.network.trim().slice(0, 32) } : {}),
     ...(params.instructions?.trim() ? { instructions: params.instructions.trim().slice(0, 320) } : {}),
+    ...(safeQrCodeUrl ? { qrCodeUrl: safeQrCodeUrl } : {}),
     ...(typeof params.minAmount === 'number' && Number.isFinite(params.minAmount) && params.minAmount >= 0
       ? { minAmount: params.minAmount }
       : {}),

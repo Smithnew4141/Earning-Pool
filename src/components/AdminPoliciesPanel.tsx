@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { doc, setDoc } from 'firebase/firestore';
 import { CreditCard, FileText, Save, Zap } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { adminSavePaymentMethodConfig } from '../lib/ledgerEngine';
 import { DEFAULT_POLICIES, fetchPlatformPolicies, savePlatformPolicies } from '../lib/platformApi';
 import type { PaymentMethodConfig, PlatformPoliciesConfig } from '../types/platform';
 
@@ -83,24 +82,25 @@ export function AdminPoliciesPanel({
     }
     setSavingPay(true);
     try {
-      const slug = payForm.providerName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32);
-      const configId = `${payForm.currencyCode}_${payForm.category}_${slug}`;
-      const record: PaymentMethodConfig = {
+      const safeCur = payForm.currencyCode.trim().toUpperCase() || 'GLOBAL';
+      const safeName = payForm.providerName.trim();
+      const slug = safeName.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || 'custom';
+      const configId = `cfg_${safeCur}_${payForm.category}_${slug}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+      const minVal = Number(payForm.minAmount);
+      const maxVal = Number(payForm.maxAmount);
+      const record = await adminSavePaymentMethodConfig({
         configId,
-        currencyCode: payForm.currencyCode.trim().toUpperCase() || 'GLOBAL',
+        currencyCode: safeCur,
         category: payForm.category,
-        providerId: payForm.providerName.trim(),
-        displayName: payForm.providerName.trim(),
+        providerId: safeName,
+        displayName: safeName,
         direction: payForm.direction,
         receivingAccount: payForm.receivingAccount.trim(),
         network: payForm.network.trim() || undefined,
-        minAmount: Number(payForm.minAmount) || 5,
-        maxAmount: Number(payForm.maxAmount) || 5000,
+        minAmount: Number.isFinite(minVal) && minVal >= 0 ? minVal : undefined,
+        maxAmount: Number.isFinite(maxVal) && maxVal >= 0 ? maxVal : undefined,
         enabled: true,
-        updatedBy: 'ADMIN',
-        updatedAt: new Date().toISOString(),
-      };
-      await setDoc(doc(db, 'paymentMethodConfigs', configId), record, { merge: true });
+      });
       setPayForm((p) => ({ ...p, providerName: '', receivingAccount: '', network: '' }));
       onNotify('ok', `${record.displayName} integrated in one step and enabled.`);
       onRefresh();
