@@ -31,6 +31,7 @@ import {
   type UserAudioPrefs,
 } from '../lib/audio';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { formatMinor, isHighUnitCurrency } from '../lib/config';
 import {
   applySiteLanguage,
@@ -97,6 +98,8 @@ interface ReferralsViewProps {
   onBackToProfile: () => void;
   onRequireAuth: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
+  emailSessionUser?: { uid: string; email: string; displayName: string; role?: 'USER' | 'ADMIN'; provider: 'email' } | null;
+  emailSessionToken?: string | null;
 }
 
 export function ReferralsView({
@@ -108,13 +111,41 @@ export function ReferralsView({
   onBackToProfile,
   onRequireAuth,
   onNotify,
+  emailSessionUser,
+  emailSessionToken,
 }: ReferralsViewProps) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [mlmRefCode, setMlmRefCode] = useState('');
 
-  const referralUrl = profile
-    ? `${window.location.origin}/?ref=${profile.referralCode}`
-    : `${window.location.origin}/?ref=SIGNIN`;
+  useEffect(() => {
+    let active = true;
+    const hasIdentity = Boolean(profile || emailSessionUser);
+    if (!hasIdentity) {
+      setMlmRefCode('');
+      return () => {
+        active = false;
+      };
+    }
+    void fetchReferralChain(emailSessionToken || null, { defaultCode: profile?.referralCode })
+      .then((chain) => {
+        if (active && chain?.myNode?.referralCode) {
+          setMlmRefCode(chain.myNode.referralCode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [profile?.uid, profile?.referralCode, emailSessionUser?.uid, emailSessionToken]);
+
+  const activeReferralCode = mlmRefCode || profile?.referralCode || '';
+  const hasSignedInIdentity = Boolean(profile || emailSessionUser);
+  const referralUrl = activeReferralCode
+    ? `${window.location.origin}/?ref=${encodeURIComponent(activeReferralCode)}`
+    : '';
+  const referralDisplayText =
+    referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
 
   const poolsPlayed = wallet?.poolsPlayedCount ?? 0;
   const turnover = wallet?.totalTurnoverMinor ?? 0;
@@ -129,10 +160,19 @@ export function ReferralsView({
     poolsPlayed >= flags.referralMinPools &&
     turnover >= flags.referralMinTurnoverMinor;
 
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(referralUrl).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const handleCopy = async () => {
+    if (!referralUrl) {
+      if (!hasSignedInIdentity) onRequireAuth();
+      return;
+    }
+    const ok = await copyTextToClipboard(referralUrl);
+    if (ok) {
+      setCopied(true);
+      onNotify('ok', `Referral link copied: ${referralUrl}`);
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      onNotify('err', 'Could not copy automatically. Long-press or select the link to copy it.');
+    }
   };
 
   const handleCreditTestBonus = async () => {
@@ -201,12 +241,13 @@ export function ReferralsView({
             <div className="text-xs font-medium text-slate-400">Your referral link</div>
             <div className="flex items-center gap-2">
               <code className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3.5 py-3 truncate text-slate-200">
-                {referralUrl}
+                {referralDisplayText}
               </code>
               <button
                 type="button"
-                onClick={handleCopy}
-                className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0"
+                disabled={!referralUrl && hasSignedInIdentity}
+                onClick={() => void handleCopy()}
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -329,6 +370,7 @@ interface ProfileViewProps {
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
   onRequireAuth: () => void;
   emailSessionUser?: { uid: string; email: string; displayName: string; role?: 'USER' | 'ADMIN'; provider: 'email' } | null;
+  emailSessionToken?: string | null;
 }
 
 export function ProfileView({
@@ -348,6 +390,7 @@ export function ProfileView({
   onNotify,
   onRequireAuth,
   emailSessionUser,
+  emailSessionToken,
 }: ProfileViewProps) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
@@ -430,43 +473,62 @@ export function ProfileView({
       (wallet?.escrowLockedMinor ?? 0) +
       (wallet?.lockedRefBonusMinor ?? 0)
     : demoCreditsMinor;
-  const referralUrl = profile
-    ? `${window.location.origin}/?ref=${profile.referralCode}`
-    : `${window.location.origin}/?ref=SIGNIN`;
-
-  const copyText = (text: string, which: 'id' | 'ref') => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    if (which === 'id') {
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 1600);
-    } else {
-      setCopiedRef(true);
-      setTimeout(() => setCopiedRef(false), 1600);
-    }
-  };
-
   const showStaffAccess = isAdmin || adminEmailSessionActive || userPermissions.length > 0;
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [policies, setPolicies] = useState<PlatformPoliciesConfig>(DEFAULT_POLICIES);
   const [refRates, setRefRates] = useState<ReferralTierRates>(DEFAULT_REFERRAL_RATES);
   const [directParentCode, setDirectParentCode] = useState<string>('');
+  const [mlmReferralCode, setMlmReferralCode] = useState<string>('');
+
+  const hasSignedInIdentity = Boolean(profile || emailSessionUser);
+  const activeReferralCode = mlmReferralCode || profile?.referralCode || '';
+  const referralUrl = activeReferralCode
+    ? `${window.location.origin}/?ref=${encodeURIComponent(activeReferralCode)}`
+    : '';
+  const referralDisplayText =
+    referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
+
+  const copyText = async (text: string, which: 'id' | 'ref') => {
+    if (which === 'ref' && !text) {
+      if (!hasSignedInIdentity) onRequireAuth();
+      return;
+    }
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      if (which === 'id') {
+        setCopiedId(true);
+        onNotify('ok', 'User ID copied.');
+        setTimeout(() => setCopiedId(false), 1600);
+      } else {
+        setCopiedRef(true);
+        onNotify('ok', `Referral link copied: ${text}`);
+        setTimeout(() => setCopiedRef(false), 1800);
+      }
+    } else {
+      onNotify('err', 'Could not copy automatically. Select the text and copy it manually.');
+    }
+  };
 
   useEffect(() => {
     let active = true;
+    const hasIdentity = Boolean(profile || emailSessionUser);
     void Promise.all([
       fetchPlatformPolicies(),
       fetchReferralRates(),
-      profile ? fetchReferralChain().catch(() => null) : Promise.resolve(null),
+      hasIdentity
+        ? fetchReferralChain(emailSessionToken || null, { defaultCode: profile?.referralCode }).catch(() => null)
+        : Promise.resolve(null),
     ]).then(([pol, rates, chain]) => {
       if (!active) return;
       setPolicies(pol);
       setRefRates(rates);
       if (chain?.myNode?.parentCode) setDirectParentCode(chain.myNode.parentCode);
+      if (chain?.myNode?.referralCode) setMlmReferralCode(chain.myNode.referralCode);
     });
     return () => {
       active = false;
     };
-  }, [profile?.uid]);
+  }, [profile?.uid, profile?.referralCode, emailSessionUser?.uid, emailSessionToken]);
 
   return (
     <div className="space-y-5 pb-16">
@@ -547,7 +609,7 @@ export function ProfileView({
               <code className="text-xs font-mono font-bold text-white truncate notranslate" translate="no">{userId}</code>
               <button
                 type="button"
-                onClick={() => copyText(userId, 'id')}
+                onClick={() => void copyText(userId, 'id')}
                 className="p-1.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer shrink-0"
                 aria-label="Copy User ID"
               >
@@ -568,16 +630,32 @@ export function ProfileView({
 
           {/* REFERRAL LINK */}
           <div className="bg-[#07060A]/80 border border-[#C5912C]/40 rounded-2xl p-4 space-y-1.5">
-            <div className="text-[11px] font-semibold text-[#F5D377] uppercase tracking-wider">
-              Referral Link
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-semibold text-[#F5D377] uppercase tracking-wider">
+                Referral Link
+              </div>
+              {activeReferralCode && (
+                <span className="text-[10px] font-mono font-bold text-emerald-300 notranslate" translate="no">
+                  {activeReferralCode}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between gap-2">
-              <code className="text-xs font-mono text-slate-200 truncate notranslate" translate="no">{referralUrl}</code>
+              <code
+                onClick={() => void copyText(referralUrl, 'ref')}
+                title={referralUrl || referralDisplayText}
+                className="text-xs font-mono text-slate-200 truncate notranslate cursor-pointer select-all"
+                translate="no"
+              >
+                {referralDisplayText}
+              </code>
               <button
                 type="button"
-                onClick={() => copyText(referralUrl, 'ref')}
-                className="p-1.5 rounded-lg bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer shrink-0"
+                disabled={!referralUrl && hasSignedInIdentity}
+                onClick={() => void copyText(referralUrl, 'ref')}
+                className="p-1.5 rounded-lg bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer shrink-0 disabled:opacity-50"
                 aria-label="Copy Referral Link"
+                title={copiedRef ? 'Copied!' : 'Copy Referral Link'}
               >
                 {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               </button>

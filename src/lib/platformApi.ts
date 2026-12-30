@@ -316,12 +316,62 @@ export async function saveReferralRates(
   return parseJsonOrThrow<ReferralTierRates>(res);
 }
 
-export async function fetchReferralChain(token?: string | null): Promise<{
+const PENDING_REF_STORAGE_KEY = 'ep_pending_ref_code';
+
+function sanitizeRefCode(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+}
+
+export function captureReferralCodeFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = sanitizeRefCode(params.get('ref'));
+    if (code.length >= 3 && code !== 'SIGNIN') {
+      sessionStorage.setItem(PENDING_REF_STORAGE_KEY, code);
+      return code;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return getPendingReferralCode();
+}
+
+export function getPendingReferralCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const saved = sanitizeRefCode(sessionStorage.getItem(PENDING_REF_STORAGE_KEY));
+    return saved.length >= 3 && saved !== 'SIGNIN' ? saved : '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingReferralCode(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(PENDING_REF_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchReferralChain(
+  token?: string | null,
+  opts?: { defaultCode?: string; parentCode?: string }
+): Promise<{
   role: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
   nodes: ReferralHierarchyNode[];
   myNode: ReferralHierarchyNode | null;
 }> {
-  const res = await fetchWithAdminAuth('/api/referral/chain', {}, token);
+  const qs = new URLSearchParams();
+  const defCode = sanitizeRefCode(opts?.defaultCode);
+  const parCode = sanitizeRefCode(opts?.parentCode);
+  if (defCode.length >= 3) qs.set('defaultCode', defCode);
+  if (parCode.length >= 3) qs.set('parentCode', parCode);
+  const url = qs.toString() ? `/api/referral/chain?${qs.toString()}` : '/api/referral/chain';
+  const res = await fetchWithAdminAuth(url, {}, token);
   return parseJsonOrThrow(res);
 }
 
@@ -528,6 +578,38 @@ export async function loginPlatformAccount(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res);
+}
+
+export interface BackendRegisteredAccount {
+  uid: string;
+  email: string;
+  phone: string;
+  displayName: string;
+  role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
+  referralCode: string;
+  parentCode: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchBackendRegisteredAccounts(
+  adminToken?: string | null
+): Promise<BackendRegisteredAccount[]> {
+  const res = await fetchWithAdminAuth('/api/auth/admin/accounts', {}, adminToken);
+  const data = await parseJsonOrThrow<{ ok: boolean; accounts?: BackendRegisteredAccount[] }>(res);
+  return Array.isArray(data.accounts) ? data.accounts : [];
+}
+
+export async function deleteBackendRegisteredAccount(
+  uid: string,
+  adminToken?: string | null
+): Promise<void> {
+  const res = await fetchWithAdminAuth(
+    `/api/auth/admin/accounts/${encodeURIComponent(uid)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
 }
 
 export async function requestPasswordResetCode(email: string): Promise<{

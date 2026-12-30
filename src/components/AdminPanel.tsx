@@ -21,7 +21,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import {
   AdminCustomizerDrawer,
   AdminLayoutProvider,
@@ -41,7 +41,11 @@ import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
 import { AdminSupportChatPanel } from './SupportChatView';
 import { BOOTSTRAP_ADMIN_EMAIL, countryCodeToName, formatMinor } from '../lib/config';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { registerPlatformAccount } from '../lib/platformApi';
+import {
+  deleteBackendRegisteredAccount,
+  fetchBackendRegisteredAccounts,
+  registerPlatformAccount,
+} from '../lib/platformApi';
 import { buildAdminHash, navigateHash, parseAppRoute } from '../lib/router';
 import {
   adminCreateManagedUser,
@@ -56,6 +60,7 @@ import {
   adminSetUserPermissions,
   adminSetUserWalletBalance,
   adminSetUserWithdrawalEnabled,
+  adminSyncBackendAccountsToFirestore,
   adminUpdateManagedUser,
   initializePlatformConfigAsAdmin,
   logAdminAudit,
@@ -325,10 +330,11 @@ export function AdminPanel({
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
+  const [backendOnlyUids, setBackendOnlyUids] = useState<Set<string>>(() => new Set());
   const hasAnyStaffAccess = isAdmin || userPermissions.length > 0;
 
   const loadAdminData = async () => {
-    if (!hasAnyStaffAccess) return;
+    if (!hasAnyStaffAccess && !adminEmailSessionActive) return;
     setLoading(true);
     try {
       const canUsers = isAdmin || userPermissions.includes('manage_users');
@@ -338,12 +344,24 @@ export function AdminPanel({
       const canConfig = isAdmin || userPermissions.includes('manage_config');
 
       const tasks: Promise<void>[] = [];
+      let firestoreUsers: UserProfile[] = [];
+      let backendAccounts: Awaited<ReturnType<typeof fetchBackendRegisteredAccounts>> = [];
 
-      if (canUsers || canDeposits || canTreasury) {
+      if (canUsers || adminEmailSessionActive) {
         tasks.push(
-          getDocs(query(collection(db, 'users'), limit(100))).then((snap) =>
-            setUsers(snap.docs.map((d) => d.data() as UserProfile))
-          )
+          fetchBackendRegisteredAccounts(adminSessionToken)
+            .then((list) => {
+              backendAccounts = list;
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (hasAnyStaffAccess && (canUsers || canDeposits || canTreasury)) {
+        tasks.push(
+          getDocs(query(collection(db, 'users'), limit(300))).then((snap) => {
+            firestoreUsers = snap.docs.map((d) => d.data() as UserProfile);
+          })
         );
       }
       if (isAdmin) {
@@ -353,9 +371,9 @@ export function AdminPanel({
           )
         );
       }
-      if (canUsers || canDeposits || canWithdrawals || canTreasury) {
+      if (hasAnyStaffAccess && (canUsers || canDeposits || canWithdrawals || canTreasury)) {
         tasks.push(
-          getDocs(query(collection(db, 'wallets'), limit(150))).then((snap) =>
+          getDocs(query(collection(db, 'wallets'), limit(400))).then((snap) =>
             setWallets(snap.docs.map((d) => d.data() as Wallet))
           )
         );
@@ -412,6 +430,52 @@ export function AdminPanel({
       if (rejected) {
         console.warn('Partial admin fetch skipped:', rejected.reason);
       }
+
+      if (canUsers || canDeposits || canTreasury || adminEmailSessionActive) {
+        const existingUids = new Set(firestoreUsers.map((u) => u.uid));
+        const missingBackend = backendAccounts.filter((a) => !existingUids.has(a.uid));
+        const nextBackendOnly = new Set<string>();
+        let mergedUsers = [...firestoreUsers];
+
+        if (missingBackend.length > 0) {
+          if (isAdmin && auth.currentUser) {
+            const synced = await adminSyncBackendAccountsToFirestore(
+              missingBackend,
+              existingUids,
+              true
+            );
+            if (synced.length > 0) {
+              mergedUsers = [...synced, ...mergedUsers];
+              synced.forEach((s) => existingUids.add(s.uid));
+              onNotify(
+                'ok',
+                `Synced ${synced.length} email-registered account${synced.length > 1 ? 's' : ''} into Users & Credits.`
+              );
+            }
+          }
+          for (const acct of missingBackend) {
+            if (!existingUids.has(acct.uid)) {
+              nextBackendOnly.add(acct.uid);
+              mergedUsers.unshift({
+                uid: acct.uid,
+                displayName: acct.displayName || acct.email.split('@')[0] || 'Player',
+                photoURL: '',
+                referralCode: (acct.referralCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'EPUSER',
+                defaultCurrency: 'USD',
+                role: acct.role,
+                status: 'ACTIVE',
+                kycTier: 'BASIC',
+                withdrawalsEnabled: true,
+                erased: false,
+                createdAt: acct.createdAt,
+                updatedAt: acct.updatedAt,
+              });
+            }
+          }
+        }
+        setBackendOnlyUids(nextBackendOnly);
+        setUsers(mergedUsers);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'admin_console');
     } finally {
@@ -420,11 +484,11 @@ export function AdminPanel({
   };
 
   useEffect(() => {
-    if (hasAnyStaffAccess) {
+    if (hasAnyStaffAccess || adminEmailSessionActive) {
       void loadAdminData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, userPermissions.join(',')]);
+  }, [isAdmin, adminEmailSessionActive, adminSessionToken, userPermissions.join(',')]);
 
   useEffect(() => {
     const r = reserves.find((x) => x.currency === editReserveCur);
@@ -491,7 +555,7 @@ export function AdminPanel({
         return false;
       }
       if (q) {
-        const hay = `${u.displayName} ${u.accountId || ''} ${u.uid} ${u.defaultCurrency} ${u.role} ${u.isSystemAccount ? 'system' : ''}`.toLowerCase();
+        const hay = `${u.displayName} ${u.accountId || ''} ${u.uid} ${u.referralCode || ''} ${u.defaultCurrency} ${u.role} ${u.isSystemAccount ? 'system' : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1240,7 +1304,19 @@ export function AdminPanel({
             <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <h2 className="text-sm font-semibold text-white">Registered Accounts</h2>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="text-sm font-semibold text-white">Registered Accounts</h2>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void loadAdminData()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                      title="Refresh & sync registered accounts"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
                   <span className="text-xs font-mono text-slate-400">
                     {filteredUsers.length} of {users.length} users · Showing {fakeCurrency} Main Wallet &amp; Rewards
                   </span>
@@ -1448,6 +1524,14 @@ export function AdminPanel({
                                 )}
                                 {u.uid.startsWith('fake_') && (
                                   <span className="text-[10px] font-mono text-amber-400">(FAKE)</span>
+                                )}
+                                {backendOnlyUids.has(u.uid) && (
+                                  <span
+                                    title="Registered via Email/Phone fallback. Sign in with Firebase Admin to sync this user to Firestore."
+                                    className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-950 text-emerald-300 border border-emerald-700"
+                                  >
+                                    BACKEND
+                                  </span>
                                 )}
                               </div>
                             )}
@@ -1904,7 +1988,12 @@ export function AdminPanel({
                                   onClick={async () => {
                                     setFakeBusy(`del_${u.uid}`);
                                     try {
-                                      await adminDeleteUser(u.uid);
+                                      if (backendOnlyUids.has(u.uid)) {
+                                        await deleteBackendRegisteredAccount(u.uid, adminSessionToken);
+                                      } else {
+                                        await adminDeleteUser(u.uid);
+                                        await deleteBackendRegisteredAccount(u.uid, adminSessionToken).catch(() => {});
+                                      }
                                       setConfirmDeleteUid(null);
                                       await loadAdminData();
                                       onNotify('ok', `Deleted account ${u.displayName}.`);

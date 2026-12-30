@@ -26,7 +26,10 @@ import {
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth } from '../lib/firebase';
+import { copyTextToClipboard } from '../lib/clipboard';
 import {
+  captureReferralCodeFromUrl,
+  clearPendingReferralCode,
   completePasswordReset,
   loginPlatformAccount,
   registerPlatformAccount,
@@ -177,7 +180,7 @@ export function AuthModal({
   // Email & Password state
   const [pwEmail, setPwEmail] = useState('');
   const [pwPhone, setPwPhone] = useState('');
-  const [pwParentCode, setPwParentCode] = useState('');
+  const [pwParentCode, setPwParentCode] = useState(() => captureReferralCodeFromUrl());
   const [pwValue, setPwValue] = useState('');
   const [pwMode, setPwMode] = useState<'signin' | 'signup'>(defaultMode);
 
@@ -230,6 +233,8 @@ export function AuthModal({
       setPhoneCode('');
       setLinkSentFallback(false);
       setSuccessDetail('');
+      const pendingRef = captureReferralCodeFromUrl();
+      if (pendingRef) setPwParentCode(pendingRef);
     } else if (successTimerRef.current) {
       clearTimeout(successTimerRef.current);
       successTimerRef.current = null;
@@ -286,13 +291,17 @@ export function AuthModal({
     if (next !== 'phone') clearRecaptcha();
   };
 
-  const handleCopyUnauthorizedHost = () => {
+  const handleCopyUnauthorizedHost = async () => {
     const host = unauthorizedHost || (typeof window !== 'undefined' ? window.location.hostname : '');
     if (!host) return;
-    navigator.clipboard?.writeText(host).catch(() => {});
-    setCopiedHost(true);
-    onNotify('ok', `Copied domain: ${host}`);
-    setTimeout(() => setCopiedHost(false), 1800);
+    const ok = await copyTextToClipboard(host);
+    if (ok) {
+      setCopiedHost(true);
+      onNotify('ok', `Copied domain: ${host}`);
+      setTimeout(() => setCopiedHost(false), 1800);
+    } else {
+      onNotify('err', `Copy blocked. Please copy manually: ${host}`);
+    }
   };
 
   const requestEmailCode = async (targetEmail: string): Promise<boolean> => {
@@ -407,6 +416,7 @@ export function AuthModal({
             parentCode: pwParentCode.trim().toUpperCase() || undefined,
           });
           if (reg.ok && reg.token && reg.user) {
+            clearPendingReferralCode();
             backendSession = {
               token: reg.token,
               expiresAtMs: reg.expiresAtMs || Date.now() + 24 * 60 * 60 * 1000,
@@ -1148,7 +1158,7 @@ export function AuthModal({
                           type="button"
                           disabled={busy !== null}
                           onClick={() => void handleForgotPassword()}
-                          className="text-[11px] text-slate-400 hover:text-[#FDE08D] cursor-pointer"
+                          className="text-[11px] font-semibold text-[#FDE08D] hover:underline cursor-pointer"
                         >
                           Forgot password?
                         </button>

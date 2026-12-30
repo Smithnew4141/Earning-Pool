@@ -141,7 +141,8 @@ const OTP_COOLDOWN_MS = 30 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_MAX_SENDS_WINDOW = 5;
 const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE_NAME = 'ep_session';
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL?.trim() || 'hidden25soul@gmail.com').toLowerCase();
 const ADMIN_LOGIN_MAX_FAILS = 5;
@@ -304,6 +305,103 @@ function extractBearerToken(req: express.Request): string | null {
   return tok.length > 10 && tok.length < 4096 ? tok : null;
 }
 
+function isHttpsRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return xfProto === 'https';
+}
+
+function extractCookieToken(req: express.Request): string | null {
+  const rawCookie = req.headers.cookie;
+  if (typeof rawCookie !== 'string' || !rawCookie) return null;
+  const pairs = rawCookie.split(';');
+  for (const part of pairs) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key !== SESSION_COOKIE_NAME) continue;
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    return val.length > 10 && val.length < 4096 ? val : null;
+  }
+  return null;
+}
+
+function isTrustedCookieMutation(req: express.Request): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!host) return false;
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    try {
+      return new URL(origin).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  const referer = String(req.headers.referer || '').trim();
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function extractSessionToken(req: express.Request): string | null {
+  const bearer = extractBearerToken(req);
+  if (bearer) return bearer;
+  const cookieTok = extractCookieToken(req);
+  if (!cookieTok) return null;
+  if (!isTrustedCookieMutation(req)) return null;
+  return cookieTok;
+}
+
+function setSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  token: string,
+  expiresAtMs: number
+): void {
+  const maxAgeSec = Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000));
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
 function isRateLimited(bucketKey: string): boolean {
   const now = Date.now();
   const prev = (otpSendHistory.get(bucketKey) || []).filter((t) => now - t < OTP_RATE_WINDOW_MS);
@@ -429,7 +527,7 @@ async function fetchFirestoreAdminRecord(
 }
 
 async function resolveAuthCaller(req: express.Request): Promise<VerifiedCaller | null> {
-  const tok = extractBearerToken(req);
+  const tok = extractSessionToken(req);
   if (!tok) return null;
 
   // 1) Try server-issued signed session token
@@ -892,6 +990,7 @@ async function createServer() {
     const displayName = email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 40) || 'Player';
     const role: 'USER' | 'ADMIN' = email === ADMIN_EMAIL ? 'ADMIN' : 'USER';
     const { token, expiresAtMs } = sealAuthToken({ uid, email, displayName, role });
+    setSessionCookie(req, res, token, expiresAtMs);
     res.json({
       token,
       expiresAtMs,
@@ -933,6 +1032,7 @@ async function createServer() {
     const uid = `admin_${sha256Hex(email).slice(0, 20)}`;
     const displayName = 'Admin';
     const { token, expiresAtMs } = sealAuthToken({ uid, email, displayName, role: 'ADMIN' });
+    setSessionCookie(req, res, token, expiresAtMs);
     res.json({
       token,
       expiresAtMs,
@@ -977,6 +1077,7 @@ async function createServer() {
     const uid = `admin_${sha256Hex(ADMIN_EMAIL).slice(0, 20)}`;
     const displayName = 'Admin';
     const { token, expiresAtMs } = sealAuthToken({ uid, email: ADMIN_EMAIL, displayName, role: 'ADMIN' });
+    setSessionCookie(req, res, token, expiresAtMs);
     res.json({
       token,
       expiresAtMs,
@@ -991,7 +1092,7 @@ async function createServer() {
       res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
       return;
     }
-    const tok = extractBearerToken(req);
+    const tok = extractSessionToken(req);
     const opened = tok ? openAuthToken(tok) : null;
     if (!opened || opened.role !== 'ADMIN') {
       res.status(401).json({ error: 'Sign in with your admin password first to change it.' });
@@ -1031,6 +1132,7 @@ async function createServer() {
       displayName: 'Admin',
       role: 'ADMIN',
     });
+    setSessionCookie(req, res, token, expiresAtMs);
     res.json({
       ok: true,
       token,
@@ -1039,14 +1141,205 @@ async function createServer() {
     });
   });
 
+  interface AdminResetChallenge {
+    codeHash: string;
+    expiresAtMs: number;
+    attempts: number;
+  }
+  let adminResetChallenge: AdminResetChallenge | null = null;
+
+  app.post('/api/auth/admin/forgot-password', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`admin_forgot:${ip}`, 5, 15 * 60_000)) {
+      res.status(429).json({ error: 'Too many admin reset requests. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const parsed = z.object({ email: emailSchema }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid administrator email address.' });
+      return;
+    }
+    if (parsed.data.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: `Enter the configured administrator email (${ADMIN_EMAIL}).` });
+      return;
+    }
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (envPassword) {
+      res.status(409).json({
+        envManaged: true,
+        error: 'Admin password is managed by ADMIN_PASSWORD in Settings → Secrets. Update it there to reset it.',
+      });
+      return;
+    }
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    if (!resendKey) {
+      res.status(503).json({
+        ok: false,
+        needsConfig: true,
+        error: 'Email code delivery is not configured yet (RESEND_API_KEY unset). Use "Reset with Admin Google Account" instead.',
+      });
+      return;
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = hmacHex(AUTH_SESSION_SECRET, `admin_reset:${ADMIN_EMAIL}:${code}`);
+    const fromEmail = formatBrandFromAddress(process.env.AUTH_FROM_EMAIL, 'onboarding@resend.dev');
+    try {
+      const mailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [ADMIN_EMAIL],
+          subject: 'Earning Pool Admin Password Reset Code',
+          text: `Your Earning Pool Admin password reset code is: ${code}. It expires in 10 minutes.`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0b1120;color:#f1f5f9;border-radius:12px;border:1px solid #eab308;">
+  <h2 style="margin:0 0 12px;color:#fde08d;">Earning Pool Admin</h2>
+  <p style="margin:0 0 16px;font-size:14px;line-height:1.6;">Use this 6-digit code to reset your Administrator Portal password:</p>
+  <div style="font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 18px;background:#020617;border:1px solid #eab308;border-radius:10px;text-align:center;color:#fef3c7;">${code}</div>
+  <p style="margin:16px 0 0;font-size:12px;color:#94a3b8;">This code expires in 10 minutes. If you did not request this, secure your account immediately.</p>
+  <p style="margin:12px 0 0;font-size:12px;color:#64748b;">— Earning Pool Security</p>
+</div>`,
+        }),
+      });
+      if (!mailRes.ok) {
+        res.status(502).json({ error: 'Could not send admin reset email right now. Use "Reset with Admin Google Account" instead.' });
+        return;
+      }
+      adminResetChallenge = {
+        codeHash,
+        expiresAtMs: Date.now() + 10 * 60_000,
+        attempts: 0,
+      };
+      res.json({
+        ok: true,
+        message: `A 6-digit reset code was sent to ${ADMIN_EMAIL}.`,
+      });
+    } catch {
+      res.status(502).json({ error: 'Email service error while sending admin reset code.' });
+    }
+  });
+
+  app.post('/api/auth/admin/reset-password', (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`admin_reset:${ip}`, 10, 15 * 60_000)) {
+      res.status(429).json({ error: 'Too many reset attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (envPassword) {
+      res.status(409).json({
+        envManaged: true,
+        error: 'Admin password is managed by ADMIN_PASSWORD in Settings → Secrets. Update it there to reset it.',
+      });
+      return;
+    }
+    const parsed = z
+      .object({
+        email: emailSchema,
+        code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+        newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code and a new password (8+ characters).' });
+      return;
+    }
+    if (parsed.data.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: `Use the configured administrator email (${ADMIN_EMAIL}).` });
+      return;
+    }
+    if (!adminResetChallenge || Date.now() > adminResetChallenge.expiresAtMs) {
+      adminResetChallenge = null;
+      res.status(400).json({ error: 'Reset code expired or not requested. Request a new code first.' });
+      return;
+    }
+    adminResetChallenge.attempts += 1;
+    if (adminResetChallenge.attempts > 5) {
+      adminResetChallenge = null;
+      res.status(429).json({ error: 'Too many invalid attempts. Request a new 6-digit code.' });
+      return;
+    }
+    const expectedHash = hmacHex(AUTH_SESSION_SECRET, `admin_reset:${ADMIN_EMAIL}:${parsed.data.code}`);
+    if (!safeEqualHex(expectedHash, adminResetChallenge.codeHash)) {
+      res.status(401).json({ error: 'Incorrect 6-digit reset code.' });
+      return;
+    }
+    adminResetChallenge = null;
+    adminLoginFailures.delete(ip);
+    persistClaimedAdminPassword(hashPasswordScrypt(parsed.data.newPassword));
+    const uid = `admin_${sha256Hex(ADMIN_EMAIL).slice(0, 20)}`;
+    const { token, expiresAtMs } = sealAuthToken({ uid, email: ADMIN_EMAIL, displayName: 'Admin', role: 'ADMIN' });
+    setSessionCookie(req, res, token, expiresAtMs);
+    res.json({
+      ok: true,
+      token,
+      expiresAtMs,
+      user: { uid, email: ADMIN_EMAIL, displayName: 'Admin', role: 'ADMIN' as const, provider: 'email' as const },
+    });
+  });
+
+  app.post('/api/auth/admin/reset-with-firebase', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`admin_fb_reset:${ip}`, 10, 15 * 60_000)) {
+      res.status(429).json({ error: 'Too many reset attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    if (
+      !caller ||
+      caller.source !== 'firebase' ||
+      !caller.emailVerified ||
+      !caller.isAdmin ||
+      caller.email.toLowerCase() !== ADMIN_EMAIL
+    ) {
+      res.status(403).json({
+        error: `Sign in with your verified administrator Google account (${ADMIN_EMAIL}) first to reset the Admin password.`,
+      });
+      return;
+    }
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (envPassword) {
+      res.status(409).json({
+        envManaged: true,
+        error: 'Admin password is managed by ADMIN_PASSWORD in Settings → Secrets. Update it there to reset it.',
+      });
+      return;
+    }
+    const parsed = z
+      .object({
+        newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a new password (8+ characters).' });
+      return;
+    }
+    adminResetChallenge = null;
+    adminLoginFailures.delete(ip);
+    persistClaimedAdminPassword(hashPasswordScrypt(parsed.data.newPassword));
+    const uid = `admin_${sha256Hex(ADMIN_EMAIL).slice(0, 20)}`;
+    const { token, expiresAtMs } = sealAuthToken({ uid, email: ADMIN_EMAIL, displayName: 'Admin', role: 'ADMIN' });
+    setSessionCookie(req, res, token, expiresAtMs);
+    res.json({
+      ok: true,
+      token,
+      expiresAtMs,
+      user: { uid, email: ADMIN_EMAIL, displayName: 'Admin', role: 'ADMIN' as const, provider: 'email' as const },
+    });
+  });
+
   app.get('/api/auth/session', (req, res) => {
-    const tok = extractBearerToken(req);
+    const tok = extractSessionToken(req);
     const opened = tok ? openAuthToken(tok) : null;
     if (!opened) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     res.json({
+      token: tok,
       user: {
         uid: opened.uid,
         email: opened.email,
@@ -1059,11 +1352,17 @@ async function createServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    const tok = extractBearerToken(req);
-    const opened = tok ? openAuthToken(tok) : null;
-    if (opened) {
-      revokedSessionJtis.set(opened.jti, opened.exp);
+    const bearerTok = extractBearerToken(req);
+    if (!bearerTok && !isTrustedCookieMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin logout blocked.' });
+      return;
     }
+    const cookieTok = extractCookieToken(req);
+    for (const t of [bearerTok, cookieTok]) {
+      const opened = t ? openAuthToken(t) : null;
+      if (opened) revokedSessionJtis.set(opened.jti, opened.exp);
+    }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -3171,10 +3470,60 @@ async function createServer() {
     }
     const store = loadMlmStore();
     const role = findCallerMlmRole(caller, store);
-    const myNode =
+    let myNode =
       store.nodes.find(
-        (n) => n.uid === caller.uid || (caller.email && n.email && n.email.toLowerCase() === caller.email.toLowerCase())
+        (n) =>
+          n.uid === caller.uid ||
+          (caller.email && n.email && n.email.toLowerCase() === caller.email.toLowerCase())
       ) || null;
+
+    if (!myNode && role === 'ADMIN') {
+      myNode = store.nodes.find((n) => n.role === 'ADMIN') || null;
+    }
+
+    // Auto-create an MLM node for signed-in users so their profile referral link
+    // always belongs to the Hierarchical Referral Chain & Bonus Structure.
+    if (!myNode && role === 'USER') {
+      const rawDefaultCode = String(req.query.defaultCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '');
+      const rawParentCode = String(req.query.parentCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '');
+      const chosenCode =
+        rawDefaultCode.length >= 3 &&
+        rawDefaultCode.length <= 24 &&
+        !store.nodes.some((n) => n.referralCode.toUpperCase() === rawDefaultCode)
+          ? rawDefaultCode
+          : `EP${sha256Hex(caller.uid).slice(0, 6).toUpperCase()}`;
+      const displayName =
+        (caller.email ? caller.email.split('@')[0] : '')
+          .replace(/[^a-zA-Z0-9._ -]/g, '')
+          .slice(0, 40) || 'Player';
+      myNode = linkNodeIntoMlm(
+        store,
+        {
+          uid: caller.uid,
+          displayName,
+          ...(caller.email && caller.email.includes('@') ? { email: caller.email } : {}),
+          role: 'USER',
+          referralCode: chosenCode,
+          parentCode:
+            rawParentCode.length >= 3 && rawParentCode.length <= 24 && rawParentCode !== chosenCode
+              ? rawParentCode
+              : undefined,
+        },
+        {
+          uid: caller.uid,
+          name: caller.email || displayName,
+          role: 'USER',
+        }
+      );
+      writeJsonFile(REFERRAL_MLM_FILE, store);
+    }
+
     if (role === 'ADMIN') {
       res.json({ role, nodes: store.nodes, myNode });
       return;
@@ -3295,6 +3644,22 @@ async function createServer() {
     if (!caller.isAdmin && (parsed.data.uid !== caller.uid || parsed.data.role !== 'USER')) {
       res.status(403).json({ error: 'Only Admin can assign roles or link other accounts.' });
       return;
+    }
+    // Prevent non-admin users from reassigning their parent referrer once linked
+    if (!caller.isAdmin) {
+      const existingNode = store.nodes.find((n) => n.uid === parsed.data.uid);
+      if (existingNode) {
+        res.json({
+          node: {
+            ...existingNode,
+            chainCodes: existingNode.parentCode
+              ? [existingNode.parentCode, existingNode.referralCode]
+              : [existingNode.referralCode],
+            chainUids: existingNode.parentUid ? [existingNode.parentUid, existingNode.uid] : [existingNode.uid],
+          },
+        });
+        return;
+      }
     }
     const node = linkNodeIntoMlm(store, parsed.data, {
       uid: caller.uid,
@@ -3679,6 +4044,9 @@ async function createServer() {
       displayName: acct.displayName,
       role: 'USER',
     });
+    if (!caller?.isAdmin) {
+      setSessionCookie(req, res, sealed.token, sealed.expiresAtMs);
+    }
 
     res.status(existing ? 200 : 201).json({
       ok: true,
@@ -3726,6 +4094,7 @@ async function createServer() {
       displayName: acct.displayName,
       role: 'USER',
     });
+    setSessionCookie(req, res, sealed.token, sealed.expiresAtMs);
     res.json({
       ok: true,
       token: sealed.token,
@@ -3886,6 +4255,56 @@ async function createServer() {
     }
     passwordResetChallenges.delete(email);
     res.json({ ok: true, message: 'Password updated successfully. You can now sign in with your new password.' });
+  });
+
+  // Admin-only listing & deletion of backend-registered accounts (auth-accounts.json)
+  app.get('/api/auth/admin/accounts', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const accounts = loadAccounts()
+      .map((a) => ({
+        uid: a.uid,
+        email: a.email,
+        phone: a.phone,
+        displayName: a.displayName,
+        role: a.role,
+        referralCode: a.referralCode,
+        parentCode: a.parentCode,
+        createdAt: a.createdAt,
+        updatedAt: a.updatedAt,
+      }))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    res.json({ ok: true, accounts });
+  });
+
+  app.delete('/api/auth/admin/accounts/:uid', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const targetUid = String(req.params.uid || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,140}$/.test(targetUid)) {
+      res.status(400).json({ error: 'Invalid account ID.' });
+      return;
+    }
+    const accounts = loadAccounts();
+    const next = accounts.filter((a) => a.uid !== targetUid);
+    if (next.length !== accounts.length) {
+      saveAccounts(next);
+    }
+    res.json({ ok: true, deleted: accounts.length - next.length });
   });
 
   // Unknown API route handler

@@ -1620,6 +1620,84 @@ export async function adminDeleteUser(targetUid: string): Promise<void> {
   }
 }
 
+export async function adminSyncBackendAccountsToFirestore(
+  accounts: Array<{
+    uid: string;
+    email: string;
+    phone: string;
+    displayName: string;
+    role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
+    referralCode: string;
+    createdAt: string;
+    updatedAt: string;
+  }>,
+  existingUidSet: Set<string>,
+  canWritePrivate: boolean
+): Promise<UserProfile[]> {
+  const actor = auth.currentUser;
+  if (!actor) return [];
+
+  const missing = accounts
+    .filter((a) => /^[a-zA-Z0-9_-]{3,140}$/.test(a.uid) && !existingUidSet.has(a.uid))
+    .slice(0, 20);
+  if (missing.length === 0) return [];
+
+  const ts = nowIso();
+  const batch = writeBatch(db);
+  const synced: UserProfile[] = [];
+
+  for (const acct of missing) {
+    const cleanRef = (acct.referralCode || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 24);
+    const referralCode = cleanRef.length >= 3 ? cleanRef : generateReferralCode(acct.uid);
+    const displayName = (acct.displayName || acct.email.split('@')[0] || 'Player').trim().slice(0, 80);
+    const safeRole: UserProfile['role'] =
+      canWritePrivate && (acct.role === 'EDITOR' || acct.role === 'MODERATOR' || acct.role === 'ADMIN')
+        ? acct.role
+        : 'USER';
+
+    const profile: UserProfile = {
+      uid: acct.uid,
+      displayName,
+      photoURL: '',
+      referralCode,
+      defaultCurrency: 'USD',
+      role: safeRole,
+      status: 'ACTIVE',
+      kycTier: 'BASIC',
+      withdrawalsEnabled: true,
+      erased: false,
+      createdAt: acct.createdAt || ts,
+      updatedAt: acct.updatedAt || ts,
+    };
+
+    batch.set(doc(db, 'users', acct.uid), profile);
+    if (canWritePrivate) {
+      const privDoc: UserPrivateInfo = {
+        uid: acct.uid,
+        email: (acct.email || '').trim().toLowerCase().slice(0, 254),
+        phone: (acct.phone || '').trim().slice(0, 32),
+        address: '',
+        country: '',
+        ageVerified: false,
+        updatedAt: ts,
+      };
+      batch.set(doc(db, 'users', acct.uid, 'private', 'info'), privDoc);
+    }
+    synced.push(profile);
+  }
+
+  try {
+    await batch.commit();
+    return synced;
+  } catch (err) {
+    console.warn('Could not auto-sync backend accounts to Firestore:', err);
+    return [];
+  }
+}
+
 export async function adminCreateManagedUser(params: {
   displayName: string;
   accountId?: string;

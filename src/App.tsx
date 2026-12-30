@@ -44,6 +44,11 @@ import {
   submitAndVerifyDeposit,
   syncUserAccountAndTelemetry,
 } from './lib/ledgerEngine';
+import {
+  captureReferralCodeFromUrl,
+  clearPendingReferralCode,
+  fetchReferralChain,
+} from './lib/platformApi';
 import type {
   AdminPermissionKey,
   CurrencyCode,
@@ -91,6 +96,7 @@ function PlatformShell() {
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [verifyTick, setVerifyTick] = useState(0);
   const [emailSession, setEmailSession] = useState<EmailOtpSession | null>(null);
+  const [emailSessionReady, setEmailSessionReady] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('password');
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signup');
@@ -223,6 +229,8 @@ function PlatformShell() {
         }
       }
     };
+    // Capture ?ref= referral code before normalizing routes so it persists across signup & Google OAuth
+    captureReferralCodeFromUrl();
     // Normalize initial pathname routes (e.g. /admin/music -> #/admin/music)
     const initial = parseAppRoute();
     if (window.location.pathname !== '/' && window.location.pathname !== '/index.html') {
@@ -396,7 +404,7 @@ function PlatformShell() {
       setFbUser(u);
       if (u) {
         try {
-          const refParam = new URLSearchParams(window.location.search).get('ref') || undefined;
+          const refParam = captureReferralCodeFromUrl() || undefined;
           const synced = await syncUserAccountAndTelemetry(u, refParam);
           setProfile(synced.profile);
           setPrivateInfo(synced.privateInfo);
@@ -404,6 +412,21 @@ function PlatformShell() {
           if (synced.profile.defaultCurrency) {
             setCurrency(synced.profile.defaultCurrency);
           }
+          // Ensure this account is registered in the Hierarchical Referral Chain & Bonus Structure
+          // using the captured ?ref= parent code (or existing Firestore referredByUid) so referral bonuses link accurately.
+          const derivedParent =
+            refParam ||
+            (synced.profile.referredByUid?.startsWith('refcode_')
+              ? synced.profile.referredByUid.slice('refcode_'.length)
+              : undefined);
+          void fetchReferralChain(null, {
+            defaultCode: synced.profile.referralCode,
+            parentCode: derivedParent,
+          })
+            .then(() => {
+              if (refParam) clearPendingReferralCode();
+            })
+            .catch(() => {});
         } catch (err) {
           console.error('Account sync error:', err);
           notify('err', 'Failed to synchronize account profile.');
@@ -425,6 +448,39 @@ function PlatformShell() {
     });
     return unsub;
   }, [notify]);
+
+  // Restore server-verified HttpOnly session cookie across page refreshes & browser restarts
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/session', { credentials: 'same-origin' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          token?: string;
+          expiresAtMs?: number;
+          user?: EmailOtpSession['user'];
+        };
+      })
+      .then((data) => {
+        if (!active || !data?.token || !data?.user || !data?.expiresAtMs) return;
+        setEmailSession((prev) =>
+          prev || {
+            token: data.token!,
+            expiresAtMs: data.expiresAtMs!,
+            user: data.user!,
+          }
+        );
+      })
+      .catch(() => {
+        // Ignore network errors during silent session restore
+      })
+      .finally(() => {
+        if (active) setEmailSessionReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const uCur = onSnapshot(
@@ -675,14 +731,37 @@ function PlatformShell() {
     navigateUser('wallet', 'deposit');
   }, [fbUser, emailSession, handleRequireAuth, navigateUser]);
 
+  const clearServerEmailSession = useCallback(async () => {
+    setEmailSession(null);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: emailSession?.token ? { Authorization: `Bearer ${emailSession.token}` } : {},
+      });
+    } catch {
+      // ignore network error
+    }
+  }, [emailSession?.token]);
+
   const handleGoogleSignIn = async () => {
     await signInWithPopup(auth, googleProvider);
-    setEmailSession(null);
+    void clearServerEmailSession();
     notify('ok', 'Signed in securely with Google.');
   };
 
   const handleEmailAuthenticated = (session: EmailOtpSession) => {
     setEmailSession(session);
+    const pendingRef = captureReferralCodeFromUrl();
+    void fetchReferralChain(session.token, {
+      parentCode: pendingRef || undefined,
+    })
+      .then((chain) => {
+        if (chain?.myNode?.referralCode) {
+          clearPendingReferralCode();
+        }
+      })
+      .catch(() => {});
   };
 
   const handleAdminAuthenticated = (session: EmailOtpSession) => {
@@ -693,17 +772,16 @@ function PlatformShell() {
   const adminEmailSessionActive = emailSession?.user.role === 'ADMIN';
 
   const handleSignOut = async () => {
-    if (emailSession) {
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${emailSession.token}` },
-        });
-      } catch {
-        // ignore network error during logout
-      }
-      setEmailSession(null);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: emailSession?.token ? { Authorization: `Bearer ${emailSession.token}` } : {},
+      });
+    } catch {
+      // ignore network error during logout
     }
+    setEmailSession(null);
     if (fbUser) {
       await signOut(auth);
     }
@@ -743,6 +821,15 @@ function PlatformShell() {
 
   // Admin Console: unlocked in BOTH Portrait and Landscape
   if (mode === 'admin') {
+    if (!authReady || !emailSessionReady) {
+      return (
+        <div className="min-h-screen bg-[#060509] text-slate-200 flex items-center justify-center">
+          <div className="text-sm font-medium text-amber-200/90 animate-pulse">
+            Restoring your session...
+          </div>
+        </div>
+      );
+    }
     return (
       <>
         {notice && (
@@ -786,7 +873,7 @@ function PlatformShell() {
           onClose={() => setAuthModalOpen(false)}
           onGoogleSignIn={handleGoogleSignIn}
           onEmailAuthenticated={handleEmailAuthenticated}
-          onPasswordAuthenticated={() => setEmailSession(null)}
+          onPasswordAuthenticated={() => void clearServerEmailSession()}
           onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
           onVerifiedComplete={() => navigateUser('pools')}
           onNotify={notify}
@@ -1091,6 +1178,7 @@ function PlatformShell() {
                 onNotify={notify}
                 onRequireAuth={handleRequireAuth}
                 emailSessionUser={emailSession?.user || null}
+                emailSessionToken={emailSession?.token || null}
               />
             )}
 
@@ -1129,6 +1217,8 @@ function PlatformShell() {
                 onBackToProfile={() => setUserTab('profile')}
                 onRequireAuth={handleRequireAuth}
                 onNotify={notify}
+                emailSessionUser={emailSession?.user || null}
+                emailSessionToken={emailSession?.token || null}
               />
             )}
 
@@ -1222,7 +1312,7 @@ function PlatformShell() {
         onClose={() => setAuthModalOpen(false)}
         onGoogleSignIn={handleGoogleSignIn}
         onEmailAuthenticated={handleEmailAuthenticated}
-        onPasswordAuthenticated={() => setEmailSession(null)}
+        onPasswordAuthenticated={() => void clearServerEmailSession()}
         onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
         onVerifiedComplete={() => setUserTab('profile')}
         onNotify={notify}
