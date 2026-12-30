@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   fetchGlobalAudioConfig,
@@ -520,12 +520,12 @@ function PlatformShell() {
       (err) => console.warn('Flags read skipped:', err.message)
     );
     const uRooms = onSnapshot(
-      query(collection(db, 'rooms'), limit(60)),
+      query(collection(db, 'rooms'), orderBy('updatedAt', 'desc'), limit(60)),
       (snap) => setRooms(snap.docs.map((d) => d.data() as Room)),
       (err) => console.warn('Rooms read skipped:', err.message)
     );
     const uDraws = onSnapshot(
-      query(collection(db, 'draws'), limit(60)),
+      query(collection(db, 'draws'), orderBy('settledAt', 'desc'), limit(60)),
       (snap) => setDraws(snap.docs.map((d) => d.data() as DrawRecord)),
       (err) => console.warn('Draws read skipped:', err.message)
     );

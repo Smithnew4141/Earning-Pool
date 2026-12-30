@@ -95,7 +95,7 @@
     },
     "SlabConfig": {
       "title": "SlabConfig",
-      "description": "Per-currency slab stake and timer configuration (10 to 100).",
+      "description": "Per-currency slab stake and timer configuration (5 to 200).",
       "type": "object",
       "properties": {
         "slabId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -170,7 +170,7 @@
     },
     "Room": {
       "title": "Room",
-      "description": "Currency-isolated 4-seat escrow pool room.",
+      "description": "Currency-isolated 6-seat escrow pool room.",
       "type": "object",
       "properties": {
         "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

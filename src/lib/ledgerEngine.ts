@@ -944,7 +944,10 @@ export async function joinSlabPool(params: {
         };
         tx.set(rRef, resultRoom);
       } else {
-        const freshCommit = commitData!;
+        if (!commitData) {
+          throw new Error('Room changed concurrently — please click Play again to auto-spawn.');
+        }
+        const freshCommit = commitData;
         const seededBots = (params.seedBots || []).slice(0, POOL_SEATS - 1);
         const nextUids = [...seededBots.map((b) => b.uid), params.uid];
         const nextNames = [...seededBots.map((b) => b.name.slice(0, 80)), params.displayName.slice(0, 80)];
@@ -1014,7 +1017,7 @@ export async function joinSlabPool(params: {
     });
     return { room: resultRoom, autoSpawned };
   } catch (err) {
-    if (err instanceof Error && (err.message.includes('Insufficient') || err.message.includes('already hold') || err.message.includes('filled concurrently'))) {
+    if (err instanceof Error && (err.message.includes('Insufficient') || err.message.includes('already hold') || err.message.includes('filled concurrently') || err.message.includes('changed concurrently'))) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}`);
@@ -1403,7 +1406,103 @@ export async function cancelAndRefundExpiredLockedRoom(
   }
 }
 
-export async function settleLockedRoom(room: Room, callerUid: string): Promise<{ draw: DrawRecord; autoRejoined: boolean }> {
+function makeSeatClaimKey(roomId: string, cycle: number, uid: string): string {
+  return `claim_${roomId}_c${cycle}_${uid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 130);
+}
+
+export async function claimSettledRoomSeat(
+  room: Room,
+  callerUid: string
+): Promise<{ claimed: boolean; isWinner: boolean; payoutMinor: number; autoRejoined: boolean }> {
+  if (!room.seatUids.includes(callerUid)) {
+    return { claimed: false, isWinner: false, payoutMinor: 0, autoRejoined: false };
+  }
+  const ts = nowIso();
+  const rRef = doc(db, 'rooms', room.roomId);
+  const drawId = `draw_${room.roomId}_c${room.cycle}`;
+  const dRef = doc(db, 'draws', drawId);
+  const wRef = doc(db, 'wallets', walletDocId(callerUid, room.currency));
+  const claimKey = makeSeatClaimKey(room.roomId, room.cycle, callerUid);
+  const claimRef = doc(db, 'idempotencyKeys', claimKey);
+
+  let claimed = false;
+  let isWinner = false;
+  let payoutMinor = 0;
+  let autoRejoined = false;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists()) return;
+
+      const rSnap = await tx.get(rRef);
+      if (!rSnap.exists()) return;
+      const liveRoom = rSnap.data() as Room;
+      if (liveRoom.status !== 'SETTLED' || !liveRoom.seatUids.includes(callerUid)) return;
+
+      const dSnap = await tx.get(dRef);
+      const wSnap = await tx.get(wRef);
+      if (!wSnap.exists()) return;
+
+      const authoritativeDraw = dSnap.exists() ? (dSnap.data() as DrawRecord) : null;
+      const math = computePoolMath(liveRoom.stakeMinor, liveRoom.rakeBps, liveRoom.seatCount);
+      const winUid = authoritativeDraw?.winnerUid || liveRoom.winnerUid;
+      const winName = authoritativeDraw?.winnerName || liveRoom.winnerName || 'Winner';
+      const winAmount = authoritativeDraw?.winnerPayoutMinor ?? liveRoom.winnerPayoutMinor ?? math.winnerPayoutMinor;
+      const rakeAmount = authoritativeDraw?.houseRakeMinor ?? liveRoom.houseRakeMinor ?? math.houseRakeMinor;
+      const totalAmount = authoritativeDraw?.totalPoolMinor ?? math.totalPoolMinor;
+
+      const w = wSnap.data() as Wallet;
+      const releaseEscrow = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
+      isWinner = winUid === callerUid;
+      payoutMinor = isWinner ? winAmount : 0;
+      const playerRakeShare = Math.floor(rakeAmount / Math.max(1, liveRoom.seatCount));
+
+      const updated: Wallet = {
+        ...w,
+        availableCashMinor: w.availableCashMinor + payoutMinor,
+        escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+        totalRakeContributedMinor: w.totalRakeContributedMinor + playerRakeShare,
+        updatedAt: ts,
+      };
+
+      const entry = makeLedgerEntry({
+        idempotencyKey: isWinner ? `win_${drawId}_${callerUid}` : `settle_${drawId}_${callerUid}`,
+        uid: callerUid,
+        currency: liveRoom.currency,
+        entryType: isWinner ? 'POOL_WIN' : 'POOL_RAKE',
+        availableDeltaMinor: payoutMinor,
+        escrowDeltaMinor: -releaseEscrow,
+        bonusDeltaMinor: 0,
+        walletAfter: updated,
+        refType: 'DRAW',
+        refId: drawId,
+        memo: isWinner
+          ? `Pool won (95% payout of ${totalAmount}, rake ${rakeAmount})`
+          : `Pool settled (winner: ${winName})`,
+        createdAt: ts,
+      });
+
+      tx.set(claimRef, { keyId: claimKey, uid: callerUid, action: 'SEAT_SETTLE_CLAIM', createdAt: ts });
+      tx.set(wRef, updated);
+      tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+      claimed = true;
+
+      if (isWinner && liveRoom.autoRejoinUids.includes(callerUid) && updated.availableCashMinor >= liveRoom.stakeMinor) {
+        autoRejoined = true;
+      }
+    });
+    return { claimed, isWinner, payoutMinor, autoRejoined };
+  } catch (err) {
+    console.warn('Could not claim settled room seat:', err);
+    return { claimed: false, isWinner: false, payoutMinor: 0, autoRejoined: false };
+  }
+}
+
+export async function settleLockedRoom(
+  room: Room,
+  callerUid: string
+): Promise<{ draw: DrawRecord; autoRejoined: boolean; settledByCaller: boolean; callerSeatSettled: boolean }> {
   if (room.status !== 'LOCKED_20S' || (room.seatCount !== POOL_SEATS && room.seatCount !== 4)) {
     throw new Error(`Room must be LOCKED_20S with ${POOL_SEATS}/${POOL_SEATS} seats to settle.`);
   }
@@ -1431,7 +1530,7 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
   const ts = nowIso();
   const drawId = `draw_${room.roomId}_c${room.cycle}`;
 
-  const draw: DrawRecord = {
+  let draw: DrawRecord = {
     drawId,
     roomId: room.roomId,
     currency: room.currency,
@@ -1451,18 +1550,35 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
   };
 
   let autoRejoined = false;
+  let settledByCaller = false;
+  let callerSeatSettled = false;
+  let alreadySettledByOther = false;
+  const claimKey = makeSeatClaimKey(room.roomId, room.cycle, callerUid);
+  const claimRef = doc(db, 'idempotencyKeys', claimKey);
+
   try {
     await runTransaction(db, async (tx) => {
       const rRef = doc(db, 'rooms', room.roomId);
+      const dRef = doc(db, 'draws', drawId);
       const rSnap = await tx.get(rRef);
       if (!rSnap.exists()) throw new Error('Room missing.');
       const liveRoom = rSnap.data() as Room;
-      if (liveRoom.status !== 'LOCKED_20S') return;
+      if (liveRoom.status !== 'LOCKED_20S') {
+        if (liveRoom.status === 'SETTLED') {
+          alreadySettledByOther = true;
+          const existingDrawSnap = await tx.get(dRef);
+          if (existingDrawSnap.exists()) {
+            draw = existingDrawSnap.data() as DrawRecord;
+          }
+        }
+        return;
+      }
 
       // Firestore requires all reads (tx.get) before any writes (tx.update / tx.set).
       const callerIsSeated = liveRoom.seatUids.includes(callerUid);
       const wRef = doc(db, 'wallets', walletDocId(callerUid, liveRoom.currency));
       const wSnap = callerIsSeated ? await tx.get(wRef) : null;
+      const claimSnap = callerIsSeated ? await tx.get(claimRef) : null;
 
       const settledBalances = (
         liveRoom.seatBalancesMinor && liveRoom.seatBalancesMinor.length === liveRoom.seatUids.length
@@ -1480,10 +1596,11 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
         houseRakeMinor: draw.houseRakeMinor,
         updatedAt: ts,
       });
-      tx.set(doc(db, 'draws', drawId), draw);
+      tx.set(dRef, draw);
+      settledByCaller = true;
 
-      // Settle caller's escrow seat if caller is seated
-      if (wSnap && wSnap.exists()) {
+      // Settle caller's escrow seat if caller is seated and not yet claimed
+      if (wSnap && wSnap.exists() && (!claimSnap || !claimSnap.exists())) {
         const w = wSnap.data() as Wallet;
         const releaseEscrow = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
         const isWinner = winnerUid === callerUid;
@@ -1532,7 +1649,9 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
           tx.set(doc(db, 'ledgerEntries', rakeEntry.entryId), rakeEntry);
         }
 
+        tx.set(claimRef, { keyId: claimKey, uid: callerUid, action: 'SEAT_SETTLE_CLAIM', createdAt: ts });
         tx.set(wRef, updated);
+        callerSeatSettled = true;
         if (isWinner && liveRoom.autoRejoinUids.includes(callerUid) && updated.availableCashMinor >= liveRoom.stakeMinor) {
           autoRejoined = true;
         }
@@ -1542,7 +1661,14 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
     handleFirestoreError(err, OperationType.WRITE, `draws/${drawId}`);
   }
 
-  return { draw, autoRejoined };
+  // If another client settled the room first, ensure THIS caller's seat escrow & payout are settled atomically
+  if (alreadySettledByOther && room.seatUids.includes(callerUid)) {
+    const claimRes = await claimSettledRoomSeat(room, callerUid);
+    callerSeatSettled = claimRes.claimed;
+    autoRejoined = claimRes.autoRejoined;
+  }
+
+  return { draw, autoRejoined, settledByCaller, callerSeatSettled };
 }
 
 // ---- Admin Control Operations ----

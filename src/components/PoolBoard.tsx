@@ -16,6 +16,7 @@ import { computePoolMath, formatMinor, POOL_SEATS } from '../lib/config';
 import {
   addRobotSeatsToRoom,
   cancelAndRefundExpiredLockedRoom,
+  claimSettledRoomSeat,
   FAKE_TEST_PLAYER_NAMES,
   generateRobotSeat,
   getBotMainWalletMinor,
@@ -265,6 +266,8 @@ export function PoolBoard({
   const [showAddToPoolModal, setShowAddToPoolModal] = useState<boolean>(false);
   const [transferDir, setTransferDir] = useState<'toPool' | 'toMain'>('toPool');
   const [transferAmountInput, setTransferAmountInput] = useState<string>('5');
+  const [dismissedLiveRoomIds, setDismissedLiveRoomIds] = useState<string[]>([]);
+  const [settleRetryTick, setSettleRetryTick] = useState<number>(0);
   const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
 
   useEffect(() => {
@@ -297,18 +300,29 @@ export function PoolBoard({
     }
   });
 
+  const poolBalanceRef = useRef<number>(poolBalanceMinor);
+  const effectivePoolBalanceRef = useRef<number>(poolBalanceMinor);
+  poolBalanceRef.current = poolBalanceMinor;
+
   useEffect(() => {
     try {
       const raw = localStorage.getItem(poolStorageKey);
       const parsed = raw ? Number(raw) : 0;
-      setPoolBalanceMinor(Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0);
+      const safe = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+      poolBalanceRef.current = safe;
+      effectivePoolBalanceRef.current = safe;
+      setPoolBalanceMinor(safe);
     } catch {
+      poolBalanceRef.current = 0;
+      effectivePoolBalanceRef.current = 0;
       setPoolBalanceMinor(0);
     }
   }, [poolStorageKey]);
 
   const persistPoolBalance = (nextMinor: number) => {
     const safe = Math.max(0, Math.floor(nextMinor));
+    poolBalanceRef.current = safe;
+    effectivePoolBalanceRef.current = safe;
     setPoolBalanceMinor(safe);
     try {
       localStorage.setItem(poolStorageKey, String(safe));
@@ -331,6 +345,8 @@ export function PoolBoard({
   const userJoinedAtByRoomRef = useRef<Record<string, number>>({});
   const fillDeadlineByRoomRef = useRef<Record<string, number>>({});
   const randomNextJoinRef = useRef<Record<string, number>>({});
+  const claimedRoomsRef = useRef<Set<string>>(new Set());
+  const settledBannerRoomRef = useRef<string | null>(null);
   const activeRoomRef = useRef<Room | null>(null);
   const usingDemoTableRef = useRef<boolean>(true);
   const serverTimeOffsetRef = useRef<number>(serverTimeOffsetMs);
@@ -408,18 +424,46 @@ export function PoolBoard({
 
   const isLiveTerminal =
     liveActiveRoom?.status === 'SETTLED' || liveActiveRoom?.status === 'CANCELLED_REFUND';
+  const isLiveDismissed = Boolean(
+    liveActiveRoom && dismissedLiveRoomIds.includes(liveActiveRoom.roomId)
+  );
+  const isLiveActivelyCelebrating = Boolean(
+    liveActiveRoom &&
+      !isLiveDismissed &&
+      (isSpinning || busy === 'settle' || winnerBanner !== null)
+  );
 
   const usingDemoTable =
-    !uid || !hasRealDeposit || !liveActiveRoom || (isLiveTerminal && Boolean(demoRoom));
+    !uid ||
+    !hasRealDeposit ||
+    !liveActiveRoom ||
+    (isLiveTerminal && (isLiveDismissed || Boolean(demoRoom)) && !isLiveActivelyCelebrating);
 
-  // Ensure demo playground immediately looks alive with simulated players when user hasn't deposited yet
+  // Ensure demo playground immediately looks alive with simulated players when user hasn't deposited yet.
+  // Do NOT auto-spawn a replacement demo room while a live settled room is still celebrating.
   useEffect(() => {
     if (!selectedSlab || demoRoom) return;
-    if (!uid || !hasRealDeposit || !liveActiveRoom || isLiveTerminal) {
+    const liveUpdatedMs = liveActiveRoom ? Date.parse(liveActiveRoom.updatedAt) : NaN;
+    const isStaleTerminal =
+      isLiveTerminal && Number.isFinite(liveUpdatedMs) && Date.now() - liveUpdatedMs > 15_000;
+    const shouldSpawnForTerminal =
+      isLiveTerminal && (isLiveDismissed || isStaleTerminal) && !isLiveActivelyCelebrating;
+    if (!uid || !hasRealDeposit || !liveActiveRoom || shouldSpawnForTerminal) {
       const initialSeats = !hasRealDeposit ? 4 : 0;
       onUpdateDemoRoomRef.current(selectedSlab.slabId, makeLocalSandboxRoom(selectedSlab, initialSeats));
     }
-  }, [selectedSlab?.slabId, demoRoom, uid, hasRealDeposit, liveActiveRoom?.status, liveActiveRoom?.roomId, isLiveTerminal]);
+  }, [
+    selectedSlab?.slabId,
+    demoRoom,
+    uid,
+    hasRealDeposit,
+    liveActiveRoom?.status,
+    liveActiveRoom?.roomId,
+    liveActiveRoom?.updatedAt,
+    isLiveTerminal,
+    isLiveDismissed,
+    isLiveActivelyCelebrating,
+  ]);
 
   const fallbackDemoRoom = useMemo(() => {
     if (!selectedSlab) return null;
@@ -455,6 +499,7 @@ export function PoolBoard({
   const effectivePoolBalanceMinor = isLiveWalletMode
     ? Math.min(poolBalanceMinor, rawLiveAvailableMinor)
     : 0;
+  effectivePoolBalanceRef.current = effectivePoolBalanceMinor;
   const effectiveMainBalanceMinor = isLiveWalletMode
     ? Math.max(0, rawLiveAvailableMinor - effectivePoolBalanceMinor)
     : 0;
@@ -667,7 +712,12 @@ export function PoolBoard({
       );
       return;
     }
-    if (effectivePoolBalanceMinor < selectedSlab.stakeMinor) {
+    if (isSeated && activeRoom && activeRoom.status === 'WAITING' && !usingDemoTable) {
+      setShowTablePicker(null);
+      onNotify('ok', "You're already seated at this table — waiting for remaining players.");
+      return;
+    }
+    if (effectivePoolBalanceRef.current < selectedSlab.stakeMinor) {
       setShowTablePicker(null);
       setTransferDir('toPool');
       const suggestedMajor = Math.max(
@@ -699,7 +749,7 @@ export function PoolBoard({
           serverTimeOffsetMs,
           flags,
         });
-        persistPoolBalance(Math.max(0, effectivePoolBalanceMinor - selectedSlab.stakeMinor));
+        persistPoolBalance(Math.max(0, effectivePoolBalanceRef.current - selectedSlab.stakeMinor));
         userJoinedAtByRoomRef.current[room.roomId] = Date.now();
         delete fillDeadlineByRoomRef.current[room.roomId];
         sfxJoinSeat();
@@ -731,7 +781,7 @@ export function PoolBoard({
           flags,
           seedBots: previewBots,
         });
-        persistPoolBalance(Math.max(0, effectivePoolBalanceMinor - selectedSlab.stakeMinor));
+        persistPoolBalance(Math.max(0, effectivePoolBalanceRef.current - selectedSlab.stakeMinor));
         userJoinedAtByRoomRef.current[room.roomId] = Date.now();
         delete fillDeadlineByRoomRef.current[room.roomId];
         onUpdateDemoRoom(slabKey, null);
@@ -766,7 +816,12 @@ export function PoolBoard({
 
     try {
       if (uid && !usingDemoTable) {
-        const { draw, autoRejoined } = await settleLockedRoom(activeRoom, uid);
+        const settleRoomKey = `${activeRoom.roomId}_c${activeRoom.cycle}`;
+        const { draw, autoRejoined, callerSeatSettled } = await settleLockedRoom(activeRoom, uid);
+        if (callerSeatSettled) {
+          claimedRoomsRef.current.add(settleRoomKey);
+        }
+        settledBannerRoomRef.current = settleRoomKey;
         const winnerIdx = Math.max(0, activeRoom.seatUids.indexOf(draw.winnerUid));
         await new Promise((res) => setTimeout(res, 1200));
         if (spinTimerRef.current) {
@@ -776,8 +831,10 @@ export function PoolBoard({
         setSpotlightSeat(winnerIdx);
         setIsSpinning(false);
         const isMe = draw.winnerUid === uid;
-        if (isMe) {
-          persistPoolBalance(effectivePoolBalanceMinor + draw.winnerPayoutMinor);
+        let nextPoolAfterSettle = effectivePoolBalanceRef.current;
+        if (isMe && callerSeatSettled) {
+          nextPoolAfterSettle = effectivePoolBalanceRef.current + draw.winnerPayoutMinor;
+          persistPoolBalance(nextPoolAfterSettle);
         }
         triggerPayoutSequence({
           name: draw.winnerName,
@@ -794,7 +851,7 @@ export function PoolBoard({
         );
         if (autoRejoined && selectedSlab) {
           try {
-            await joinSlabPool({
+            const rejoined = await joinSlabPool({
               uid,
               displayName,
               slab: selectedSlab,
@@ -802,6 +859,10 @@ export function PoolBoard({
               serverTimeOffsetMs,
               flags,
             });
+            nextPoolAfterSettle = Math.max(0, nextPoolAfterSettle - selectedSlab.stakeMinor);
+            persistPoolBalance(nextPoolAfterSettle);
+            userJoinedAtByRoomRef.current[rejoined.room.roomId] = Date.now();
+            delete fillDeadlineByRoomRef.current[rejoined.room.roomId];
           } catch {
             // skipped if insufficient balance
           }
@@ -862,7 +923,7 @@ export function PoolBoard({
         onClearFastForward();
         const isMe = winnerUid === 'demo_you';
         if (isMe) {
-          persistPoolBalance(effectivePoolBalanceMinor + math.winnerPayoutMinor);
+          persistPoolBalance(effectivePoolBalanceRef.current + math.winnerPayoutMinor);
         }
         triggerPayoutSequence({
           name: winnerName,
@@ -900,11 +961,14 @@ export function PoolBoard({
       if (uid && !usingDemoTable && (isInvalidEnvelope || retryCount >= 3)) {
         const res = await cancelAndRefundExpiredLockedRoom(activeRoom, uid);
         if (res.refunded && res.refundMinor > 0) {
-          persistPoolBalance(effectivePoolBalanceMinor + res.refundMinor);
+          persistPoolBalance(effectivePoolBalanceRef.current + res.refundMinor);
         }
         delete settleRetriesRef.current[activeRoom.roomId];
         if (res.cancelled || res.refunded) {
           autoSettledRoomRef.current = null;
+          setDismissedLiveRoomIds((prev) =>
+            prev.includes(activeRoom.roomId) ? prev : [...prev.slice(-40), activeRoom.roomId]
+          );
           if (selectedSlab) {
             onUpdateDemoRoom(
               slabKey,
@@ -927,6 +991,7 @@ export function PoolBoard({
         settleRetryTimerRef.current = setTimeout(() => {
           if (autoSettledRoomRef.current === roomIdToRetry) {
             autoSettledRoomRef.current = null;
+            setSettleRetryTick((t) => t + 1);
           }
         }, 3000);
       } else {
@@ -945,6 +1010,20 @@ export function PoolBoard({
       clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = null;
     }
+
+    // Do not pretend to switch tables when a live non-terminal room is active on this slab
+    if (!usingDemoTable && liveActiveRoom && !isLiveTerminal) {
+      if (!autoTriggered) {
+        onNotify(
+          'err',
+          isSeated
+            ? 'Your live table is still active — wait for the draw to finish.'
+            : 'A live table is currently open on this slab. Join it or pick another slab.'
+        );
+      }
+      return;
+    }
+
     setWinnerBanner(null);
     clearPayoutSequence();
     lastTickSecRef.current = null;
@@ -955,8 +1034,21 @@ export function PoolBoard({
 
     const nextCycle = (activeRoom?.cycle ?? 1) + 1;
 
+    if (liveActiveRoom && isLiveTerminal) {
+      setDismissedLiveRoomIds((prev) =>
+        prev.includes(liveActiveRoom.roomId) ? prev : [...prev.slice(-40), liveActiveRoom.roomId]
+      );
+    }
+
     // Never auto-debit or auto-join when clicking Next — only auto-rejoin on real rooms if autoRejoin is explicitly on
-    if (uid && !usingDemoTable && autoTriggered && autoRejoin && hasPlayableRealFunds && effectivePoolBalanceMinor >= selectedSlab.stakeMinor) {
+    if (
+      uid &&
+      !usingDemoTable &&
+      autoTriggered &&
+      autoRejoin &&
+      hasPlayableRealFunds &&
+      effectivePoolBalanceRef.current >= selectedSlab.stakeMinor
+    ) {
       try {
         const { room } = await joinSlabPool({
           uid,
@@ -966,7 +1058,7 @@ export function PoolBoard({
           serverTimeOffsetMs,
           flags,
         });
-        persistPoolBalance(Math.max(0, effectivePoolBalanceMinor - selectedSlab.stakeMinor));
+        persistPoolBalance(Math.max(0, effectivePoolBalanceRef.current - selectedSlab.stakeMinor));
         userJoinedAtByRoomRef.current[room.roomId] = Date.now();
         delete fillDeadlineByRoomRef.current[room.roomId];
         onUpdateDemoRoom(slabKey, null);
@@ -987,6 +1079,55 @@ export function PoolBoard({
     }
   };
 
+  const handleSettleRef = useRef(handleSettle);
+  handleSettleRef.current = handleSettle;
+
+  // Auto-claim seat escrow & winner payout for non-settling players when another client settles a live room
+  useEffect(() => {
+    if (
+      !uid ||
+      usingDemoTable ||
+      !activeRoom ||
+      activeRoom.status !== 'SETTLED' ||
+      !activeRoom.seatUids.includes(uid) ||
+      busy === 'settle' ||
+      isSpinning
+    ) {
+      return;
+    }
+    const key = `${activeRoom.roomId}_c${activeRoom.cycle}`;
+    if (claimedRoomsRef.current.has(key)) return;
+    claimedRoomsRef.current.add(key);
+
+    const roomSnapshot = activeRoom;
+    void claimSettledRoomSeat(roomSnapshot, uid).then((res) => {
+      if (res.claimed && res.isWinner && res.payoutMinor > 0) {
+        persistPoolBalance(effectivePoolBalanceRef.current + res.payoutMinor);
+      }
+      const updatedMs = Date.parse(roomSnapshot.updatedAt);
+      const isFresh = Number.isFinite(updatedMs) && Date.now() - updatedMs < 15_000;
+      if (isFresh && settledBannerRoomRef.current !== key) {
+        settledBannerRoomRef.current = key;
+        const winnerIdx = Math.max(0, roomSnapshot.seatUids.indexOf(roomSnapshot.winnerUid));
+        const isMe = roomSnapshot.winnerUid === uid;
+        setSpotlightSeat(winnerIdx);
+        triggerPayoutSequence({
+          name: roomSnapshot.winnerName || 'Winner',
+          payoutMinor: roomSnapshot.winnerPayoutMinor,
+          isMe,
+          winnerUid: roomSnapshot.winnerUid,
+          winnerRoomIdx: winnerIdx,
+        });
+        onNotifyRef.current(
+          'ok',
+          isMe
+            ? `Winner! ${formatMinor(roomSnapshot.winnerPayoutMinor, roomSnapshot.currency)} credited to your Pool balance.`
+            : `Winner: ${roomSnapshot.winnerName || 'Winner'} (${formatMinor(roomSnapshot.winnerPayoutMinor, roomSnapshot.currency)}).`
+        );
+      }
+    });
+  }, [uid, usingDemoTable, activeRoom?.roomId, activeRoom?.cycle, activeRoom?.status, busy, isSpinning]);
+
   // Auto-draw winner cleanly when countdown hits 0s (no manual "Draw Winner Now" button needed)
   useEffect(() => {
     if (
@@ -997,12 +1138,12 @@ export function PoolBoard({
       autoSettledRoomRef.current !== activeRoom.roomId
     ) {
       autoSettledRoomRef.current = activeRoom.roomId;
-      void handleSettle();
+      void handleSettleRef.current();
     }
     if (activeRoom?.status !== 'LOCKED_20S') {
       autoSettledRoomRef.current = null;
     }
-  });
+  }, [activeRoom?.roomId, activeRoom?.status, remainingSec, busy, isSpinning, settleRetryTick]);
 
   // Automatically bring the user to the next table shortly after a round finishes
   useEffect(() => {
@@ -1376,13 +1517,13 @@ export function PoolBoard({
                 key={slot.label}
                 type="button"
                 onClick={() => {
-                  if (isOpen && (!activeRoom || activeRoom.status === 'WAITING')) {
+                  if (isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated) {
                     void handleJoin();
                   }
                 }}
-                disabled={busy !== null || (!isOpen && !isMe)}
+                disabled={busy !== null || (!isOpen && !isMe) || (isOpen && isSeated && !usingDemoTable)}
                 className={`absolute ${slot.posClass} z-20 w-[72px] sm:w-[100px] md:w-[116px] flex flex-col items-center transition-transform active:scale-95 ${
-                  isOpen ? 'cursor-pointer' : 'cursor-default'
+                  isOpen && (!isSeated || usingDemoTable) ? 'cursor-pointer' : 'cursor-default'
                 }`}
               >
                 {(isWinner || isMe) && seatUid && (
@@ -1630,6 +1771,10 @@ export function PoolBoard({
               onClick={() => {
                 if (!hasPlayableRealFunds) {
                   onNotify('err', 'Deposit real funds to play — watching live demo mode.');
+                  return;
+                }
+                if (isSeated && activeRoom?.status === 'WAITING' && !usingDemoTable) {
+                  onNotify('ok', "You're already seated at this table — waiting for remaining players.");
                   return;
                 }
                 if (isLockedOrSpinning) {

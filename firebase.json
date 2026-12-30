@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "ai-studio-earningpool-b160574d-dc22-419a-91b2-d0edc52d31fa",
+    "rules": "firestore.rules"
+  }
+}
