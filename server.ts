@@ -2194,6 +2194,7 @@ async function createServer() {
   // Custom Audio & Music Integration Endpoints (Admin upload, public playback)
   // ---------------------------------------------------------------------------
   const AUDIO_SLOTS = [
+    'openingMusic',
     'backgroundMusic',
     'uiClick',
     'joinSeat',

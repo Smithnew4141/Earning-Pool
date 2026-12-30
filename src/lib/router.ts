@@ -1,0 +1,213 @@
+import type { AdminTab } from '../components/AdminPanel';
+
+export type UserRouteTab = 'pools' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
+export type WalletFocusRoute = 'deposit' | 'withdraw' | null;
+
+export interface ParsedAppRoute {
+  mode: 'user' | 'admin';
+  adminTab?: AdminTab;
+  userTab: UserRouteTab;
+  walletFocus: WalletFocusRoute;
+  authMode?: 'signup' | 'signin';
+  normalizedHash: string;
+}
+
+const ADMIN_TAB_TO_SLUG: Record<AdminTab, string> = {
+  treasury: 'treasury',
+  deposit_withdraw: 'deposit-withdraw',
+  telemetry: 'users',
+  referrals: 'referrals',
+  merchants: 'merchants',
+  support: 'support',
+  music: 'music',
+  themes: 'themes',
+  config: 'config',
+  qa: 'qa',
+};
+
+const SLUG_TO_ADMIN_TAB: Record<string, AdminTab> = {
+  treasury: 'treasury',
+  'deposit-withdraw': 'deposit_withdraw',
+  deposit_withdraw: 'deposit_withdraw',
+  deposits: 'deposit_withdraw',
+  withdrawals: 'deposit_withdraw',
+  users: 'telemetry',
+  telemetry: 'telemetry',
+  referrals: 'referrals',
+  mlm: 'referrals',
+  merchants: 'merchants',
+  merchant: 'merchants',
+  support: 'support',
+  chat: 'support',
+  music: 'music',
+  audio: 'music',
+  themes: 'themes',
+  margins: 'themes',
+  config: 'config',
+  configuration: 'config',
+  settings: 'config',
+  qa: 'qa',
+};
+
+const USER_TAB_TO_SLUG: Record<UserRouteTab, string> = {
+  pools: 'play',
+  profile: 'profile',
+  wallet: 'wallet',
+  referrals: 'referrals',
+  winners: 'winners',
+  support: 'support',
+};
+
+export function buildAdminHash(tab: AdminTab): string {
+  return `#/admin/${ADMIN_TAB_TO_SLUG[tab] || 'treasury'}`;
+}
+
+export function buildUserHash(tab: UserRouteTab, walletFocus: WalletFocusRoute = null): string {
+  if (tab === 'wallet' && (walletFocus === 'deposit' || walletFocus === 'withdraw')) {
+    return `#/wallet/${walletFocus}`;
+  }
+  return `#/${USER_TAB_TO_SLUG[tab] || 'play'}`;
+}
+
+export function buildAuthHash(authMode: 'signup' | 'signin'): string {
+  return `#/${authMode}`;
+}
+
+function getRawRoutePath(): string {
+  if (typeof window === 'undefined') return '/';
+  const rawHash = window.location.hash || '';
+  if (rawHash.startsWith('#/')) {
+    return rawHash.slice(1).split('?')[0].replace(/\/+$/, '') || '/';
+  }
+  if (rawHash === '#') return '/';
+  const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+  if (pathname !== '/' && pathname !== '/index.html') {
+    return pathname;
+  }
+  return '/';
+}
+
+export function parseAppRoute(): ParsedAppRoute {
+  const path = getRawRoutePath().toLowerCase();
+  const segments = path.split('/').filter(Boolean);
+
+  // Admin routes: #/admin, #/admin/music, /admin/config, etc.
+  if (segments[0] === 'admin') {
+    const slug = segments[1] || '';
+    const mappedTab = slug ? SLUG_TO_ADMIN_TAB[slug] : undefined;
+    return {
+      mode: 'admin',
+      adminTab: mappedTab,
+      userTab: 'pools',
+      walletFocus: null,
+      normalizedHash: mappedTab ? buildAdminHash(mappedTab) : '#/admin',
+    };
+  }
+
+  // Auth routes: #/signup, #/register, #/login, #/signin
+  if (segments[0] === 'signup' || segments[0] === 'register') {
+    return {
+      mode: 'user',
+      userTab: 'pools',
+      walletFocus: null,
+      authMode: 'signup',
+      normalizedHash: '#/signup',
+    };
+  }
+  if (segments[0] === 'login' || segments[0] === 'signin') {
+    return {
+      mode: 'user',
+      userTab: 'pools',
+      walletFocus: null,
+      authMode: 'signin',
+      normalizedHash: '#/login',
+    };
+  }
+
+  // User App routes
+  switch (segments[0]) {
+    case 'profile':
+      return {
+        mode: 'user',
+        userTab: 'profile',
+        walletFocus: null,
+        normalizedHash: '#/profile',
+      };
+    case 'wallet': {
+      const sub = segments[1];
+      const focus: WalletFocusRoute = sub === 'deposit' || sub === 'withdraw' ? sub : null;
+      return {
+        mode: 'user',
+        userTab: 'wallet',
+        walletFocus: focus,
+        normalizedHash: buildUserHash('wallet', focus),
+      };
+    }
+    case 'deposit':
+      return {
+        mode: 'user',
+        userTab: 'wallet',
+        walletFocus: 'deposit',
+        normalizedHash: '#/wallet/deposit',
+      };
+    case 'withdraw':
+      return {
+        mode: 'user',
+        userTab: 'wallet',
+        walletFocus: 'withdraw',
+        normalizedHash: '#/wallet/withdraw',
+      };
+    case 'referrals':
+    case 'referral':
+      return {
+        mode: 'user',
+        userTab: 'referrals',
+        walletFocus: null,
+        normalizedHash: '#/referrals',
+      };
+    case 'winners':
+    case 'history':
+      return {
+        mode: 'user',
+        userTab: 'winners',
+        walletFocus: null,
+        normalizedHash: '#/winners',
+      };
+    case 'support':
+    case 'chat':
+      return {
+        mode: 'user',
+        userTab: 'support',
+        walletFocus: null,
+        normalizedHash: '#/support',
+      };
+    case 'play':
+    case 'pools':
+    case 'board':
+    case 'game':
+    case undefined:
+    default:
+      return {
+        mode: 'user',
+        userTab: 'pools',
+        walletFocus: null,
+        normalizedHash: '#/play',
+      };
+  }
+}
+
+export function navigateHash(hash: string, replace = false): void {
+  if (typeof window === 'undefined') return;
+  const target = hash.startsWith('#') ? hash : `#${hash}`;
+  if (window.location.hash === target && window.location.pathname === '/') return;
+  if (replace) {
+    try {
+      const search = window.location.search || '';
+      window.history.replaceState(null, '', `/${search}${target}`);
+      return;
+    } catch {
+      // fall back to hash assignment
+    }
+  }
+  window.location.hash = target;
+}

@@ -250,6 +250,9 @@ export function previewAudioSlot(slot: AudioSlotKey, customUrl?: string, volumeO
   }
   unlockAndStartAudio();
   switch (slot) {
+    case 'openingMusic':
+      playOpeningMusic(true);
+      break;
     case 'backgroundMusic':
       playPianoNote(261.63, 1.4, 0.06, 0, 'sfx');
       playPianoNote(329.63, 1.3, 0.05, 0.14, 'sfx');
@@ -958,3 +961,58 @@ export function sfxSettle(): void {
   playHarpNote(493.88, 0.95, 0.05, 0.08, 'sfx', s);
   playBellNote(587.33, 1.0, 0.045, 0.16, 'sfx', s);
 }
+
+let openingPlayedInSession = false;
+
+export function playOpeningMusic(force = false): void {
+  if (muted) return;
+  if (openingPlayedInSession && !force) return;
+  if (!isSlotPlayable('openingMusic')) return;
+  const ctx = ensureGraph();
+  if (!ctx) return;
+  // Wait for user gesture if browser keeps AudioContext suspended
+  if (ctx.state === 'suspended' && !force) return;
+  openingPlayedInSession = true;
+
+  const url = getCustomSlotUrl('openingMusic');
+  if (url) {
+    try {
+      const a = new Audio(url);
+      a.volume = Math.max(0.08, Math.min(1, computeSlotVolume('openingMusic') || 0.72));
+      a.loop = false;
+      void a.play().catch(() => {
+        openingPlayedInSession = false;
+      });
+      return;
+    } catch {
+      // fall through to synthesized opening music
+    }
+  }
+
+  const s = slotGainScale('openingMusic') || 0.9;
+  // Grand luxury velvet & golden casino opening fanfare (~2.8s)
+  playTimpaniHit(98.0, 0.13, 0.0, 0.7, s);
+  playPianoNote(196.0, 2.2, 0.052, 0.02, 'sfx');
+  playPianoNote(246.94, 2.1, 0.045, 0.08, 'sfx');
+  playPianoNote(293.66, 2.0, 0.045, 0.14, 'sfx');
+  playHarpNote(293.66, 1.0, 0.06, 0.18, 'sfx', s);
+  playHarpNote(392.0, 1.05, 0.065, 0.28, 'sfx', s);
+  playHarpNote(493.88, 1.1, 0.068, 0.38, 'sfx', s);
+  playHarpNote(587.33, 1.15, 0.072, 0.48, 'sfx', s);
+  playHarpNote(783.99, 1.25, 0.076, 0.58, 'sfx', s);
+  playTimpaniHit(130.81, 0.12, 0.72, 0.6, s);
+  playBellNote(523.25, 1.4, 0.072, 0.74, 'sfx', s);
+  playBellNote(659.25, 1.45, 0.074, 0.86, 'sfx', s);
+  playBellNote(783.99, 1.5, 0.078, 0.98, 'sfx', s);
+  playBellNote(1046.5, 1.75, 0.085, 1.12, 'sfx', s);
+  playHarpNote(1318.51, 1.55, 0.055, 1.28, 'sfx', s);
+  playPianoNote(261.63, 2.2, 0.05, 1.12, 'sfx');
+  playPianoNote(329.63, 2.1, 0.044, 1.16, 'sfx');
+  playPianoNote(392.0, 2.0, 0.044, 1.2, 'sfx');
+  playPianoNote(523.25, 2.2, 0.04, 1.24, 'sfx');
+}
+
+export function resetOpeningMusicFlag(): void {
+  openingPlayedInSession = false;
+}
+

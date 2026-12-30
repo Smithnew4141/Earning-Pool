@@ -42,6 +42,7 @@ import { AdminSupportChatPanel } from './SupportChatView';
 import { BOOTSTRAP_ADMIN_EMAIL, countryCodeToName, formatMinor } from '../lib/config';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { registerPlatformAccount } from '../lib/platformApi';
+import { buildAdminHash, navigateHash, parseAppRoute } from '../lib/router';
 import {
   adminCreateManagedUser,
   adminDeleteSession,
@@ -174,7 +175,9 @@ export function AdminPanel({
     userPermissions.includes('manage_deposits') || isAdmin || adminEmailSessionActive ? 'deposits' : 'withdrawals'
   );
 
-  const [tab, setTab] = useState<AdminTab>(() => {
+  const [tab, setTabState] = useState<AdminTab>(() => {
+    const route = parseAppRoute();
+    if (route.mode === 'admin' && route.adminTab) return route.adminTab;
     if (initialTab) return initialTab;
     if (isAdmin || adminEmailSessionActive) return 'treasury';
     if (userPermissions.includes('manage_deposits') || userPermissions.includes('manage_withdrawals')) return 'deposit_withdraw';
@@ -188,13 +191,36 @@ export function AdminPanel({
     return 'treasury';
   });
 
+  const setTab = (next: AdminTab) => {
+    setTabState(next);
+    navigateHash(buildAdminHash(next));
+  };
+
   useEffect(() => {
     if (initialTab && visibleTabs.some((t) => t.id === initialTab)) {
-      setTab(initialTab);
+      setTabState(initialTab);
+      navigateHash(buildAdminHash(initialTab), true);
     } else if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === tab)) {
-      setTab(visibleTabs[0].id);
+      setTabState(visibleTabs[0].id);
+      navigateHash(buildAdminHash(visibleTabs[0].id), true);
+    } else if (isAdmin || userPermissions.length > 0 || adminEmailSessionActive) {
+      const currentRoute = parseAppRoute();
+      if (currentRoute.mode === 'admin' && !currentRoute.adminTab) {
+        navigateHash(buildAdminHash(tab), true);
+      }
     }
-  }, [initialTab, visibleTabs, tab]);
+  }, [initialTab, visibleTabs, tab, isAdmin, userPermissions.length, adminEmailSessionActive]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const route = parseAppRoute();
+      if (route.mode === 'admin' && route.adminTab && visibleTabs.some((t) => t.id === route.adminTab)) {
+        setTabState(route.adminTab);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [visibleTabs]);
 
   const [loading, setLoading] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);

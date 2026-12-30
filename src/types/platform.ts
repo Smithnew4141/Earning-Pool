@@ -515,6 +515,7 @@ export interface ReceivedSmsPaymentRecord {
 }
 
 export type AudioSlotKey =
+  | 'openingMusic'
   | 'backgroundMusic'
   | 'uiClick'
   | 'joinSeat'
@@ -550,6 +551,12 @@ export const AUDIO_SLOT_META: ReadonlyArray<{
   description: string;
   group: 'background' | 'effects';
 }> = [
+  {
+    key: 'openingMusic',
+    label: 'Game Opening Music',
+    description: 'Welcome fanfare played when the game opens and user signs in',
+    group: 'background',
+  },
   {
     key: 'backgroundMusic',
     label: 'Background Music',

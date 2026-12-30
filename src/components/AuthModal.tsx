@@ -11,11 +11,14 @@ import {
 import {
   ArrowLeft,
   CheckCircle2,
+  Crown,
   KeyRound,
   Mail,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
@@ -43,8 +46,12 @@ type PopupView = 'entry' | 'email_verify' | 'phone_verify' | 'success';
 
 interface AuthModalProps {
   open: boolean;
+  variant?: 'modal' | 'dashboard';
+  soundMuted?: boolean;
+  onToggleSound?: () => void;
   defaultTab?: AuthModalTab;
   defaultMode?: 'signin' | 'signup';
+  onModeChange?: (mode: 'signin' | 'signup') => void;
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
   onEmailAuthenticated: (session: EmailOtpSession) => void;
@@ -134,8 +141,12 @@ function mapFirebaseGoogleError(err: unknown): string {
 
 export function AuthModal({
   open,
+  variant = 'modal',
+  soundMuted = false,
+  onToggleSound,
   defaultTab = 'password',
   defaultMode = 'signup',
+  onModeChange,
   onClose,
   onGoogleSignIn,
   onEmailAuthenticated,
@@ -218,7 +229,7 @@ export function AuthModal({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (variant === 'modal' && e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -229,7 +240,7 @@ export function AuthModal({
         successTimerRef.current = null;
       }
     };
-  }, [open, onClose]);
+  }, [open, onClose, variant]);
 
   useEffect(() => {
     if (emailCooldown <= 0) return;
@@ -587,17 +598,59 @@ export function AuthModal({
     }
   };
 
+  const isDashboard = variant === 'dashboard';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className={
+        isDashboard
+          ? 'min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-8 relative overflow-y-auto'
+          : 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm'
+      }
+      style={
+        isDashboard
+          ? {
+              background:
+                'radial-gradient(ellipse at 50% 25%, rgba(16,185,129,0.22) 0%, rgba(11,10,16,0.96) 58%, #060509 100%)',
+            }
+          : undefined
+      }
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!isDashboard && e.target === e.currentTarget) onClose();
       }}
-      role="dialog"
-      aria-modal="true"
+      role={isDashboard ? 'region' : 'dialog'}
+      aria-modal={isDashboard ? undefined : 'true'}
       aria-labelledby="auth-modal-title"
     >
-      <div className="relative w-full max-w-md rounded-3xl bg-[#0F1014] border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
+      {isDashboard && onToggleSound && (
+        <button
+          type="button"
+          data-silent-click="true"
+          onClick={onToggleSound}
+          title={soundMuted ? 'Unmute Opening Music' : 'Mute Music'}
+          aria-label={soundMuted ? 'Unmute Opening Music' : 'Mute Music'}
+          className="fixed top-4 right-4 z-30 min-h-[40px] px-3.5 rounded-full bg-[#14131A]/90 border border-[#C5912C]/45 text-[#FDE08D] hover:bg-[#1E1C26] flex items-center gap-2 text-xs font-bold cursor-pointer shadow-lg backdrop-blur"
+        >
+          {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+          <span>{soundMuted ? 'Sound Off' : 'Music On'}</span>
+        </button>
+      )}
+
+      {isDashboard && (
+        <div className="mb-5 text-center space-y-2 max-w-md">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#B45309] flex items-center justify-center shadow-[0_0_38px_rgba(234,179,8,0.45)]">
+            <Crown className="w-8 h-8 text-slate-950" />
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-black tracking-tight text-[#FFF7DC]">
+            <span className="notranslate" translate="no">Earning Pool</span>
+          </h1>
+          <p className="text-xs sm:text-sm text-emerald-200/85">
+            Create your account or sign in to enter the live game arena
+          </p>
+        </div>
+      )}
+
+      <div className="relative w-full max-w-md rounded-3xl bg-[#0F1014]/95 border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-white/10 bg-gradient-to-b from-[#171922] to-[#0F1014]">
           <div className="flex items-center gap-2.5">
@@ -630,23 +683,25 @@ export function AuthModal({
               </h2>
               <p className="text-[11px] text-slate-400">
                 {view === 'success'
-                  ? 'Your account is now verified'
+                  ? 'Entering the game arena...'
                   : view === 'email_verify'
                   ? 'Step 2 of 2 · Enter your 6-digit email code'
                   : view === 'phone_verify'
                   ? 'Step 2 of 2 · Enter your 6-digit SMS code'
-                  : 'Email, Phone SMS, or Google sign-in'}
+                  : 'Sign up with Email, Phone SMS, or Google'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close sign in dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!isDashboard && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close sign in dialog"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <div className="p-5 space-y-4">
@@ -901,7 +956,9 @@ export function AuthModal({
                     <button
                       type="button"
                       onClick={() => {
-                        setPwMode(pwMode === 'signin' ? 'signup' : 'signin');
+                        const nextMode = pwMode === 'signin' ? 'signup' : 'signin';
+                        setPwMode(nextMode);
+                        onModeChange?.(nextMode);
                         setErrorMsg(null);
                       }}
                       className="text-[#FDE08D] hover:underline font-semibold cursor-pointer"

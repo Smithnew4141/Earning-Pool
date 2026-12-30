@@ -5,6 +5,7 @@ import { ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2
 import {
   fetchGlobalAudioConfig,
   isSoundMuted,
+  playOpeningMusic,
   sfxClick,
   stopBackgroundAmbience,
   toggleSoundMute,
@@ -17,9 +18,16 @@ import { HowToPlayModal } from './components/HowToPlayModal';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
 import { UserLiveChatView } from './components/SupportChatView';
-import { fetchPlatformAppearance } from './lib/platformApi';
 import { WalletView } from './components/WalletView';
 import { WinnersView } from './components/WinnersView';
+import {
+  buildAdminHash,
+  buildAuthHash,
+  buildUserHash,
+  navigateHash,
+  parseAppRoute,
+  type WalletFocusRoute,
+} from './lib/router';
 import {
   buildDefaultCurrencies,
   buildDefaultReserves,
@@ -59,14 +67,14 @@ import type {
 type UserTab = 'pools' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
 
 const INITIAL_DEMO_CREDITS: Record<CurrencyCode, number> = {
-  USD: 100000,
-  EUR: 100000,
-  GBP: 100000,
-  INR: 8500000,
-  BRL: 600000,
-  BDT: 12000000,
-  RUB: 9800000,
-  USDT: 100000,
+  USD: 0,
+  EUR: 0,
+  GBP: 0,
+  INR: 0,
+  BRL: 0,
+  BDT: 0,
+  RUB: 0,
+  USDT: 0,
 };
 
 function readIsPortraitMobile(): boolean {
@@ -87,11 +95,12 @@ function PlatformShell() {
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
 
-  const [mode, setMode] = useState<'user' | 'admin'>(() =>
-    window.location.hash === '#/admin' ? 'admin' : 'user'
+  const initialRouteRef = useRef(parseAppRoute());
+  const [mode, setMode] = useState<'user' | 'admin'>(() => initialRouteRef.current.mode);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(
+    () => initialRouteRef.current.adminTab
   );
-  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
-  const [userTab, setUserTab] = useState<UserTab>(() => {
+  const [userTab, setUserTabState] = useState<UserTab>(() => {
     try {
       const saved = sessionStorage.getItem('ep_lang_return_tab');
       if (saved) {
@@ -103,13 +112,38 @@ function PlatformShell() {
     } catch {
       // ignore storage errors
     }
-    return 'pools';
+    return initialRouteRef.current.userTab;
   });
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [selectedSlabNum, setSelectedSlabNum] = useState<number>(10);
   const [forceFastForward, setForceFastForward] = useState<boolean>(false);
-  const [walletFocus, setWalletFocus] = useState<'deposit' | 'withdraw' | null>(null);
+  const [walletFocus, setWalletFocusState] = useState<WalletFocusRoute>(
+    () => initialRouteRef.current.walletFocus
+  );
   const [supportPopupOpen, setSupportPopupOpen] = useState<boolean>(false);
+
+  const navigateUser = useCallback((nextTab: UserTab, focus: WalletFocusRoute = null) => {
+    setUserTabState(nextTab);
+    setWalletFocusState(nextTab === 'wallet' ? focus : null);
+    navigateHash(buildUserHash(nextTab, focus));
+  }, []);
+
+  const setUserTab = useCallback(
+    (nextTab: UserTab) => {
+      navigateUser(nextTab, nextTab === 'wallet' ? walletFocus : null);
+    },
+    [navigateUser, walletFocus]
+  );
+
+  const setWalletFocus = useCallback(
+    (nextFocus: WalletFocusRoute) => {
+      setWalletFocusState(nextFocus);
+      if (userTab === 'wallet') {
+        navigateHash(buildUserHash('wallet', nextFocus));
+      }
+    },
+    [userTab]
+  );
 
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(0);
 
@@ -160,9 +194,29 @@ function PlatformShell() {
   }, [notice]);
 
   useEffect(() => {
-    const onHash = () => setMode(window.location.hash === '#/admin' ? 'admin' : 'user');
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const syncFromLocation = () => {
+      const route = parseAppRoute();
+      if (route.mode === 'admin') {
+        setMode('admin');
+        if (route.adminTab) setAdminInitialTab(route.adminTab);
+      } else {
+        setMode('user');
+        setUserTabState(route.userTab);
+        setWalletFocusState(route.walletFocus);
+        if (route.authMode) {
+          setAuthModalMode(route.authMode);
+        }
+      }
+    };
+    // Normalize initial pathname routes (e.g. /admin/music -> #/admin/music)
+    const initial = parseAppRoute();
+    if (window.location.pathname !== '/' && window.location.pathname !== '/index.html') {
+      navigateHash(initial.normalizedHash, true);
+    } else if (!window.location.hash) {
+      navigateHash(initial.normalizedHash, true);
+    }
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => window.removeEventListener('hashchange', syncFromLocation);
   }, []);
 
   // Track viewport orientation for mobile landscape enforcement (User App only)
@@ -240,9 +294,19 @@ function PlatformShell() {
     }
   };
 
-  const switchMode = (next: 'user' | 'admin') => {
+  const switchMode = (next: 'user' | 'admin', targetAdminTab?: AdminTab) => {
     setMode(next);
-    window.location.hash = next === 'admin' ? '#/admin' : '#/';
+    if (next === 'admin') {
+      const chosen = targetAdminTab ?? adminInitialTab;
+      if (chosen) {
+        setAdminInitialTab(chosen);
+        navigateHash(buildAdminHash(chosen));
+      } else {
+        navigateHash('#/admin');
+      }
+    } else {
+      navigateHash(buildUserHash(userTab, walletFocus));
+    }
   };
 
   useEffect(() => {
@@ -274,13 +338,16 @@ function PlatformShell() {
     return () => window.removeEventListener('ep-before-lang-reload', onBeforeLangReload);
   }, [userTab]);
 
-  // Unlock velvet background lounge ambience on first gesture and play tactile click SFX on buttons
+  // Unlock opening fanfare & velvet background lounge ambience on launch / first gesture
   useEffect(() => {
+    playOpeningMusic(false);
     const onFirstGesture = () => {
       unlockAndStartAudio();
+      playOpeningMusic(false);
     };
     const onDocClick = (e: MouseEvent) => {
       unlockAndStartAudio();
+      playOpeningMusic(false);
       const target = e.target as HTMLElement | null;
       const btn = target?.closest('button, [role="button"]') as HTMLButtonElement | null;
       if (!btn || btn.disabled || btn.dataset.silentClick === 'true') return;
@@ -485,7 +552,7 @@ function PlatformShell() {
     [currencySlabs, selectedSlabNum]
   );
   const activeDemoRoom = activeSlab ? demoRoomsByKey[activeSlab.slabId] || null : null;
-  const activeDemoCredits = demoCreditsByCurrency[currency] ?? 100000;
+  const activeDemoCredits = demoCreditsByCurrency[currency] ?? 0;
   const combinedDraws = useMemo(() => [...demoDraws, ...draws], [demoDraws, draws]);
   const myEffectiveUid = uid || 'demo_you';
   const hasRealDeposit = useMemo(
@@ -576,9 +643,8 @@ function PlatformShell() {
       handleRequireAuth();
       return;
     }
-    setWalletFocus('deposit');
-    setUserTab('wallet');
-  }, [fbUser, emailSession, handleRequireAuth]);
+    navigateUser('wallet', 'deposit');
+  }, [fbUser, emailSession, handleRequireAuth, navigateUser]);
 
   const handleGoogleSignIn = async () => {
     await signInWithPopup(auth, googleProvider);
@@ -613,8 +679,8 @@ function PlatformShell() {
       await signOut(auth);
     }
     setVerifyTick(0);
-    switchMode('user');
-    setUserTab('pools');
+    setMode('user');
+    navigateUser('pools');
     notify('ok', 'Signed out.');
   };
 
@@ -667,10 +733,80 @@ function PlatformShell() {
           onEmailAuthenticated={handleEmailAuthenticated}
           onPasswordAuthenticated={() => setEmailSession(null)}
           onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
-          onVerifiedComplete={() => setUserTab('profile')}
+          onVerifiedComplete={() => navigateUser('pools')}
           onNotify={notify}
         />
       </>
+    );
+  }
+
+  // Opening Signup Dashboard: After opening the game, unauthenticated users see the Signup dashboard first;
+  // after creating an account or signing in, they enter straight into the game with opening music.
+  if (!authReady) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#060509] flex flex-col items-center justify-center gap-3 text-[#FDE08D]">
+        <Crown className="w-10 h-10 animate-pulse text-[#EAB308]" />
+        <div className="text-sm font-bold tracking-wider uppercase">Loading Earning Pool...</div>
+      </div>
+    );
+  }
+
+  if (!fbUser && !emailSession) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#060509]">
+        {notice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed top-5 left-1/2 -translate-x-1/2 z-[60] pointer-events-none select-none max-w-[88vw] px-4 py-2 text-center text-sm font-extrabold ${
+              notice.kind === 'ok' ? 'text-[#FEF3C7]' : 'text-rose-300'
+            }`}
+            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95)' }}
+          >
+            {notice.msg}
+          </div>
+        )}
+        <AuthModal
+          open
+          variant="dashboard"
+          soundMuted={soundMuted}
+          onToggleSound={() => {
+            const next = toggleSoundMute();
+            setSoundMuted(next);
+            if (!next) {
+              unlockAndStartAudio();
+              playOpeningMusic(true);
+            }
+          }}
+          defaultTab={authModalTab}
+          defaultMode={authModalMode}
+          onModeChange={(nextMode) => {
+            setAuthModalMode(nextMode);
+            navigateHash(buildAuthHash(nextMode), true);
+          }}
+          onClose={() => {}}
+          onGoogleSignIn={handleGoogleSignIn}
+          onEmailAuthenticated={(session) => {
+            handleEmailAuthenticated(session);
+            playOpeningMusic(true);
+            navigateUser('pools');
+          }}
+          onPasswordAuthenticated={() => {
+            setEmailSession(null);
+            playOpeningMusic(true);
+          }}
+          onPhoneAuthenticated={() => {
+            playOpeningMusic(true);
+            notify('ok', 'Phone number verified and signed in.');
+            navigateUser('pools');
+          }}
+          onVerifiedComplete={() => {
+            playOpeningMusic(true);
+            navigateUser('pools');
+          }}
+          onNotify={notify}
+        />
+      </div>
     );
   }
 
@@ -889,22 +1025,13 @@ function PlatformShell() {
                 isAdmin={isAdmin}
                 adminEmailSessionActive={adminEmailSessionActive}
                 userPermissions={profile?.permissions || []}
-                onOpenDeposit={() => {
-                  setWalletFocus('deposit');
-                  setUserTab('wallet');
-                }}
-                onOpenWithdraw={() => {
-                  setWalletFocus('withdraw');
-                  setUserTab('wallet');
-                }}
+                onOpenDeposit={() => navigateUser('wallet', 'deposit')}
+                onOpenWithdraw={() => navigateUser('wallet', 'withdraw')}
                 onOpenAdmin={() => {
                   setAdminInitialTab(undefined);
                   switchMode('admin');
                 }}
-                onOpenAdminTab={(t) => {
-                  setAdminInitialTab(t);
-                  switchMode('admin');
-                }}
+                onOpenAdminTab={(t) => switchMode('admin', t)}
                 onSignOut={handleSignOut}
                 onNotify={notify}
                 onRequireAuth={handleRequireAuth}
