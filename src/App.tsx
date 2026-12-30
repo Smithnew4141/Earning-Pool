@@ -17,6 +17,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
+import { ResetPasswordActionPage } from './components/ResetPasswordActionPage';
 import { UserLiveChatView } from './components/SupportChatView';
 import { WalletView } from './components/WalletView';
 import { WinnersView } from './components/WinnersView';
@@ -97,6 +98,15 @@ function PlatformShell() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [resetOobCode, setResetOobCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'resetPassword') {
+      const code = params.get('oobCode')?.trim();
+      if (code) return code;
+    }
+    return null;
+  });
 
   const initialRouteRef = useRef(parseAppRoute());
   const [mode, setMode] = useState<'user' | 'admin'>(() => initialRouteRef.current.mode);
@@ -705,6 +715,31 @@ function PlatformShell() {
 
   const isGeoBlocked =
     privateInfo?.country && flags.restrictedCountries.includes(privateInfo.country.toUpperCase());
+
+  // Branded Earning Pool handler for Firebase password reset action links
+  if (resetOobCode) {
+    return (
+      <ResetPasswordActionPage
+        oobCode={resetOobCode}
+        onDone={() => {
+          setResetOobCode(null);
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('mode');
+            url.searchParams.delete('oobCode');
+            url.searchParams.delete('apiKey');
+            url.searchParams.delete('lang');
+            url.searchParams.delete('continueUrl');
+            window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+          }
+          setAuthModalTab('password');
+          setAuthModalMode('signin');
+          setAuthModalOpen(true);
+        }}
+        onNotify={notify}
+      />
+    );
+  }
 
   // Admin Console: unlocked in BOTH Portrait and Landscape
   if (mode === 'admin') {

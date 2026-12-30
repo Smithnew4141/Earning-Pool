@@ -1801,7 +1801,14 @@ export async function adminSendUserPasswordReset(email: string): Promise<void> {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
     throw new Error('Enter a valid email address to send a password reset link.');
   }
-  await sendPasswordResetEmail(auth, trimmed);
+  if (typeof window !== 'undefined') {
+    await sendPasswordResetEmail(auth, trimmed, {
+      url: window.location.origin,
+      handleCodeInApp: false,
+    });
+  } else {
+    await sendPasswordResetEmail(auth, trimmed);
+  }
 }
 
 export async function adminDeleteSession(sessionId: string): Promise<void> {

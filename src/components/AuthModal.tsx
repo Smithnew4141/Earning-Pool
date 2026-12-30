@@ -468,7 +468,7 @@ export function AuthModal({
   const handleForgotPassword = async () => {
     const trimmed = pwEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setErrorMsg('Enter your email address first to receive the 6-digit reset code.');
+      setErrorMsg('Enter your email address first to reset your password.');
       return;
     }
     setBusy('pw_reset');
@@ -479,18 +479,24 @@ export function AuthModal({
       if (res.ok) {
         setResetStep('code');
         setResetCode('');
-        setInfoMsg(`A 6-digit reset code was sent to ${trimmed}.`);
+        setInfoMsg(`A 6-digit reset code from Earning Pool was sent to ${trimmed}.`);
         onNotify('ok', `6-digit reset code sent to ${trimmed}.`);
+        return;
       }
+      if (res.needsConfig) {
+        await sendPasswordResetEmail(auth, trimmed, {
+          url: window.location.origin,
+          handleCodeInApp: false,
+        });
+        setInfoMsg(
+          `A single-use password reset link was sent to ${trimmed}. Open only the newest email (older links expire automatically) and check Spam/Junk if needed.`
+        );
+        onNotify('ok', `Password reset link sent to ${trimmed}.`);
+        return;
+      }
+      setErrorMsg(res.message || 'Could not send password reset email.');
     } catch (err) {
-      // Fallback: also allow Firebase reset link if email OTP isn't configured yet
-      setErrorMsg(err instanceof Error ? err.message : 'Could not send 6-digit code.');
-      try {
-        await sendPasswordResetEmail(auth, trimmed);
-        setInfoMsg(`A password reset link was sent to ${trimmed}.`);
-      } catch {
-        // leave primary error visible
-      }
+      setErrorMsg(mapFirebaseEmailPasswordError(err));
     } finally {
       setBusy(null);
     }

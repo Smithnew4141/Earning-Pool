@@ -17,7 +17,8 @@ import {
   Wallet,
 } from 'lucide-react';
 import { PaymentMethodsConfigPanel } from './PaymentMethodsConfigPanel';
-import { auth, db } from '../lib/firebase';
+import { db } from '../lib/firebase';
+import { fetchWithAdminAuth } from '../lib/platformApi';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { adminExecutePrivacyErasure } from '../lib/ledgerEngine';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -246,12 +247,10 @@ export function ConfigurationBarsPanel({
     setBinanceNetInput(flags.binanceUsdtNetwork || 'TRC20');
   }, [flags]);
 
-  const getAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
-    if (adminSessionToken) return { Authorization: `Bearer ${adminSessionToken}` };
-    const fbTok = await auth.currentUser?.getIdToken().catch(() => '');
-    if (fbTok) return { Authorization: `Bearer ${fbTok}` };
-    return {};
-  }, [adminSessionToken]);
+  const authedFetch = useCallback(
+    (url: string, init: RequestInit = {}) => fetchWithAdminAuth(url, init, adminSessionToken),
+    [adminSessionToken]
+  );
 
   const loadBackendStatus = useCallback(async () => {
     try {
@@ -260,10 +259,8 @@ export function ConfigurationBarsPanel({
     } catch {
       // ignore transient error
     }
-    const headers = await getAuthHeader();
-    if (!headers.Authorization) return;
     try {
-      const rRes = await fetch('/api/rates/admin', { headers });
+      const rRes = await authedFetch('/api/rates/admin');
       if (rRes.ok) {
         const info = (await rRes.json()) as RateAdminInfo;
         setRateInfo(info);
@@ -272,7 +269,7 @@ export function ConfigurationBarsPanel({
     } catch {
       // ignore
     }
-  }, [getAuthHeader]);
+  }, [authedFetch]);
 
   useEffect(() => {
     void loadBackendStatus();
@@ -321,10 +318,9 @@ export function ConfigurationBarsPanel({
     }
     setBusyId('spread');
     try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/rates/admin-override', {
+      const res = await authedFetch('/api/rates/admin-override', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ spreadBps }),
       });
       const data = await res.json();
@@ -348,10 +344,9 @@ export function ConfigurationBarsPanel({
     }
     setBusyId('override');
     try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/rates/admin-override', {
+      const res = await authedFetch('/api/rates/admin-override', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currency: cur, overridePerUsd: val }),
       });
       const data = await res.json();

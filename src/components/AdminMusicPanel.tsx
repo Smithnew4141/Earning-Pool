@@ -16,7 +16,7 @@ import {
   previewAudioSlot,
   stopPreviewAudio,
 } from '../lib/audio';
-import { auth } from '../lib/firebase';
+import { fetchWithAdminAuth } from '../lib/platformApi';
 import {
   AUDIO_SLOT_META,
   type AudioGlobalConfig,
@@ -75,24 +75,8 @@ export function AdminMusicPanel({
     };
   }, []);
 
-  const getAuthHeaders = async (): Promise<Record<string, string>> => {
-    const headers: Record<string, string> = {};
-    if (auth.currentUser) {
-      try {
-        const idToken = await auth.currentUser.getIdToken();
-        if (idToken) {
-          headers.Authorization = `Bearer ${idToken}`;
-          return headers;
-        }
-      } catch {
-        // fallback below
-      }
-    }
-    if (adminSessionToken) {
-      headers.Authorization = `Bearer ${adminSessionToken}`;
-    }
-    return headers;
-  };
+  const authedFetch = (url: string, init: RequestInit) =>
+    fetchWithAdminAuth(url, init, adminSessionToken);
 
   const applyServerConfig = (next: AudioGlobalConfig) => {
     setConfig(next);
@@ -117,13 +101,11 @@ export function AdminMusicPanel({
     }
     setBusySlot(slot);
     try {
-      const authHeaders = await getAuthHeaders();
-      const res = await fetch(
+      const res = await authedFetch(
         `/api/audio/upload?slot=${encodeURIComponent(slot)}&fileName=${encodeURIComponent(file.name)}`,
         {
           method: 'POST',
           headers: {
-            ...authHeaders,
             'Content-Type': file.type || 'audio/mpeg',
           },
           body: file,
@@ -155,11 +137,9 @@ export function AdminMusicPanel({
     }
     setBusySlot(slot);
     try {
-      const authHeaders = await getAuthHeaders();
-      const res = await fetch('/api/audio/config', {
+      const res = await authedFetch('/api/audio/config', {
         method: 'POST',
         headers: {
-          ...authHeaders,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ slot, ...patch }),
@@ -186,10 +166,8 @@ export function AdminMusicPanel({
     stopPreviewAudio();
     setPlayingSlot(null);
     try {
-      const authHeaders = await getAuthHeaders();
-      const res = await fetch(`/api/audio/slot/${encodeURIComponent(slot)}`, {
+      const res = await authedFetch(`/api/audio/slot/${encodeURIComponent(slot)}`, {
         method: 'DELETE',
-        headers: authHeaders,
       });
       const data = (await res.json()) as AudioGlobalConfig & { error?: string };
       if (!res.ok || !data.slots) {

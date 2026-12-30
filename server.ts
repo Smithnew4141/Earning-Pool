@@ -10,10 +10,20 @@ dotenv.config();
 
 // Load public Firebase web config for ID token verification (never contains server secrets)
 let FIREBASE_WEB_API_KEY = '';
+let FIREBASE_PROJECT_ID = '';
+let FIREBASE_DATABASE_ID = '(default)';
 try {
   const cfgRaw = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'firebase-applet-config.json'), 'utf8');
-  const cfg = JSON.parse(cfgRaw) as { apiKey?: string };
+  const cfg = JSON.parse(cfgRaw) as {
+    apiKey?: string;
+    projectId?: string;
+    firestoreDatabaseId?: string;
+  };
   if (typeof cfg?.apiKey === 'string') FIREBASE_WEB_API_KEY = cfg.apiKey;
+  if (typeof cfg?.projectId === 'string') FIREBASE_PROJECT_ID = cfg.projectId;
+  if (typeof cfg?.firestoreDatabaseId === 'string' && cfg.firestoreDatabaseId.trim()) {
+    FIREBASE_DATABASE_ID = cfg.firestoreDatabaseId.trim();
+  }
 } catch {
   // optional if missing
 }
@@ -24,53 +34,96 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const SECRETS_FILE = path.resolve(__dirname, '.runtime-secrets.json');
 
-function loadOrCreateSecrets(): { fairness: string; depositWebhook: string } {
-  const envFairness = process.env.FAIRNESS_SECRET;
-  const envDeposit = process.env.DEPOSIT_WEBHOOK_SECRET;
-  if (envFairness && envFairness.length >= 16 && envDeposit && envDeposit.length >= 16) {
-    return { fairness: envFairness, depositWebhook: envDeposit };
-  }
+interface ScryptPasswordRecord {
+  salt: string;
+  hash: string;
+}
+
+interface RuntimeSecretsData {
+  fairness: string;
+  depositWebhook: string;
+  authSession: string;
+  claimedAdminPassword?: ScryptPasswordRecord | null;
+}
+
+function isValidScryptRecord(val: unknown): val is ScryptPasswordRecord {
+  if (!val || typeof val !== 'object') return false;
+  const r = val as Record<string, unknown>;
+  return (
+    typeof r.salt === 'string' &&
+    /^[a-f0-9]{16,128}$/i.test(r.salt) &&
+    typeof r.hash === 'string' &&
+    /^[a-f0-9]{64,256}$/i.test(r.hash)
+  );
+}
+
+function readPersistedSecretsFile(): Partial<RuntimeSecretsData> {
   try {
-    if (fs.existsSync(SECRETS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
-      if (
-        parsed &&
-        typeof parsed.fairness === 'string' &&
-        parsed.fairness.length >= 32 &&
-        typeof parsed.depositWebhook === 'string' &&
-        parsed.depositWebhook.length >= 32
-      ) {
-        return {
-          fairness: envFairness && envFairness.length >= 16 ? envFairness : parsed.fairness,
-          depositWebhook: envDeposit && envDeposit.length >= 16 ? envDeposit : parsed.depositWebhook,
-        };
-      }
-    }
+    if (!fs.existsSync(SECRETS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<RuntimeSecretsData>) : {};
   } catch {
-    // regenerate below if file is unreadable
+    return {};
   }
-  const generated = {
-    fairness: envFairness && envFairness.length >= 16 ? envFairness : crypto.randomBytes(32).toString('hex'),
-    depositWebhook:
-      envDeposit && envDeposit.length >= 16 ? envDeposit : crypto.randomBytes(32).toString('hex'),
-  };
+}
+
+function writePersistedSecretsFile(data: RuntimeSecretsData): void {
   try {
-    fs.writeFileSync(SECRETS_FILE, JSON.stringify(generated, null, 2), { mode: 0o600 });
+    fs.writeFileSync(SECRETS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
   } catch {
     // ignore read-only fs
   }
-  return generated;
+}
+
+function loadOrCreateSecrets(): RuntimeSecretsData {
+  const envFairness = process.env.FAIRNESS_SECRET;
+  const envDeposit = process.env.DEPOSIT_WEBHOOK_SECRET;
+  const envAuthSession =
+    process.env.AUTH_SESSION_SECRET && process.env.AUTH_SESSION_SECRET.length >= 16
+      ? process.env.AUTH_SESSION_SECRET
+      : process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
+      ? process.env.JWT_SECRET
+      : undefined;
+
+  const existing = readPersistedSecretsFile();
+  const next: RuntimeSecretsData = {
+    fairness:
+      envFairness && envFairness.length >= 16
+        ? envFairness
+        : typeof existing.fairness === 'string' && existing.fairness.length >= 32
+        ? existing.fairness
+        : crypto.randomBytes(32).toString('hex'),
+    depositWebhook:
+      envDeposit && envDeposit.length >= 16
+        ? envDeposit
+        : typeof existing.depositWebhook === 'string' && existing.depositWebhook.length >= 32
+        ? existing.depositWebhook
+        : crypto.randomBytes(32).toString('hex'),
+    authSession:
+      envAuthSession
+        ? envAuthSession
+        : typeof existing.authSession === 'string' && existing.authSession.length >= 32
+        ? existing.authSession
+        : crypto.randomBytes(32).toString('hex'),
+    claimedAdminPassword: isValidScryptRecord(existing.claimedAdminPassword)
+      ? existing.claimedAdminPassword
+      : null,
+  };
+
+  if (
+    existing.fairness !== next.fairness ||
+    existing.depositWebhook !== next.depositWebhook ||
+    existing.authSession !== next.authSession
+  ) {
+    writePersistedSecretsFile(next);
+  }
+  return next;
 }
 
 const RUNTIME_SECRETS = loadOrCreateSecrets();
 const FAIRNESS_SECRET = RUNTIME_SECRETS.fairness;
 const DEPOSIT_WEBHOOK_SECRET = RUNTIME_SECRETS.depositWebhook;
-const AUTH_SESSION_SECRET =
-  process.env.AUTH_SESSION_SECRET && process.env.AUTH_SESSION_SECRET.length >= 16
-    ? process.env.AUTH_SESSION_SECRET
-    : process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
-    ? process.env.JWT_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const AUTH_SESSION_SECRET = RUNTIME_SECRETS.authSession;
 
 const RATE_LOCK_SECRET =
   process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
@@ -102,16 +155,17 @@ interface OtpChallenge {
   attempts: number;
 }
 
-interface ScryptPasswordRecord {
-  salt: string;
-  hash: string;
-}
-
 const otpStore = new Map<string, OtpChallenge>();
 const otpSendHistory = new Map<string, number[]>();
 const revokedSessionJtis = new Map<string, number>();
 const adminLoginFailures = new Map<string, number[]>();
-let claimedAdminPassword: ScryptPasswordRecord | null = null;
+let claimedAdminPassword: ScryptPasswordRecord | null = RUNTIME_SECRETS.claimedAdminPassword ?? null;
+
+function persistClaimedAdminPassword(record: ScryptPasswordRecord): void {
+  claimedAdminPassword = record;
+  RUNTIME_SECRETS.claimedAdminPassword = record;
+  writePersistedSecretsFile(RUNTIME_SECRETS);
+}
 
 function hashPasswordScrypt(password: string, saltHex?: string): ScryptPasswordRecord {
   const salt = saltHex || crypto.randomBytes(16).toString('hex');
@@ -247,7 +301,7 @@ function extractBearerToken(req: express.Request): string | null {
   const header = req.headers.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
   const tok = header.slice(7).trim();
-  return tok.length > 10 && tok.length < 2048 ? tok : null;
+  return tok.length > 10 && tok.length < 4096 ? tok : null;
 }
 
 function isRateLimited(bucketKey: string): boolean {
@@ -319,8 +373,59 @@ function safeEqualText(a: string, b: string): boolean {
 interface VerifiedCaller {
   uid: string;
   email: string;
+  emailVerified: boolean;
   isAdmin: boolean;
+  permissions: string[];
   source: 'server-jwt' | 'firebase';
+}
+
+function callerHasPermission(caller: VerifiedCaller | null, perm?: string): boolean {
+  if (!caller) return false;
+  if (caller.isAdmin) return true;
+  if (perm && caller.permissions.includes(perm)) return true;
+  return false;
+}
+
+async function fetchFirestoreAdminRecord(
+  uid: string,
+  idToken: string
+): Promise<{ isAdmin: boolean; permissions: string[] }> {
+  if (!FIREBASE_PROJECT_ID || !uid || !/^[a-zA-Z0-9_-]{1,140}$/.test(uid)) {
+    return { isAdmin: false, permissions: [] };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/admins/${encodeURIComponent(uid)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return { isAdmin: false, permissions: [] };
+    const docJson = (await res.json()) as {
+      fields?: {
+        role?: { stringValue?: string };
+        permissions?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+      };
+    };
+    const role = docJson.fields?.role?.stringValue || '';
+    const permissions = Array.isArray(docJson.fields?.permissions?.arrayValue?.values)
+      ? docJson.fields!.permissions!.arrayValue!.values!
+          .map((v) => v?.stringValue)
+          .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    return {
+      isAdmin: role !== 'DELEGATED',
+      permissions,
+    };
+  } catch {
+    return { isAdmin: false, permissions: [] };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function resolveAuthCaller(req: express.Request): Promise<VerifiedCaller | null> {
@@ -333,15 +438,20 @@ async function resolveAuthCaller(req: express.Request): Promise<VerifiedCaller |
     return {
       uid: opened.uid,
       email: opened.email,
+      emailVerified: true,
       isAdmin: opened.role === 'ADMIN',
+      permissions: opened.role === 'ADMIN' ? ['*'] : [],
       source: 'server-jwt',
     };
   }
 
   // 2) Fallback: verify Firebase Auth ID token via Google Identity Toolkit lookup
-  if (!FIREBASE_WEB_API_KEY) return null;
+  if (!FIREBASE_WEB_API_KEY) {
+    console.warn('[auth] FIREBASE_WEB_API_KEY is missing; cannot verify Firebase ID token.');
+    return null;
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
@@ -352,21 +462,45 @@ async function resolveAuthCaller(req: express.Request): Promise<VerifiedCaller |
         signal: controller.signal,
       }
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      let reason = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) reason = `${res.status} ${errJson.error.message}`;
+      } catch {
+        // ignore parse error
+      }
+      console.warn(`[auth] Firebase ID token verification failed: ${reason}`);
+      return null;
+    }
     const json = (await res.json()) as {
       users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; phoneNumber?: string }>;
     };
     const u = json?.users?.[0];
     if (!u?.localId) return null;
-    const email = (u.email || '').toLowerCase();
-    const isAdmin = Boolean(u.emailVerified && email && email === ADMIN_EMAIL);
+    const email = (u.email || '').trim().toLowerCase();
+    const emailVerified = Boolean(u.emailVerified);
+    let isAdmin = Boolean(emailVerified && email && email === ADMIN_EMAIL);
+    let permissions: string[] = isAdmin ? ['*'] : [];
+
+    // Also honor secondary admins & delegated staff stored in Firestore /admins/{uid}
+    // (Firestore rules verify request.auth.uid == uid and email_verified == true.)
+    if (!isAdmin && emailVerified) {
+      const adminDoc = await fetchFirestoreAdminRecord(u.localId, tok);
+      if (adminDoc.isAdmin) isAdmin = true;
+      if (adminDoc.permissions.length > 0) permissions = adminDoc.permissions;
+    }
+
     return {
       uid: u.localId,
       email: email || u.phoneNumber || '',
+      emailVerified,
       isAdmin,
+      permissions,
       source: 'firebase',
     };
-  } catch {
+  } catch (err) {
+    console.warn('[auth] Firebase ID token verification error:', err instanceof Error ? err.message : 'unknown');
     return null;
   } finally {
     clearTimeout(timer);
@@ -418,10 +552,17 @@ function parseSmsPayload(smsText: string): {
   return { trxId, amount, senderNumber, provider };
 }
 
+function formatBrandFromAddress(raw?: string, fallbackEmail = 'onboarding@resend.dev'): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return `Earning Pool <${fallbackEmail}>`;
+  if (trimmed.includes('<') && trimmed.includes('>')) return trimmed;
+  return `Earning Pool <${trimmed}>`;
+}
+
 async function sendOtpEmailViaResend(toEmail: string, code: string): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) return false;
-  const fromAddress = process.env.AUTH_FROM_EMAIL?.trim() || 'Earning Pool <onboarding@resend.dev>';
+  const fromAddress = formatBrandFromAddress(process.env.AUTH_FROM_EMAIL, 'onboarding@resend.dev');
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -433,6 +574,13 @@ async function sendOtpEmailViaResend(toEmail: string, code: string): Promise<boo
       to: [toEmail],
       subject: `${code} is your Earning Pool verification code`,
       text: `Your Earning Pool sign-in verification code is ${code}. It expires in 5 minutes. If you did not request this code, ignore this email.`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0b1120;color:#f1f5f9;border-radius:12px;border:1px solid #334155;">
+  <h2 style="margin:0 0 12px;color:#fde08d;">Earning Pool</h2>
+  <p style="margin:0 0 16px;font-size:14px;line-height:1.6;">Your sign-in verification code is:</p>
+  <div style="font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 18px;background:#020617;border:1px solid #eab308;border-radius:10px;text-align:center;color:#fef3c7;">${code}</div>
+  <p style="margin:16px 0 0;font-size:12px;color:#94a3b8;">This code expires in 5 minutes. If you did not request this email, you can safely ignore it.</p>
+  <p style="margin:12px 0 0;font-size:12px;color:#64748b;">— Earning Pool Team</p>
+</div>`,
     }),
   });
   return res.ok;
@@ -781,7 +929,7 @@ async function createServer() {
       res.status(403).json({ error: `Use the configured administrator email (${ADMIN_EMAIL}).` });
       return;
     }
-    claimedAdminPassword = hashPasswordScrypt(password);
+    persistClaimedAdminPassword(hashPasswordScrypt(password));
     const uid = `admin_${sha256Hex(email).slice(0, 20)}`;
     const displayName = 'Admin';
     const { token, expiresAtMs } = sealAuthToken({ uid, email, displayName, role: 'ADMIN' });
@@ -875,7 +1023,7 @@ async function createServer() {
       return;
     }
     adminLoginFailures.delete(ip);
-    claimedAdminPassword = hashPasswordScrypt(newPassword);
+    persistClaimedAdminPassword(hashPasswordScrypt(newPassword));
     revokedSessionJtis.set(opened.jti, opened.exp);
     const { token, expiresAtMs } = sealAuthToken({
       uid: opened.uid,
@@ -917,6 +1065,24 @@ async function createServer() {
       revokedSessionJtis.set(opened.jti, opened.exp);
     }
     res.json({ ok: true });
+  });
+
+  app.get('/api/auth/whoami', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ authenticated: false, error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      uid: caller.uid,
+      email: caller.email,
+      emailVerified: caller.emailVerified,
+      isAdmin: caller.isAdmin,
+      permissions: caller.permissions,
+      source: caller.source,
+      adminEmailMatch: caller.email.toLowerCase() === ADMIN_EMAIL,
+    });
   });
 
   // Cached live USDT/local-currency market reference rates (refreshed every 30-60s, default 45s)
@@ -2357,7 +2523,11 @@ async function createServer() {
 
   app.post('/api/audio/config', async (req, res) => {
     const caller = await resolveAuthCaller(req);
-    if (!caller || !caller.isAdmin) {
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_music')) {
       res.status(403).json({ error: 'Admin authorization required.' });
       return;
     }
@@ -2412,7 +2582,11 @@ async function createServer() {
     }),
     async (req, res) => {
       const caller = await resolveAuthCaller(req);
-      if (!caller || !caller.isAdmin) {
+      if (!caller) {
+        res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+        return;
+      }
+      if (!callerHasPermission(caller, 'manage_music')) {
         res.status(403).json({ error: 'Admin authorization required.' });
         return;
       }
@@ -2480,7 +2654,11 @@ async function createServer() {
 
   app.delete('/api/audio/slot/:slot', async (req, res) => {
     const caller = await resolveAuthCaller(req);
-    if (!caller || !caller.isAdmin) {
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_music')) {
       res.status(403).json({ error: 'Admin authorization required.' });
       return;
     }
@@ -2644,7 +2822,11 @@ async function createServer() {
 
   app.post('/api/platform/appearance', async (req, res) => {
     const caller = await resolveAuthCaller(req);
-    if (!caller || !caller.isAdmin) {
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again with your Admin account.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_themes')) {
       res.status(403).json({ error: 'Admin authorization required to update themes and margins.' });
       return;
     }
@@ -2738,7 +2920,11 @@ async function createServer() {
 
   app.post('/api/platform/admin-layout', async (req, res) => {
     const caller = await resolveAuthCaller(req);
-    if (!caller || !caller.isAdmin) {
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again with your Admin account.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_themes')) {
       res.status(403).json({ error: 'Admin authorization required to save backend layout settings.' });
       return;
     }
@@ -2789,7 +2975,11 @@ async function createServer() {
 
   app.post('/api/platform/policies', async (req, res) => {
     const caller = await resolveAuthCaller(req);
-    if (!caller || !caller.isAdmin) {
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again with your Admin account.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_config')) {
       res.status(403).json({ error: 'Admin authorization required to edit policies.' });
       return;
     }
@@ -3572,12 +3762,12 @@ async function createServer() {
     });
 
     const resendKey = process.env.RESEND_API_KEY?.trim();
-    const fromEmail = process.env.AUTH_FROM_EMAIL?.trim() || 'no-reply@earningpool.app';
+    const fromEmail = formatBrandFromAddress(process.env.AUTH_FROM_EMAIL, 'onboarding@resend.dev');
     if (!resendKey) {
       res.status(503).json({
         ok: false,
         needsConfig: true,
-        error: 'Email delivery is not configured yet (RESEND_API_KEY missing in Secrets). Use the Firebase reset link option below.',
+        error: 'Custom email delivery is not configured yet (set RESEND_API_KEY and AUTH_FROM_EMAIL in Secrets).',
       });
       return;
     }
@@ -3593,7 +3783,14 @@ async function createServer() {
           from: fromEmail,
           to: [email],
           subject: 'Your Earning Pool Password Reset Code',
-          text: `Your 6-digit password reset code is: ${code}. This code expires in 10 minutes.`,
+          text: `Your Earning Pool 6-digit password reset code is: ${code}. This code expires in 10 minutes. If you did not request this, you can safely ignore this email.`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0b1120;color:#f1f5f9;border-radius:12px;border:1px solid #334155;">
+  <h2 style="margin:0 0 12px;color:#fde08d;">Earning Pool</h2>
+  <p style="margin:0 0 16px;font-size:14px;line-height:1.6;">Use this 6-digit code to reset your Earning Pool password:</p>
+  <div style="font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 18px;background:#020617;border:1px solid #eab308;border-radius:10px;text-align:center;color:#fef3c7;">${code}</div>
+  <p style="margin:16px 0 0;font-size:12px;color:#94a3b8;">This code expires in 10 minutes. If you did not request a password reset, you can safely ignore this email.</p>
+  <p style="margin:12px 0 0;font-size:12px;color:#64748b;">— Earning Pool Team</p>
+</div>`,
         }),
       });
       if (!mailRes.ok) {

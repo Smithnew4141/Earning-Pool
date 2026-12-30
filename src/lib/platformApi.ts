@@ -150,25 +150,61 @@ function cacheAndBroadcastAppearance(cfg: PlatformAppearanceConfig): void {
   window.dispatchEvent(new CustomEvent<PlatformAppearanceConfig>(APPEARANCE_UPDATED_EVENT, { detail: cfg }));
 }
 
-async function getBearerHeaders(explicitToken?: string | null): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (explicitToken && explicitToken.trim().length > 10) {
-    headers.Authorization = `Bearer ${explicitToken.trim()}`;
-    return headers;
-  }
-  try {
-    const user = auth.currentUser;
-    if (user) {
-      const idToken = await user.getIdToken();
-      if (idToken) {
-        headers.Authorization = `Bearer ${idToken}`;
-        return headers;
+export async function fetchWithAdminAuth(
+  input: string,
+  init: RequestInit = {},
+  explicitToken?: string | null
+): Promise<Response> {
+  const baseHeaders = new Headers(init.headers);
+  const candidates: Array<() => Promise<string | null>> = [];
+  const trimmedExplicit = explicitToken?.trim() || '';
+
+  if (auth.currentUser) {
+    candidates.push(async () => {
+      try {
+        return (await auth.currentUser?.getIdToken()) || null;
+      } catch {
+        return null;
       }
-    }
-  } catch {
-    // ignore
+    });
   }
-  return headers;
+  if (trimmedExplicit.length > 10) {
+    candidates.push(async () => trimmedExplicit);
+  }
+
+  let lastRes: Response | null = null;
+  let usedTokens = new Set<string>();
+
+  for (const getTok of candidates) {
+    const tok = await getTok();
+    if (!tok || usedTokens.has(tok)) continue;
+    usedTokens.add(tok);
+    const h = new Headers(baseHeaders);
+    h.set('Authorization', `Bearer ${tok}`);
+    const res = await fetch(input, { ...init, headers: h });
+    if (res.status !== 401 && res.status !== 403) {
+      return res;
+    }
+    lastRes = res;
+  }
+
+  // Final attempt: force-refresh Firebase ID token in case cached token claims/expiry changed
+  if (auth.currentUser) {
+    try {
+      const freshTok = await auth.currentUser.getIdToken(true);
+      if (freshTok && !usedTokens.has(freshTok)) {
+        const h = new Headers(baseHeaders);
+        h.set('Authorization', `Bearer ${freshTok}`);
+        const res = await fetch(input, { ...init, headers: h });
+        return res;
+      }
+    } catch {
+      // return lastRes below
+    }
+  }
+
+  if (lastRes) return lastRes;
+  return fetch(input, { ...init, headers: baseHeaders });
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
@@ -210,12 +246,15 @@ export async function savePlatformAppearance(
   patch: Partial<PlatformAppearanceConfig>,
   adminToken?: string | null
 ): Promise<PlatformAppearanceConfig> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/platform/appearance', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(patch),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/platform/appearance',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
   const saved = await parseJsonOrThrow<PlatformAppearanceConfig>(res);
   cacheAndBroadcastAppearance(saved);
   return saved;
@@ -237,12 +276,15 @@ export async function savePlatformPolicies(
   patch: Partial<PlatformPoliciesConfig>,
   adminToken?: string | null
 ): Promise<PlatformPoliciesConfig> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/platform/policies', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(patch),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/platform/policies',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
   return parseJsonOrThrow<PlatformPoliciesConfig>(res);
 }
 
@@ -262,12 +304,15 @@ export async function saveReferralRates(
   rates: Partial<Pick<ReferralTierRates, 'adminToModeratorPct' | 'moderatorToEditorPct' | 'editorToUserPct' | 'userToUserPct'>>,
   token?: string | null
 ): Promise<ReferralTierRates> {
-  const headers = await getBearerHeaders(token);
-  const res = await fetch('/api/referral/config', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(rates),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/referral/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rates),
+    },
+    token
+  );
   return parseJsonOrThrow<ReferralTierRates>(res);
 }
 
@@ -276,8 +321,7 @@ export async function fetchReferralChain(token?: string | null): Promise<{
   nodes: ReferralHierarchyNode[];
   myNode: ReferralHierarchyNode | null;
 }> {
-  const headers = await getBearerHeaders(token);
-  const res = await fetch('/api/referral/chain', { headers });
+  const res = await fetchWithAdminAuth('/api/referral/chain', {}, token);
   return parseJsonOrThrow(res);
 }
 
@@ -293,37 +337,35 @@ export async function linkReferralNode(
   },
   token?: string | null
 ): Promise<{ node: ReferralHierarchyNode }> {
-  const headers = await getBearerHeaders(token);
-  const res = await fetch('/api/referral/link', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/referral/link',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    token
+  );
   return parseJsonOrThrow(res);
 }
 
 export async function fetchReferralAuditLogs(token?: string | null): Promise<ReferralAuditLogEntry[]> {
-  const headers = await getBearerHeaders(token);
-  const res = await fetch('/api/referral/audit-logs', { headers });
+  const res = await fetchWithAdminAuth('/api/referral/audit-logs', {}, token);
   const data = await parseJsonOrThrow<{ logs: ReferralAuditLogEntry[] }>(res);
   return data.logs || [];
 }
 
 export async function deleteReferralAuditLog(logId: string, adminToken?: string | null): Promise<void> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch(`/api/referral/audit-logs/${encodeURIComponent(logId)}`, {
-    method: 'DELETE',
-    headers,
-  });
+  const res = await fetchWithAdminAuth(
+    `/api/referral/audit-logs/${encodeURIComponent(logId)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
   await parseJsonOrThrow(res);
 }
 
 export async function clearAllReferralAuditLogs(adminToken?: string | null): Promise<void> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/referral/audit-logs', {
-    method: 'DELETE',
-    headers,
-  });
+  const res = await fetchWithAdminAuth('/api/referral/audit-logs', { method: 'DELETE' }, adminToken);
   await parseJsonOrThrow(res);
 }
 
@@ -332,8 +374,7 @@ export async function fetchMerchantsDashboard(adminToken?: string | null): Promi
   merchants: MerchantRecord[];
   config: MerchantRewardConfig;
 }> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/merchants', { headers });
+  const res = await fetchWithAdminAuth('/api/merchants', {}, adminToken);
   return parseJsonOrThrow(res);
 }
 
@@ -353,12 +394,15 @@ export async function createMerchant(
   },
   adminToken?: string | null
 ): Promise<MerchantRecord> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/merchants', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/merchants',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
   const data = await parseJsonOrThrow<{ merchant: MerchantRecord }>(res);
   return data.merchant;
 }
@@ -375,32 +419,35 @@ export async function updateMerchant(
   },
   adminToken?: string | null
 ): Promise<MerchantRecord> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch(`/api/merchants/${encodeURIComponent(merchantId)}`, {
-    method: 'PATCH',
-    headers,
-    body: JSON.stringify(patch),
-  });
+  const res = await fetchWithAdminAuth(
+    `/api/merchants/${encodeURIComponent(merchantId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
   const data = await parseJsonOrThrow<{ merchant: MerchantRecord }>(res);
   return data.merchant;
 }
 
 export async function closeMerchantAccount(merchantId: string, token?: string | null): Promise<MerchantRecord> {
-  const headers = await getBearerHeaders(token);
-  const res = await fetch(`/api/merchants/${encodeURIComponent(merchantId)}/close`, {
-    method: 'POST',
-    headers,
-  });
+  const res = await fetchWithAdminAuth(
+    `/api/merchants/${encodeURIComponent(merchantId)}/close`,
+    { method: 'POST' },
+    token
+  );
   const data = await parseJsonOrThrow<{ merchant: MerchantRecord }>(res);
   return data.merchant;
 }
 
 export async function deleteMerchant(merchantId: string, adminToken?: string | null): Promise<void> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch(`/api/merchants/${encodeURIComponent(merchantId)}`, {
-    method: 'DELETE',
-    headers,
-  });
+  const res = await fetchWithAdminAuth(
+    `/api/merchants/${encodeURIComponent(merchantId)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
   await parseJsonOrThrow(res);
 }
 
@@ -408,12 +455,15 @@ export async function saveMerchantRewardConfig(
   cfg: Partial<MerchantRewardConfig>,
   adminToken?: string | null
 ): Promise<MerchantRewardConfig> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/merchants/config', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(cfg),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/merchants/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    },
+    adminToken
+  );
   const data = await parseJsonOrThrow<{ config: MerchantRewardConfig }>(res);
   return data.config;
 }
@@ -445,12 +495,15 @@ export async function registerPlatformAccount(
     provider: 'email';
   };
 }> {
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/auth/account/register', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/auth/account/register',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
   return parseJsonOrThrow(res);
 }
 
@@ -488,7 +541,29 @@ export async function requestPasswordResetCode(email: string): Promise<{
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email }),
   });
-  return parseJsonOrThrow(res);
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = {};
+  }
+  if (!res.ok) {
+    if (res.status === 503 && json.needsConfig) {
+      return {
+        ok: false,
+        needsConfig: true,
+        message: typeof json.error === 'string' ? json.error : 'Email delivery not configured.',
+      };
+    }
+    throw new Error(typeof json.error === 'string' ? json.error : `Request failed (${res.status})`);
+  }
+  return json as {
+    ok: boolean;
+    message: string;
+    emailSent?: boolean;
+    needsConfig?: boolean;
+  };
 }
 
 export async function verifyPasswordResetCode(email: string, code: string): Promise<{
@@ -585,12 +660,15 @@ export async function saveAdminLayout(
 ): Promise<AdminLayoutConfig> {
   const nextLocal: AdminLayoutConfig = { ...layout, updatedAt: new Date().toISOString() };
   cacheAndBroadcastAdminLayout(nextLocal);
-  const headers = await getBearerHeaders(adminToken);
-  const res = await fetch('/api/platform/admin-layout', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(nextLocal),
-  });
+  const res = await fetchWithAdminAuth(
+    '/api/platform/admin-layout',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(nextLocal),
+    },
+    adminToken
+  );
   const saved = await parseJsonOrThrow<AdminLayoutConfig>(res);
   cacheAndBroadcastAdminLayout(saved);
   return saved;

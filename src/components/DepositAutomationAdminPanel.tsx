@@ -9,8 +9,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SimulatedDepositCard } from './SimulatedDepositCard';
-import { auth } from '../lib/firebase';
 import { formatMinor } from '../lib/config';
+import { fetchWithAdminAuth } from '../lib/platformApi';
 import {
   adminApproveDepositRequestAtomic,
   adminRejectDepositRequestAtomic,
@@ -96,16 +96,10 @@ export function DepositAutomationAdminPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
 
-  const getAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
-    if (adminSessionToken) {
-      return { Authorization: `Bearer ${adminSessionToken}` };
-    }
-    const fbTok = await auth.currentUser?.getIdToken().catch(() => '');
-    if (fbTok) {
-      return { Authorization: `Bearer ${fbTok}` };
-    }
-    return {};
-  }, [adminSessionToken]);
+  const authedFetch = useCallback(
+    (url: string, init: RequestInit = {}) => fetchWithAdminAuth(url, init, adminSessionToken),
+    [adminSessionToken]
+  );
 
   const loadBackendState = useCallback(async () => {
     try {
@@ -117,11 +111,8 @@ export function DepositAutomationAdminPanel({
       // ignore transient error
     }
 
-    const headers = await getAuthHeader();
-    if (!headers.Authorization) return;
-
     try {
-      const smsRes = await fetch('/api/webhooks/sms/queue', { headers });
+      const smsRes = await authedFetch('/api/webhooks/sms/queue');
       if (smsRes.ok) {
         const smsJson = (await smsRes.json()) as { items?: ReceivedSmsPaymentRecord[] };
         setSmsQueue(Array.isArray(smsJson.items) ? smsJson.items : []);
@@ -129,7 +120,7 @@ export function DepositAutomationAdminPanel({
     } catch {
       // keep existing UI state
     }
-  }, [getAuthHeader]);
+  }, [authedFetch]);
 
   useEffect(() => {
     void loadBackendState();
@@ -138,10 +129,9 @@ export function DepositAutomationAdminPanel({
   const handleTestSmsParse = async () => {
     setBusyId('test_sms');
     try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/webhooks/sms/test-parse', {
+      const res = await authedFetch('/api/webhooks/sms/test-parse', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: testSmsInput }),
       });
       if (res.ok) {
@@ -156,8 +146,7 @@ export function DepositAutomationAdminPanel({
   const handleLoadBinanceDeposits = async () => {
     setBusyId('binance_hist');
     try {
-      const headers = await getAuthHeader();
-      const res = await fetch('/api/binance/recent-deposits', { headers });
+      const res = await authedFetch('/api/binance/recent-deposits');
       const data = await res.json();
       if (!res.ok) {
         onNotify('err', data.error || 'Could not load Binance deposit history.');
@@ -199,10 +188,9 @@ export function DepositAutomationAdminPanel({
   const handleVerifyBinanceAndApprove = async (req: DepositRequestRecord) => {
     setBusyId(`bverify_${req.orderId}`);
     try {
-      const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
-      const res = await fetch('/api/binance/verify-txid', {
+      const res = await authedFetch('/api/binance/verify-txid', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txId: req.trxId, coin: 'USDT' }),
       });
       const data = await res.json();
