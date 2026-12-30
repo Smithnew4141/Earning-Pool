@@ -879,13 +879,21 @@ export function PoolBoard({
       }
       setSpotlightSeat(null);
       setIsSpinning(false);
-      const msg = e instanceof Error ? e.message : 'Failed to settle draw.';
+      const rawMsg = e instanceof Error ? e.message : 'Failed to settle draw.';
+      let msg = rawMsg;
+      try {
+        const parsed = JSON.parse(rawMsg);
+        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+          msg = parsed.error.trim();
+        }
+      } catch {
+        // non-JSON error message
+      }
       const lower = msg.toLowerCase();
       const isInvalidEnvelope =
-        lower.includes('commit envelope') ||
-        lower.includes('commit hash') ||
-        lower.includes('mismatched') ||
-        lower.includes('missing');
+        lower.includes('invalid or mismatched commit envelope') ||
+        lower.includes('commit hash verification failed') ||
+        lower.includes('commit envelope signature');
       const retryCount = (settleRetriesRef.current[activeRoom.roomId] ?? 0) + 1;
       settleRetriesRef.current[activeRoom.roomId] = retryCount;
 
@@ -895,19 +903,23 @@ export function PoolBoard({
           persistPoolBalance(effectivePoolBalanceMinor + res.refundMinor);
         }
         delete settleRetriesRef.current[activeRoom.roomId];
-        autoSettledRoomRef.current = null;
-        if (selectedSlab) {
-          onUpdateDemoRoom(
-            slabKey,
-            makeLocalSandboxRoom(selectedSlab, 0, (activeRoom.cycle ?? 1) + 1)
+        if (res.cancelled || res.refunded) {
+          autoSettledRoomRef.current = null;
+          if (selectedSlab) {
+            onUpdateDemoRoom(
+              slabKey,
+              makeLocalSandboxRoom(selectedSlab, 0, (activeRoom.cycle ?? 1) + 1)
+            );
+          }
+          onNotify(
+            'ok',
+            res.refunded
+              ? `Previous round expired — ${formatMinor(res.refundMinor, currency)} refunded. Fresh table is ready!`
+              : 'Previous round expired after a server update — a fresh table is now open!'
           );
+        } else {
+          onNotify('err', res.error ? `Round settlement failed: ${msg}` : msg);
         }
-        onNotify(
-          'ok',
-          res.refunded
-            ? `Previous round expired — ${formatMinor(res.refundMinor, currency)} refunded. Fresh table is ready!`
-            : 'Previous round expired after a server update — a fresh table is now open!'
-        );
       } else if (uid && !usingDemoTable && retryCount < 3) {
         onNotify('err', `${msg} Retrying automatically...`);
         if (settleRetryTimerRef.current) clearTimeout(settleRetryTimerRef.current);

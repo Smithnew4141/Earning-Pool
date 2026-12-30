@@ -1295,37 +1295,38 @@ export async function cancelAndRefundWaitingRoom(room: Room, currentUid: string)
         throw new Error('Room already locked or settled.');
       }
 
+      // Firestore requires all reads (tx.get) before any writes (tx.update / tx.set).
+      const shouldRefundCaller = liveRoom.seatUids.includes(currentUid);
+      const wSnap = shouldRefundCaller ? await tx.get(wRef) : null;
+
       tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
 
-      if (liveRoom.seatUids.includes(currentUid)) {
-        const wSnap = await tx.get(wRef);
-        if (wSnap.exists()) {
-          const w = wSnap.data() as Wallet;
-          const refundAmt = Math.min(room.stakeMinor, w.escrowLockedMinor);
-          if (refundAmt > 0) {
-            const updated: Wallet = {
-              ...w,
-              availableCashMinor: w.availableCashMinor + refundAmt,
-              escrowLockedMinor: w.escrowLockedMinor - refundAmt,
-              updatedAt: ts,
-            };
-            const refEntry = makeLedgerEntry({
-              idempotencyKey: `refund_${room.roomId}_c${room.cycle}_${currentUid}`,
-              uid: currentUid,
-              currency: room.currency,
-              entryType: 'POOL_REFUND',
-              availableDeltaMinor: refundAmt,
-              escrowDeltaMinor: -refundAmt,
-              bonusDeltaMinor: 0,
-              walletAfter: updated,
-              refType: 'ROOM',
-              refId: room.roomId,
-              memo: `Incomplete pool timeout refund (${room.currency} Slab ${room.slabNumber})`,
-              createdAt: ts,
-            });
-            tx.set(wRef, updated);
-            tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
-          }
+      if (wSnap && wSnap.exists()) {
+        const w = wSnap.data() as Wallet;
+        const refundAmt = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
+        if (refundAmt > 0) {
+          const updated: Wallet = {
+            ...w,
+            availableCashMinor: w.availableCashMinor + refundAmt,
+            escrowLockedMinor: w.escrowLockedMinor - refundAmt,
+            updatedAt: ts,
+          };
+          const refEntry = makeLedgerEntry({
+            idempotencyKey: `refund_${room.roomId}_c${liveRoom.cycle}_${currentUid}`,
+            uid: currentUid,
+            currency: liveRoom.currency,
+            entryType: 'POOL_REFUND',
+            availableDeltaMinor: refundAmt,
+            escrowDeltaMinor: -refundAmt,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'ROOM',
+            refId: room.roomId,
+            memo: `Incomplete pool timeout refund (${liveRoom.currency} Slab ${liveRoom.slabNumber})`,
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
         }
       }
     });
@@ -1337,10 +1338,11 @@ export async function cancelAndRefundWaitingRoom(room: Room, currentUid: string)
 export async function cancelAndRefundExpiredLockedRoom(
   room: Room,
   currentUid: string
-): Promise<{ refunded: boolean; refundMinor: number }> {
+): Promise<{ cancelled: boolean; refunded: boolean; refundMinor: number; error?: string }> {
   const ts = nowIso();
   const rRef = doc(db, 'rooms', room.roomId);
   const wRef = doc(db, 'wallets', walletDocId(currentUid, room.currency));
+  let cancelled = false;
   let refunded = false;
   let refundMinor = 0;
 
@@ -1351,46 +1353,53 @@ export async function cancelAndRefundExpiredLockedRoom(
       const liveRoom = rSnap.data() as Room;
       if (liveRoom.status !== 'LOCKED_20S') return;
 
-      tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
+      // Firestore requires all reads (tx.get) before any writes (tx.update / tx.set).
+      const shouldRefundCaller = liveRoom.seatUids.includes(currentUid);
+      const wSnap = shouldRefundCaller ? await tx.get(wRef) : null;
 
-      if (liveRoom.seatUids.includes(currentUid)) {
-        const wSnap = await tx.get(wRef);
-        if (wSnap.exists()) {
-          const w = wSnap.data() as Wallet;
-          const refundAmt = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
-          if (refundAmt > 0) {
-            const updated: Wallet = {
-              ...w,
-              availableCashMinor: w.availableCashMinor + refundAmt,
-              escrowLockedMinor: w.escrowLockedMinor - refundAmt,
-              updatedAt: ts,
-            };
-            const refEntry = makeLedgerEntry({
-              idempotencyKey: `expired_refund_${room.roomId}_c${liveRoom.cycle}_${currentUid}`,
-              uid: currentUid,
-              currency: liveRoom.currency,
-              entryType: 'POOL_REFUND',
-              availableDeltaMinor: refundAmt,
-              escrowDeltaMinor: -refundAmt,
-              bonusDeltaMinor: 0,
-              walletAfter: updated,
-              refType: 'ROOM',
-              refId: room.roomId,
-              memo: `Expired round auto-refund (${liveRoom.currency} Slab ${liveRoom.slabNumber})`,
-              createdAt: ts,
-            });
-            tx.set(wRef, updated);
-            tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
-            refunded = true;
-            refundMinor = refundAmt;
-          }
+      tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
+      cancelled = true;
+
+      if (wSnap && wSnap.exists()) {
+        const w = wSnap.data() as Wallet;
+        const refundAmt = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
+        if (refundAmt > 0) {
+          const updated: Wallet = {
+            ...w,
+            availableCashMinor: w.availableCashMinor + refundAmt,
+            escrowLockedMinor: w.escrowLockedMinor - refundAmt,
+            updatedAt: ts,
+          };
+          const refEntry = makeLedgerEntry({
+            idempotencyKey: `expired_refund_${room.roomId}_c${liveRoom.cycle}_${currentUid}`,
+            uid: currentUid,
+            currency: liveRoom.currency,
+            entryType: 'POOL_REFUND',
+            availableDeltaMinor: refundAmt,
+            escrowDeltaMinor: -refundAmt,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'ROOM',
+            refId: room.roomId,
+            memo: `Expired round auto-refund (${liveRoom.currency} Slab ${liveRoom.slabNumber})`,
+            createdAt: ts,
+          });
+          tx.set(wRef, updated);
+          tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
+          refunded = true;
+          refundMinor = refundAmt;
         }
       }
     });
-    return { refunded, refundMinor };
+    return { cancelled, refunded, refundMinor };
   } catch (err) {
     console.warn('Could not auto-recover expired locked room:', err);
-    return { refunded: false, refundMinor: 0 };
+    return {
+      cancelled: false,
+      refunded: false,
+      refundMinor: 0,
+      error: err instanceof Error ? err.message : 'Failed to cancel expired round.',
+    };
   }
 }
 
@@ -1450,6 +1459,11 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
       const liveRoom = rSnap.data() as Room;
       if (liveRoom.status !== 'LOCKED_20S') return;
 
+      // Firestore requires all reads (tx.get) before any writes (tx.update / tx.set).
+      const callerIsSeated = liveRoom.seatUids.includes(callerUid);
+      const wRef = doc(db, 'wallets', walletDocId(callerUid, liveRoom.currency));
+      const wSnap = callerIsSeated ? await tx.get(wRef) : null;
+
       const settledBalances = (
         liveRoom.seatBalancesMinor && liveRoom.seatBalancesMinor.length === liveRoom.seatUids.length
           ? [...liveRoom.seatBalancesMinor]
@@ -1469,62 +1483,58 @@ export async function settleLockedRoom(room: Room, callerUid: string): Promise<{
       tx.set(doc(db, 'draws', drawId), draw);
 
       // Settle caller's escrow seat if caller is seated
-      if (liveRoom.seatUids.includes(callerUid)) {
-        const wRef = doc(db, 'wallets', walletDocId(callerUid, room.currency));
-        const wSnap = await tx.get(wRef);
-        if (wSnap.exists()) {
-          const w = wSnap.data() as Wallet;
-          const releaseEscrow = Math.min(room.stakeMinor, w.escrowLockedMinor);
-          const isWinner = winnerUid === callerUid;
-          const winCredit = isWinner ? math.winnerPayoutMinor : 0;
-          const playerRakeShare = Math.floor(math.houseRakeMinor / Math.max(1, room.seatCount));
+      if (wSnap && wSnap.exists()) {
+        const w = wSnap.data() as Wallet;
+        const releaseEscrow = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
+        const isWinner = winnerUid === callerUid;
+        const winCredit = isWinner ? math.winnerPayoutMinor : 0;
+        const playerRakeShare = Math.floor(math.houseRakeMinor / Math.max(1, liveRoom.seatCount));
 
-          const updated: Wallet = {
-            ...w,
-            availableCashMinor: w.availableCashMinor + winCredit,
-            escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
-            totalRakeContributedMinor: w.totalRakeContributedMinor + playerRakeShare,
-            updatedAt: ts,
-          };
+        const updated: Wallet = {
+          ...w,
+          availableCashMinor: w.availableCashMinor + winCredit,
+          escrowLockedMinor: w.escrowLockedMinor - releaseEscrow,
+          totalRakeContributedMinor: w.totalRakeContributedMinor + playerRakeShare,
+          updatedAt: ts,
+        };
 
-          if (isWinner) {
-            const winEntry = makeLedgerEntry({
-              idempotencyKey: `win_${drawId}_${callerUid}`,
-              uid: callerUid,
-              currency: room.currency,
-              entryType: 'POOL_WIN',
-              availableDeltaMinor: winCredit,
-              escrowDeltaMinor: -releaseEscrow,
-              bonusDeltaMinor: 0,
-              walletAfter: updated,
-              refType: 'DRAW',
-              refId: drawId,
-              memo: `Pool won (95% payout of ${math.totalPoolMinor}, rake ${math.houseRakeMinor})`,
-              createdAt: ts,
-            });
-            tx.set(doc(db, 'ledgerEntries', winEntry.entryId), winEntry);
-          } else {
-            const rakeEntry = makeLedgerEntry({
-              idempotencyKey: `settle_${drawId}_${callerUid}`,
-              uid: callerUid,
-              currency: room.currency,
-              entryType: 'POOL_RAKE',
-              availableDeltaMinor: 0,
-              escrowDeltaMinor: -releaseEscrow,
-              bonusDeltaMinor: 0,
-              walletAfter: updated,
-              refType: 'DRAW',
-              refId: drawId,
-              memo: `Pool settled (winner: ${winnerName})`,
-              createdAt: ts,
-            });
-            tx.set(doc(db, 'ledgerEntries', rakeEntry.entryId), rakeEntry);
-          }
+        if (isWinner) {
+          const winEntry = makeLedgerEntry({
+            idempotencyKey: `win_${drawId}_${callerUid}`,
+            uid: callerUid,
+            currency: liveRoom.currency,
+            entryType: 'POOL_WIN',
+            availableDeltaMinor: winCredit,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'DRAW',
+            refId: drawId,
+            memo: `Pool won (95% payout of ${math.totalPoolMinor}, rake ${math.houseRakeMinor})`,
+            createdAt: ts,
+          });
+          tx.set(doc(db, 'ledgerEntries', winEntry.entryId), winEntry);
+        } else {
+          const rakeEntry = makeLedgerEntry({
+            idempotencyKey: `settle_${drawId}_${callerUid}`,
+            uid: callerUid,
+            currency: liveRoom.currency,
+            entryType: 'POOL_RAKE',
+            availableDeltaMinor: 0,
+            escrowDeltaMinor: -releaseEscrow,
+            bonusDeltaMinor: 0,
+            walletAfter: updated,
+            refType: 'DRAW',
+            refId: drawId,
+            memo: `Pool settled (winner: ${winnerName})`,
+            createdAt: ts,
+          });
+          tx.set(doc(db, 'ledgerEntries', rakeEntry.entryId), rakeEntry);
+        }
 
-          tx.set(wRef, updated);
-          if (isWinner && liveRoom.autoRejoinUids.includes(callerUid) && updated.availableCashMinor >= room.stakeMinor) {
-            autoRejoined = true;
-          }
+        tx.set(wRef, updated);
+        if (isWinner && liveRoom.autoRejoinUids.includes(callerUid) && updated.availableCashMinor >= liveRoom.stakeMinor) {
+          autoRejoined = true;
         }
       }
     });
