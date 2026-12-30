@@ -846,6 +846,22 @@ async function requestFairnessCommit(roomId: string, cycle: number): Promise<{ c
   return { commitHash: String(data.commitHash), commitEnvelope: String(data.commitEnvelope) };
 }
 
+async function verifyFairnessEnvelope(roomId: string, cycle: number, commitEnvelope: string): Promise<boolean> {
+  if (!commitEnvelope) return false;
+  try {
+    const res = await fetch('/api/fairness/verify-envelope', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId, cycle, commitEnvelope }),
+    });
+    if (!res.ok) return true; // Avoid unnecessarily re-sealing on transient network hiccups
+    const data = await res.json();
+    return Boolean(data?.valid);
+  } catch {
+    return true;
+  }
+}
+
 export async function joinSlabPool(params: {
   uid: string;
   displayName: string;
@@ -896,6 +912,11 @@ export async function joinSlabPool(params: {
   if (!targetRoom) {
     autoSpawned = true;
     commitData = await requestFairnessCommit(roomId, 1);
+  } else {
+    const envOk = await verifyFairnessEnvelope(targetRoom.roomId, targetRoom.cycle, targetRoom.commitEnvelope);
+    if (!envOk) {
+      commitData = await requestFairnessCommit(targetRoom.roomId, targetRoom.cycle);
+    }
   }
 
   try {
@@ -937,6 +958,8 @@ export async function joinSlabPool(params: {
           seatNames: nextNames,
           seatBalancesMinor: nextBalances,
           autoRejoinUids: nextAuto,
+          commitHash: commitData ? commitData.commitHash : currentRoom.commitHash,
+          commitEnvelope: commitData ? commitData.commitEnvelope : currentRoom.commitEnvelope,
           status: isNowFull ? 'LOCKED_20S' : 'WAITING',
           lockStartedAtMs: isNowFull ? serverNow : 0,
           drawAtMs: isNowFull ? serverNow + currentRoom.timerSeconds * 1000 : 0,
@@ -1117,6 +1140,18 @@ export async function addRobotSeatsToRoom(params: {
   const serverNow = Math.floor(Date.now() + params.serverTimeOffsetMs);
   const rRef = doc(db, 'rooms', params.room.roomId);
 
+  let resealCommit: { commitHash: string; commitEnvelope: string } | null = null;
+  if (params.room.seatCount + params.count >= POOL_SEATS) {
+    const envOk = await verifyFairnessEnvelope(
+      params.room.roomId,
+      params.room.cycle,
+      params.room.commitEnvelope
+    );
+    if (!envOk) {
+      resealCommit = await requestFairnessCommit(params.room.roomId, params.room.cycle);
+    }
+  }
+
   try {
     let outRoom: Room = params.room;
     await runTransaction(db, async (tx) => {
@@ -1151,7 +1186,7 @@ export async function addRobotSeatsToRoom(params: {
       }
 
       const isNowFull = nextUids.length >= POOL_SEATS;
-      const patch = {
+      const patch: Partial<Room> = {
         seatCount: nextUids.length,
         seatUids: nextUids,
         seatNames: nextNames,
@@ -1161,6 +1196,10 @@ export async function addRobotSeatsToRoom(params: {
         drawAtMs: isNowFull ? serverNow + live.timerSeconds * 1000 : live.drawAtMs,
         updatedAt: ts,
       };
+      if (resealCommit) {
+        patch.commitHash = resealCommit.commitHash;
+        patch.commitEnvelope = resealCommit.commitEnvelope;
+      }
       tx.update(rRef, patch);
       outRoom = { ...live, ...patch };
     });
@@ -1338,6 +1377,10 @@ export async function cancelAndRefundWaitingRoom(room: Room, currentUid: string)
   }
 }
 
+function makeExpiredRefundKey(roomId: string, cycle: number, uid: string): string {
+  return `expref_${roomId}_c${cycle}_${uid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 130);
+}
+
 export async function cancelAndRefundExpiredLockedRoom(
   room: Room,
   currentUid: string
@@ -1345,6 +1388,8 @@ export async function cancelAndRefundExpiredLockedRoom(
   const ts = nowIso();
   const rRef = doc(db, 'rooms', room.roomId);
   const wRef = doc(db, 'wallets', walletDocId(currentUid, room.currency));
+  const refundKey = makeExpiredRefundKey(room.roomId, room.cycle, currentUid);
+  const refundKeyRef = doc(db, 'idempotencyKeys', refundKey);
   let cancelled = false;
   let refunded = false;
   let refundMinor = 0;
@@ -1354,16 +1399,19 @@ export async function cancelAndRefundExpiredLockedRoom(
       const rSnap = await tx.get(rRef);
       if (!rSnap.exists()) return;
       const liveRoom = rSnap.data() as Room;
-      if (liveRoom.status !== 'LOCKED_20S') return;
+      if (liveRoom.status !== 'LOCKED_20S' && liveRoom.status !== 'CANCELLED_REFUND') return;
 
       // Firestore requires all reads (tx.get) before any writes (tx.update / tx.set).
       const shouldRefundCaller = liveRoom.seatUids.includes(currentUid);
       const wSnap = shouldRefundCaller ? await tx.get(wRef) : null;
+      const keySnap = shouldRefundCaller ? await tx.get(refundKeyRef) : null;
 
-      tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
-      cancelled = true;
+      if (liveRoom.status === 'LOCKED_20S') {
+        tx.update(rRef, { status: 'CANCELLED_REFUND', updatedAt: ts });
+        cancelled = true;
+      }
 
-      if (wSnap && wSnap.exists()) {
+      if (wSnap && wSnap.exists() && (!keySnap || !keySnap.exists())) {
         const w = wSnap.data() as Wallet;
         const refundAmt = Math.min(liveRoom.stakeMinor, w.escrowLockedMinor);
         if (refundAmt > 0) {
@@ -1387,6 +1435,7 @@ export async function cancelAndRefundExpiredLockedRoom(
             memo: `Expired round auto-refund (${liveRoom.currency} Slab ${liveRoom.slabNumber})`,
             createdAt: ts,
           });
+          tx.set(refundKeyRef, { keyId: refundKey, uid: currentUid, action: 'EXPIRED_ROOM_REFUND', createdAt: ts });
           tx.set(wRef, updated);
           tx.set(doc(db, 'ledgerEntries', refEntry.entryId), refEntry);
           refunded = true;
@@ -1520,6 +1569,9 @@ export async function settleLockedRoom(
   });
   if (!revealRes.ok) {
     const errBody = await revealRes.json().catch(() => ({}));
+    if (errBody?.code === 'ENVELOPE_KEY_MISMATCH') {
+      throw new Error('ENVELOPE_KEY_MISMATCH: This round was signed by a different server key.');
+    }
     throw new Error(errBody.error || 'Fairness reveal verification failed.');
   }
   const reveal = await revealRes.json();

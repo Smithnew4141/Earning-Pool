@@ -346,6 +346,7 @@ export function PoolBoard({
   const fillDeadlineByRoomRef = useRef<Record<string, number>>({});
   const randomNextJoinRef = useRef<Record<string, number>>({});
   const claimedRoomsRef = useRef<Set<string>>(new Set());
+  const refundedRoomsRef = useRef<Set<string>>(new Set());
   const settledBannerRoomRef = useRef<string | null>(null);
   const activeRoomRef = useRef<Room | null>(null);
   const usingDemoTableRef = useRef<boolean>(true);
@@ -952,35 +953,38 @@ export function PoolBoard({
       }
       const lower = msg.toLowerCase();
       const isInvalidEnvelope =
+        lower.includes('envelope_key_mismatch') ||
         lower.includes('invalid or mismatched commit envelope') ||
         lower.includes('commit hash verification failed') ||
-        lower.includes('commit envelope signature');
+        lower.includes('commit envelope signature') ||
+        lower.includes('different signing key');
       const retryCount = (settleRetriesRef.current[activeRoom.roomId] ?? 0) + 1;
       settleRetriesRef.current[activeRoom.roomId] = retryCount;
 
       if (uid && !usingDemoTable && (isInvalidEnvelope || retryCount >= 3)) {
         const res = await cancelAndRefundExpiredLockedRoom(activeRoom, uid);
         if (res.refunded && res.refundMinor > 0) {
+          refundedRoomsRef.current.add(`${activeRoom.roomId}_c${activeRoom.cycle}`);
           persistPoolBalance(effectivePoolBalanceRef.current + res.refundMinor);
         }
         delete settleRetriesRef.current[activeRoom.roomId];
-        if (res.cancelled || res.refunded) {
-          autoSettledRoomRef.current = null;
-          setDismissedLiveRoomIds((prev) =>
-            prev.includes(activeRoom.roomId) ? prev : [...prev.slice(-40), activeRoom.roomId]
+        autoSettledRoomRef.current = null;
+        setDismissedLiveRoomIds((prev) =>
+          prev.includes(activeRoom.roomId) ? prev : [...prev.slice(-40), activeRoom.roomId]
+        );
+        if (selectedSlab) {
+          onUpdateDemoRoom(
+            slabKey,
+            makeLocalSandboxRoom(selectedSlab, 0, (activeRoom.cycle ?? 1) + 1)
           );
-          if (selectedSlab) {
-            onUpdateDemoRoom(
-              slabKey,
-              makeLocalSandboxRoom(selectedSlab, 0, (activeRoom.cycle ?? 1) + 1)
-            );
-          }
+        }
+        if (res.refunded) {
           onNotify(
             'ok',
-            res.refunded
-              ? `Previous round expired — ${formatMinor(res.refundMinor, currency)} refunded. Fresh table is ready!`
-              : 'Previous round expired after a server update — a fresh table is now open!'
+            `Previous round reset — ${formatMinor(res.refundMinor, currency)} refunded. Fresh table is ready!`
           );
+        } else if (res.cancelled || isInvalidEnvelope) {
+          onNotify('ok', 'Previous round expired after a server update — fresh table is ready!');
         } else {
           onNotify('err', res.error ? `Round settlement failed: ${msg}` : msg);
         }
@@ -1128,6 +1132,32 @@ export function PoolBoard({
     });
   }, [uid, usingDemoTable, activeRoom?.roomId, activeRoom?.cycle, activeRoom?.status, busy, isSpinning]);
 
+  // Auto-refund seated player's escrow if another client cancelled a mismatched/expired live room
+  useEffect(() => {
+    if (
+      !uid ||
+      !liveActiveRoom ||
+      liveActiveRoom.status !== 'CANCELLED_REFUND' ||
+      !liveActiveRoom.seatUids.includes(uid)
+    ) {
+      return;
+    }
+    const key = `${liveActiveRoom.roomId}_c${liveActiveRoom.cycle}`;
+    if (refundedRoomsRef.current.has(key)) return;
+    refundedRoomsRef.current.add(key);
+
+    const roomSnapshot = liveActiveRoom;
+    void cancelAndRefundExpiredLockedRoom(roomSnapshot, uid).then((res) => {
+      if (res.refunded && res.refundMinor > 0) {
+        persistPoolBalance(effectivePoolBalanceRef.current + res.refundMinor);
+        onNotifyRef.current(
+          'ok',
+          `Round reset — ${formatMinor(res.refundMinor, roomSnapshot.currency)} refunded to your Pool balance.`
+        );
+      }
+    });
+  }, [uid, liveActiveRoom?.roomId, liveActiveRoom?.cycle, liveActiveRoom?.status]);
+
   // Auto-draw winner cleanly when countdown hits 0s (no manual "Draw Winner Now" button needed)
   useEffect(() => {
     if (
@@ -1135,6 +1165,7 @@ export function PoolBoard({
       remainingSec === 0 &&
       busy === null &&
       !isSpinning &&
+      !dismissedLiveRoomIds.includes(activeRoom.roomId) &&
       autoSettledRoomRef.current !== activeRoom.roomId
     ) {
       autoSettledRoomRef.current = activeRoom.roomId;
@@ -1143,7 +1174,7 @@ export function PoolBoard({
     if (activeRoom?.status !== 'LOCKED_20S') {
       autoSettledRoomRef.current = null;
     }
-  }, [activeRoom?.roomId, activeRoom?.status, remainingSec, busy, isSpinning, settleRetryTick]);
+  }, [activeRoom?.roomId, activeRoom?.status, remainingSec, busy, isSpinning, settleRetryTick, dismissedLiveRoomIds]);
 
   // Automatically bring the user to the next table shortly after a round finishes
   useEffect(() => {

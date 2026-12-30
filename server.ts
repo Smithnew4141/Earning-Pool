@@ -122,6 +122,11 @@ function loadOrCreateSecrets(): RuntimeSecretsData {
 
 const RUNTIME_SECRETS = loadOrCreateSecrets();
 const FAIRNESS_SECRET = RUNTIME_SECRETS.fairness;
+const PREVIOUS_FAIRNESS_SECRETS = (process.env.FAIRNESS_SECRET_PREVIOUS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.length >= 16);
+const FAIRNESS_KEY_ID = crypto.createHash('sha256').update(FAIRNESS_SECRET, 'utf8').digest('hex').slice(0, 8);
 const DEPOSIT_WEBHOOK_SECRET = RUNTIME_SECRETS.depositWebhook;
 const AUTH_SESSION_SECRET = RUNTIME_SECRETS.authSession;
 
@@ -730,8 +735,9 @@ function openEnvelope(envelope: string): Record<string, unknown> | null {
   const parts = envelope.split('.');
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expected = hmacHex(FAIRNESS_SECRET, body);
-  if (!safeEqualHex(sig, expected)) return null;
+  const candidates = [FAIRNESS_SECRET, ...PREVIOUS_FAIRNESS_SECRETS];
+  const matched = candidates.some((secret) => safeEqualHex(sig, hmacHex(secret, body)));
+  if (!matched) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (!parsed || typeof parsed !== 'object') return null;
@@ -805,6 +811,43 @@ async function createServer() {
     });
   });
 
+  // Public non-secret fairness signing status (only exposes 8-char key fingerprint)
+  app.get('/api/fairness/status', (_req, res) => {
+    res.json({
+      keyId: FAIRNESS_KEY_ID,
+      fairnessSecretConfigured: Boolean(process.env.FAIRNESS_SECRET?.trim()),
+      previousSecretsCount: PREVIOUS_FAIRNESS_SECRETS.length,
+    });
+  });
+
+  // Lightweight envelope verification without revealing serverSeed
+  app.post('/api/fairness/verify-envelope', (req, res) => {
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.slice(0, 128) : '';
+    const cycle = Number(req.body?.cycle);
+    const commitEnvelope =
+      typeof req.body?.commitEnvelope === 'string' ? req.body.commitEnvelope : '';
+
+    if (!roomId || !Number.isInteger(cycle) || cycle < 1 || !commitEnvelope) {
+      res.json({ valid: false, reason: 'missing_fields', keyId: FAIRNESS_KEY_ID });
+      return;
+    }
+
+    const opened = openEnvelope(commitEnvelope);
+    if (!opened || opened.roomId !== roomId || opened.cycle !== cycle) {
+      res.json({ valid: false, reason: 'key_mismatch', keyId: FAIRNESS_KEY_ID });
+      return;
+    }
+
+    const serverSeed = String(opened.serverSeed);
+    const commitHash = String(opened.commitHash);
+    if (sha256Hex(serverSeed) !== commitHash) {
+      res.json({ valid: false, reason: 'hash_mismatch', keyId: FAIRNESS_KEY_ID });
+      return;
+    }
+
+    res.json({ valid: true, keyId: FAIRNESS_KEY_ID });
+  });
+
   // Provably fair commit-reveal: generate sealed server seed commit
   app.post('/api/fairness/commit', (req, res) => {
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.slice(0, 128) : '';
@@ -823,13 +866,14 @@ async function createServer() {
       cycle,
       serverSeed,
       commitHash,
+      keyId: FAIRNESS_KEY_ID,
       issuedAtMs: Date.now(),
     });
 
-    res.json({ roomId, cycle, commitHash, commitEnvelope });
+    res.json({ roomId, cycle, commitHash, commitEnvelope, keyId: FAIRNESS_KEY_ID });
   });
 
-  // Provably fair reveal: unseal server seed and deterministically pick winner index 0..3
+  // Provably fair reveal: unseal server seed and deterministically pick winner index 0..(seatCount-1)
   app.post('/api/fairness/reveal', (req, res) => {
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.slice(0, 128) : '';
     const cycle = Number(req.body?.cycle);
@@ -846,14 +890,22 @@ async function createServer() {
 
     const opened = openEnvelope(commitEnvelope);
     if (!opened || opened.roomId !== roomId || opened.cycle !== cycle) {
-      res.status(400).json({ error: 'Invalid or mismatched commit envelope signature.' });
+      res.status(409).json({
+        error: 'This round was created by another server instance with a different signing key.',
+        code: 'ENVELOPE_KEY_MISMATCH',
+        serverKeyId: FAIRNESS_KEY_ID,
+      });
       return;
     }
 
     const serverSeed = String(opened.serverSeed);
     const commitHash = String(opened.commitHash);
     if (sha256Hex(serverSeed) !== commitHash) {
-      res.status(400).json({ error: 'Commit hash verification failed.' });
+      res.status(409).json({
+        error: 'Commit hash verification failed.',
+        code: 'ENVELOPE_KEY_MISMATCH',
+        serverKeyId: FAIRNESS_KEY_ID,
+      });
       return;
     }
 
