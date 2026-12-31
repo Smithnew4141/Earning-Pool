@@ -2,11 +2,13 @@ import { useMemo, useState } from 'react';
 import { doc, setDoc } from 'firebase/firestore';
 import { ClipboardList, Download, Lock, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
+import { createAdminActivityLog } from '../lib/platformApi';
 import type { AdminAuditLog } from '../types/platform';
 
 interface AdminActivityLogPanelProps {
   isAdmin: boolean;
   adminEmailSessionActive?: boolean;
+  adminSessionToken?: string | null;
   logs: AdminAuditLog[];
   initialSearch?: string;
   onLogCreated: (entry: AdminAuditLog) => void;
@@ -17,6 +19,7 @@ interface AdminActivityLogPanelProps {
 export function AdminActivityLogPanel({
   isAdmin,
   adminEmailSessionActive = false,
+  adminSessionToken = null,
   logs,
   initialSearch = '',
   onLogCreated,
@@ -73,25 +76,40 @@ export function AdminActivityLogPanel({
       onNotify('err', 'Enter an activity summary or note.');
       return;
     }
-    if (!auth.currentUser) {
-      onNotify('err', 'Connect your Firebase Admin account to save persistent Activity Log entries.');
+    if (!auth.currentUser && !adminSessionToken) {
+      onNotify('err', 'Admin sign-in is required to save persistent Activity Log entries.');
       return;
     }
     setCreating(true);
     try {
-      const logId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const entry: AdminAuditLog = {
-        logId,
-        actorUid: auth.currentUser.uid,
-        actorEmail: (auth.currentUser.email || 'admin@earningpool').slice(0, 254),
-        action: form.action.trim().toUpperCase().slice(0, 80) || 'ADMIN_NOTE',
-        targetType: form.targetType.trim().toUpperCase().slice(0, 48) || 'SYSTEM',
-        targetId: targetId.slice(0, 128),
-        summary: summary.slice(0, 300),
-        createdAt: new Date().toISOString(),
-      };
-      await setDoc(doc(db, 'adminAuditLogs', logId), entry);
-      onLogCreated(entry);
+      const action = form.action.trim().toUpperCase().slice(0, 80) || 'ADMIN_NOTE';
+      const targetType = form.targetType.trim().toUpperCase().slice(0, 48) || 'SYSTEM';
+      const safeTargetId = targetId.slice(0, 128);
+      const safeSummary = summary.slice(0, 300);
+
+      let entry: AdminAuditLog | null = null;
+      if (auth.currentUser) {
+        const logId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const fsEntry: AdminAuditLog = {
+          logId,
+          actorUid: auth.currentUser.uid,
+          actorEmail: (auth.currentUser.email || 'admin@earningpool').slice(0, 254),
+          action,
+          targetType,
+          targetId: safeTargetId,
+          summary: safeSummary,
+          createdAt: new Date().toISOString(),
+        };
+        await setDoc(doc(db, 'adminAuditLogs', logId), fsEntry);
+        entry = fsEntry;
+      } else {
+        entry = await createAdminActivityLog(
+          { action, targetType, targetId: safeTargetId, summary: safeSummary },
+          adminSessionToken
+        );
+      }
+
+      if (entry) onLogCreated(entry);
       setForm({ action: 'ADMIN_NOTE', targetType: 'USER', targetId: '', summary: '' });
       onNotify('ok', 'Activity log entry created.');
     } catch (e) {

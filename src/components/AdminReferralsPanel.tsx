@@ -4,6 +4,7 @@ import {
   clearAllReferralAuditLogs,
   DEFAULT_REFERRAL_RATES,
   deleteReferralAuditLog,
+  deleteReferralNode,
   fetchReferralAuditLogs,
   fetchReferralChain,
   fetchReferralRates,
@@ -15,12 +16,14 @@ import type { ReferralAuditLogEntry, ReferralHierarchyNode, ReferralTierRates } 
 interface AdminReferralsPanelProps {
   isAdmin: boolean;
   adminSessionToken?: string | null;
+  onActivityChanged?: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
 
 export function AdminReferralsPanel({
   isAdmin,
   adminSessionToken = null,
+  onActivityChanged,
   onNotify,
 }: AdminReferralsPanelProps) {
   const [rates, setRates] = useState<ReferralTierRates>(DEFAULT_REFERRAL_RATES);
@@ -31,6 +34,8 @@ export function AdminReferralsPanel({
   const [linking, setLinking] = useState(false);
   const [hierarchySearch, setHierarchySearch] = useState('');
   const [auditSearch, setAuditSearch] = useState('');
+  const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+  const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [linkForm, setLinkForm] = useState({
     displayName: '',
     email: '',
@@ -141,12 +146,33 @@ export function AdminReferralsPanel({
     }
   };
 
+  const handleDeleteNode = async (node: ReferralHierarchyNode) => {
+    if (!isAdmin) return;
+    setDeletingUid(node.uid);
+    try {
+      const res = await deleteReferralNode(node.uid, adminSessionToken);
+      setNodes((prev) => prev.filter((n) => n.uid !== node.uid));
+      setConfirmDeleteUid(null);
+      await loadAll();
+      onActivityChanged?.();
+      onNotify(
+        'ok',
+        `Removed ${node.displayName} from Active Referral Hierarchy (purged ${res.purgedLogsCount} history record(s), re-parented ${res.reparentedCount} child(ren)). Logged in Activity Log.`
+      );
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to delete hierarchy member.');
+    } finally {
+      setDeletingUid(null);
+    }
+  };
+
   const handleDeleteLog = async (logId: string) => {
     if (!isAdmin) return;
     try {
       await deleteReferralAuditLog(logId, adminSessionToken);
       setAuditLogs((prev) => prev.filter((l) => l.logId !== logId));
-      onNotify('ok', 'Audit log entry deleted.');
+      onActivityChanged?.();
+      onNotify('ok', 'Audit log entry removed from server and recorded in Activity Log.');
     } catch (e) {
       onNotify('err', e instanceof Error ? e.message : 'Failed to delete audit log.');
     }
@@ -157,7 +183,8 @@ export function AdminReferralsPanel({
     try {
       await clearAllReferralAuditLogs(adminSessionToken);
       setAuditLogs([]);
-      onNotify('ok', 'All referral chain audit logs cleared.');
+      onActivityChanged?.();
+      onNotify('ok', 'All referral chain audit logs cleared from server and recorded in Activity Log.');
     } catch (e) {
       onNotify('err', e instanceof Error ? e.message : 'Failed to clear audit logs.');
     }
@@ -329,32 +356,73 @@ export function AdminReferralsPanel({
                 <th className="px-4 py-2.5">Own Code</th>
                 <th className="px-4 py-2.5">Direct Parent Code</th>
                 {isAdmin && <th className="px-4 py-2.5">Full Backend Chain</th>}
+                {isAdmin && <th className="px-4 py-2.5 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {filteredNodes.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 5 : 4} className="px-4 py-6 text-center text-slate-500">
+                  <td colSpan={isAdmin ? 6 : 4} className="px-4 py-6 text-center text-slate-500">
                     {hierarchySearch ? 'No matching hierarchy members found.' : 'No hierarchy nodes found yet.'}
                   </td>
                 </tr>
               ) : (
-                filteredNodes.map((n) => (
-                  <tr key={n.uid} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-2.5 font-medium text-white">
-                      <div>{n.displayName}</div>
-                      {n.email && <div className="text-[10px] text-slate-400">{n.email}</div>}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono font-bold text-amber-300">{n.role}</td>
-                    <td className="px-4 py-2.5 font-mono text-emerald-300">{n.referralCode}</td>
-                    <td className="px-4 py-2.5 font-mono text-sky-300">{n.parentCode || 'ROOT'}</td>
-                    {isAdmin && (
-                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-300">
-                        {n.chainCodes.join(' → ')}
+                filteredNodes.map((n) => {
+                  const isProtectedRoot = n.uid === 'root_admin' || n.role === 'ADMIN';
+                  return (
+                    <tr key={n.uid} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-2.5 font-medium text-white">
+                        <div>{n.displayName}</div>
+                        {n.email && <div className="text-[10px] text-slate-400">{n.email}</div>}
                       </td>
-                    )}
-                  </tr>
-                ))
+                      <td className="px-4 py-2.5 font-mono font-bold text-amber-300">{n.role}</td>
+                      <td className="px-4 py-2.5 font-mono text-emerald-300">{n.referralCode}</td>
+                      <td className="px-4 py-2.5 font-mono text-sky-300">{n.parentCode || 'ROOT'}</td>
+                      {isAdmin && (
+                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-300">
+                          {n.chainCodes.join(' → ')}
+                        </td>
+                      )}
+                      {isAdmin && (
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          {isProtectedRoot ? (
+                            <span className="text-[10px] font-mono text-slate-500">ROOT</span>
+                          ) : confirmDeleteUid === n.uid ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingUid === n.uid}
+                                onClick={() => void handleDeleteNode(n)}
+                                className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingUid === n.uid ? 'Deleting...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingUid === n.uid}
+                                onClick={() => setConfirmDeleteUid(null)}
+                                className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={deletingUid !== null}
+                              onClick={() => setConfirmDeleteUid(n.uid)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800/80 text-[11px] font-semibold text-rose-300 cursor-pointer disabled:opacity-40"
+                              title="Remove user & referral history from server (recorded in Activity Log)"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Delete
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

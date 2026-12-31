@@ -17,6 +17,14 @@ export interface P2PDeps {
   dataDir: string;
   resolveAuthCaller: (req: express.Request) => Promise<P2PVerifiedCaller | null>;
   parseClientIp: (req: express.Request) => string;
+  onAdminActivity?: (entry: {
+    actorUid: string;
+    actorEmail: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    summary: string;
+  }) => void;
 }
 
 type P2PAsset = 'USDT' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'BRL' | 'BDT' | 'RUB';
@@ -1132,6 +1140,14 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
       store.ads.splice(idx, 1);
       pushAudit(store, req, caller, 'AD_DELETED', 'AD', ad.adId, 'Deleted P2P advertisement.');
       saveStore(store);
+      deps.onAdminActivity?.({
+        actorUid: caller.uid,
+        actorEmail: caller.email || caller.uid,
+        action: 'P2P_AD_DELETED',
+        targetType: 'P2P',
+        targetId: ad.adId,
+        summary: `Deleted P2P ${ad.side} ad ${ad.adId} (${ad.asset}/${ad.fiatCurrency}, owner ${ad.ownerName || ad.ownerUid}) from server.`,
+      });
       res.json({ ok: true });
     });
   });

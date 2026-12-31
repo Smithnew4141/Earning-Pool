@@ -18,6 +18,7 @@ interface AdminMerchantPanelProps {
   isAdmin: boolean;
   adminSessionToken?: string | null;
   initialSearch?: string;
+  onActivityChanged?: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function AdminMerchantPanel({
   isAdmin,
   adminSessionToken = null,
   initialSearch = '',
+  onActivityChanged,
   onNotify,
 }: AdminMerchantPanelProps) {
   const [merchants, setMerchants] = useState<MerchantRecord[]>([]);
@@ -495,7 +497,8 @@ export function AdminMerchantPanel({
                           type="button"
                           onClick={async () => {
                             await deleteMerchant(m.merchantId, adminSessionToken);
-                            onNotify('ok', 'Merchant removed.');
+                            onActivityChanged?.();
+                            onNotify('ok', 'Merchant removed from server and logged in Activity Log.');
                             await loadAll();
                           }}
                           className="p-1.5 rounded bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 cursor-pointer"

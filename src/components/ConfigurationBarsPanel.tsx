@@ -974,6 +974,9 @@ export function ConfigurationBarsPanel({
               ))
             )}
           </div>
+          <p className="text-[11px] text-slate-500 mt-2">
+            Activity Log entries remain preserved for Admin audit visibility even after records are deleted from the server.
+          </p>
         </div>
       </ConfigBar>
     </div>

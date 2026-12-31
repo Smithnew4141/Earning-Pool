@@ -1,5 +1,6 @@
 import { auth } from './firebase';
 import type {
+  AdminAuditLog,
   AdminLayoutConfig,
   BoardFeltTheme,
   BoardRailTheme,
@@ -414,9 +415,55 @@ export async function deleteReferralAuditLog(logId: string, adminToken?: string 
   await parseJsonOrThrow(res);
 }
 
+export async function deleteReferralNode(
+  uid: string,
+  adminToken?: string | null
+): Promise<{
+  ok: boolean;
+  removedUid: string;
+  reparentedCount: number;
+  purgedLogsCount: number;
+}> {
+  const res = await fetchWithAdminAuth(
+    `/api/referral/nodes/${encodeURIComponent(uid)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  return parseJsonOrThrow(res);
+}
+
 export async function clearAllReferralAuditLogs(adminToken?: string | null): Promise<void> {
   const res = await fetchWithAdminAuth('/api/referral/audit-logs', { method: 'DELETE' }, adminToken);
   await parseJsonOrThrow(res);
+}
+
+// ---------- Admin-Only Server Activity Log ----------
+export async function fetchAdminActivityLogs(adminToken?: string | null): Promise<AdminAuditLog[]> {
+  const res = await fetchWithAdminAuth('/api/admin/activity-logs', {}, adminToken);
+  const data = await parseJsonOrThrow<{ ok: boolean; logs?: AdminAuditLog[] }>(res);
+  return Array.isArray(data.logs) ? data.logs : [];
+}
+
+export async function createAdminActivityLog(
+  payload: {
+    action: string;
+    targetType: string;
+    targetId: string;
+    summary: string;
+  },
+  adminToken?: string | null
+): Promise<AdminAuditLog> {
+  const res = await fetchWithAdminAuth(
+    '/api/admin/activity-logs',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ ok: boolean; log: AdminAuditLog }>(res);
+  return data.log;
 }
 
 // ---------- Admin-Only Payment Merchants ----------

@@ -989,6 +989,73 @@ const TELEMETRY_DATA_DIR = path.resolve(__dirname, 'data');
 const TELEMETRY_SESSIONS_FILE = path.join(TELEMETRY_DATA_DIR, 'telemetry-sessions.json');
 const MAX_TELEMETRY_SESSIONS = 500;
 
+interface StoredAdminActivityLog {
+  logId: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  createdAt: string;
+}
+
+const ADMIN_ACTIVITY_LOGS_FILE = path.join(TELEMETRY_DATA_DIR, 'admin-activity-logs.json');
+const MAX_ADMIN_ACTIVITY_LOGS = 1000;
+
+function loadStoredAdminActivityLogs(): StoredAdminActivityLog[] {
+  try {
+    if (!fs.existsSync(ADMIN_ACTIVITY_LOGS_FILE)) return [];
+    const raw = fs.readFileSync(ADMIN_ACTIVITY_LOGS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is StoredAdminActivityLog =>
+        Boolean(x && typeof x.logId === 'string' && typeof x.action === 'string' && typeof x.createdAt === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredAdminActivityLogs(list: StoredAdminActivityLog[]): void {
+  try {
+    if (!fs.existsSync(TELEMETRY_DATA_DIR)) {
+      fs.mkdirSync(TELEMETRY_DATA_DIR, { recursive: true });
+    }
+    const trimmed = [...list]
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, MAX_ADMIN_ACTIVITY_LOGS);
+    fs.writeFileSync(ADMIN_ACTIVITY_LOGS_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+  } catch {
+    // ignore read-only fs errors
+  }
+}
+
+function appendAdminActivityLog(input: {
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+}): StoredAdminActivityLog {
+  const entry: StoredAdminActivityLog = {
+    logId: `srvact_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    actorUid: String(input.actorUid || 'admin').slice(0, 140),
+    actorEmail: String(input.actorEmail || 'admin@earningpool').slice(0, 254),
+    action: String(input.action || 'ADMIN_ACTION').trim().toUpperCase().slice(0, 80),
+    targetType: String(input.targetType || 'SYSTEM').trim().toUpperCase().slice(0, 48),
+    targetId: String(input.targetId || 'global').trim().slice(0, 128),
+    summary: String(input.summary || '').trim().slice(0, 300),
+    createdAt: new Date().toISOString(),
+  };
+  const current = loadStoredAdminActivityLogs();
+  current.unshift(entry);
+  saveStoredAdminActivityLogs(current);
+  return entry;
+}
+
 function loadStoredTelemetrySessions(): StoredTelemetrySession[] {
   try {
     if (!fs.existsSync(TELEMETRY_SESSIONS_FILE)) return [];
@@ -1087,6 +1154,13 @@ async function createServer() {
       return origEnd(raw, cb as () => void);
     }) as typeof res.end;
 
+    next();
+  });
+
+  // Keep opener channel alive for OAuth popups (prevents detached tabs / auth popup errors)
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Permissions-Policy', 'identity-credentials-get=(self "https://accounts.google.com")');
     next();
   });
 
@@ -1264,11 +1338,70 @@ async function createServer() {
       return;
     }
     const list = loadStoredTelemetrySessions();
+    const removed = list.find((s) => s.sessionId === targetId);
     const next = list.filter((s) => s.sessionId !== targetId);
     if (next.length !== list.length) {
       saveStoredTelemetrySessions(next);
+      appendAdminActivityLog({
+        actorUid: caller.uid,
+        actorEmail: caller.email || caller.uid,
+        action: 'SESSION_DELETED',
+        targetType: 'SESSION',
+        targetId,
+        summary: `Deleted telemetry session ${removed?.deviceId || targetId}${removed?.email ? ` (${removed.email})` : ''} from server.`,
+      });
     }
     res.json({ ok: true, deleted: list.length - next.length });
+  });
+
+  // Admin-only server Activity Log read & manual append endpoints
+  app.get('/api/admin/activity-logs', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const logs = loadStoredAdminActivityLogs().sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    res.json({ ok: true, logs });
+  });
+
+  const adminActivityLogSchema = z.object({
+    action: z.string().trim().min(1).max(80),
+    targetType: z.string().trim().min(1).max(48),
+    targetId: z.string().trim().min(1).max(128).default('global'),
+    summary: z.string().trim().min(1).max(300),
+  });
+
+  app.post('/api/admin/activity-logs', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const parsed = adminActivityLogSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid activity log payload.' });
+      return;
+    }
+    const entry = appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: parsed.data.action,
+      targetType: parsed.data.targetType,
+      targetId: parsed.data.targetId,
+      summary: parsed.data.summary,
+    });
+    res.status(201).json({ ok: true, log: entry });
   });
 
   // Public non-secret fairness signing status (only exposes 8-char key fingerprint)
@@ -3514,6 +3647,14 @@ async function createServer() {
     cfg.updatedAt = now;
     try {
       saveAudioConfig(cfg);
+      appendAdminActivityLog({
+        actorUid: caller.uid,
+        actorEmail: caller.email || caller.uid,
+        action: 'AUDIO_SLOT_DELETED',
+        targetType: 'CONFIG',
+        targetId: slot,
+        summary: `Removed custom audio file/URL for slot "${slot}" and reset to default sound.`,
+      });
       res.json(cfg);
     } catch {
       res.status(500).json({ error: 'Failed to reset audio slot.' });
@@ -4200,6 +4341,138 @@ async function createServer() {
     res.json({ node });
   });
 
+  function rebuildMlmChains(store: MlmStore): void {
+    const byUid = new Map<string, MlmNode>();
+    for (const n of store.nodes) byUid.set(n.uid, n);
+
+    const resolveChain = (node: MlmNode, visited: Set<string>): { codes: string[]; uids: string[] } => {
+      if (visited.has(node.uid)) return { codes: [node.referralCode], uids: [node.uid] };
+      visited.add(node.uid);
+      const parent = node.parentUid ? byUid.get(node.parentUid) : undefined;
+      if (!parent || parent.uid === node.uid) {
+        return { codes: [node.referralCode], uids: [node.uid] };
+      }
+      const upstream = resolveChain(parent, visited);
+      return {
+        codes: [...upstream.codes, node.referralCode],
+        uids: [...upstream.uids, node.uid],
+      };
+    };
+
+    for (const n of store.nodes) {
+      const rebuilt = resolveChain(n, new Set<string>());
+      n.chainCodes = rebuilt.codes;
+      n.chainUids = rebuilt.uids;
+    }
+  }
+
+  function removeUserFromMlmStore(
+    store: MlmStore,
+    targetUid: string,
+    opts?: { allowSkipRoot?: boolean }
+  ): {
+    removedNode: MlmNode | null;
+    reparentedCount: number;
+    purgedLogsCount: number;
+    blockedReason?: string;
+  } {
+    const target = store.nodes.find((n) => n.uid === targetUid);
+    if (!target) {
+      const beforeLogs = store.auditLogs.length;
+      store.auditLogs = store.auditLogs.filter((l) => l.targetUid !== targetUid);
+      return {
+        removedNode: null,
+        reparentedCount: 0,
+        purgedLogsCount: beforeLogs - store.auditLogs.length,
+      };
+    }
+    if (target.uid === 'root_admin' || target.role === 'ADMIN') {
+      if (opts?.allowSkipRoot) {
+        return { removedNode: null, reparentedCount: 0, purgedLogsCount: 0 };
+      }
+      return {
+        removedNode: null,
+        reparentedCount: 0,
+        purgedLogsCount: 0,
+        blockedReason: 'Cannot delete the root Admin node from the referral hierarchy.',
+      };
+    }
+
+    const fallbackParent =
+      (target.parentUid ? store.nodes.find((n) => n.uid === target.parentUid) : undefined) ||
+      store.nodes.find((n) => n.uid === 'root_admin' || n.role === 'ADMIN');
+
+    let reparentedCount = 0;
+    const targetCodeUpper = target.referralCode.toUpperCase();
+    for (const child of store.nodes) {
+      if (child.uid === target.uid) continue;
+      if (child.parentUid === target.uid || child.parentCode.toUpperCase() === targetCodeUpper) {
+        child.parentUid = fallbackParent?.uid || '';
+        child.parentCode = fallbackParent?.referralCode || '';
+        child.parentRole = fallbackParent?.role || '';
+        reparentedCount += 1;
+      }
+    }
+
+    store.nodes = store.nodes.filter((n) => n.uid !== target.uid);
+    rebuildMlmChains(store);
+
+    const beforeLogs = store.auditLogs.length;
+    store.auditLogs = store.auditLogs.filter((l) => l.targetUid !== target.uid);
+    const purgedLogsCount = beforeLogs - store.auditLogs.length;
+
+    return { removedNode: target, reparentedCount, purgedLogsCount };
+  }
+
+  app.delete('/api/referral/nodes/:uid', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can delete users from the referral hierarchy.' });
+      return;
+    }
+    const targetUid = String(req.params.uid || '').trim();
+    if (!/^[a-zA-Z0-9_.-]{2,140}$/.test(targetUid)) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    if (targetUid === caller.uid) {
+      res.status(400).json({ error: 'You cannot delete the currently signed-in admin node.' });
+      return;
+    }
+    const store = loadMlmStore();
+    const result = removeUserFromMlmStore(store, targetUid);
+    if (result.blockedReason) {
+      res.status(400).json({ error: result.blockedReason });
+      return;
+    }
+    if (!result.removedNode && result.purgedLogsCount === 0) {
+      res.status(404).json({ error: 'Referral hierarchy member not found.' });
+      return;
+    }
+    writeJsonFile(REFERRAL_MLM_FILE, store);
+    if (result.removedNode) {
+      const n = result.removedNode;
+      appendAdminActivityLog({
+        actorUid: caller.uid,
+        actorEmail: caller.email || caller.uid,
+        action: 'REFERRAL_NODE_DELETED',
+        targetType: 'REFERRAL',
+        targetId: n.uid,
+        summary: `Removed ${n.displayName}${n.email ? ` (${n.email})` : ''} [${n.role} · ${n.referralCode}] from hierarchy; purged ${result.purgedLogsCount} referral history record(s), re-parented ${result.reparentedCount} child(ren).`,
+      });
+    }
+    res.json({
+      ok: true,
+      removedUid: targetUid,
+      reparentedCount: result.reparentedCount,
+      purgedLogsCount: result.purgedLogsCount,
+    });
+  });
+
   app.get('/api/referral/audit-logs', async (req, res) => {
     const caller = await resolveAuthCaller(req);
     if (!caller || !caller.isAdmin) {
@@ -4217,6 +4490,7 @@ async function createServer() {
     }
     const logId = String(req.params.logId || '');
     const store = loadMlmStore();
+    const removed = store.auditLogs.find((l) => l.logId === logId);
     const before = store.auditLogs.length;
     store.auditLogs = store.auditLogs.filter((l) => l.logId !== logId);
     if (store.auditLogs.length === before) {
@@ -4224,6 +4498,14 @@ async function createServer() {
       return;
     }
     writeJsonFile(REFERRAL_MLM_FILE, store);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'REFERRAL_AUDIT_DELETED',
+      targetType: 'REFERRAL',
+      targetId: logId,
+      summary: `Removed referral audit record ${logId} (${removed?.eventType || 'EVENT'} · ${removed?.targetName || 'unknown'}) from server.`,
+    });
     res.json({ ok: true });
   });
 
@@ -4234,9 +4516,18 @@ async function createServer() {
       return;
     }
     const store = loadMlmStore();
+    const clearedCount = store.auditLogs.length;
     store.auditLogs = [];
     writeJsonFile(REFERRAL_MLM_FILE, store);
-    res.json({ ok: true });
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'REFERRAL_AUDIT_CLEARED',
+      targetType: 'REFERRAL',
+      targetId: 'all',
+      summary: `Cleared ${clearedCount} referral chain audit log record(s) from server.`,
+    });
+    res.json({ ok: true, clearedCount });
   });
 
   // ---------------- ADMIN-EXCLUSIVE PAYMENT MERCHANT DASHBOARD ----------------
@@ -4475,6 +4766,7 @@ async function createServer() {
       return;
     }
     const store = loadMerchantStore();
+    const removed = store.merchants.find((m) => m.merchantId === req.params.merchantId);
     const before = store.merchants.length;
     store.merchants = store.merchants.filter((m) => m.merchantId !== req.params.merchantId);
     if (store.merchants.length === before) {
@@ -4482,6 +4774,14 @@ async function createServer() {
       return;
     }
     writeJsonFile(MERCHANTS_FILE, store);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'MERCHANT_DELETED',
+      targetType: 'MERCHANT',
+      targetId: req.params.merchantId,
+      summary: `Removed merchant ${removed?.businessName || removed?.fullName || req.params.merchantId}${removed?.email ? ` (${removed.email})` : ''} from server.`,
+    });
     res.json({ ok: true });
   });
 
@@ -4856,11 +5156,50 @@ async function createServer() {
       return;
     }
     const accounts = loadAccounts();
+    const removedAccount = accounts.find((a) => a.uid === targetUid);
     const next = accounts.filter((a) => a.uid !== targetUid);
     if (next.length !== accounts.length) {
       saveAccounts(next);
     }
-    res.json({ ok: true, deleted: accounts.length - next.length });
+
+    // Cascade-remove user's referral hierarchy node & referral audit history from server
+    const mlmStore = loadMlmStore();
+    const mlmResult = removeUserFromMlmStore(mlmStore, targetUid, { allowSkipRoot: true });
+    if (mlmResult.removedNode || mlmResult.purgedLogsCount > 0) {
+      writeJsonFile(REFERRAL_MLM_FILE, mlmStore);
+    }
+
+    // Cascade-remove user's telemetry sessions from server
+    const sessions = loadStoredTelemetrySessions();
+    const nextSessions = sessions.filter((s) => s.uid !== targetUid);
+    const purgedSessionsCount = sessions.length - nextSessions.length;
+    if (purgedSessionsCount > 0) {
+      saveStoredTelemetrySessions(nextSessions);
+    }
+
+    if (removedAccount || mlmResult.removedNode || mlmResult.purgedLogsCount > 0 || purgedSessionsCount > 0) {
+      const label =
+        removedAccount?.displayName ||
+        mlmResult.removedNode?.displayName ||
+        targetUid;
+      const email = removedAccount?.email || mlmResult.removedNode?.email || '';
+      appendAdminActivityLog({
+        actorUid: caller.uid,
+        actorEmail: caller.email || caller.uid,
+        action: 'USER_DELETED',
+        targetType: 'USER',
+        targetId: targetUid,
+        summary: `Deleted ${label}${email ? ` (${email})` : ''} from server; purged ${mlmResult.purgedLogsCount} referral history record(s), ${purgedSessionsCount} session(s), re-parented ${mlmResult.reparentedCount} child(ren).`,
+      });
+    }
+
+    res.json({
+      ok: true,
+      deleted: accounts.length - next.length,
+      purgedReferralLogs: mlmResult.purgedLogsCount,
+      purgedSessions: purgedSessionsCount,
+      reparentedChildren: mlmResult.reparentedCount,
+    });
   });
 
   // Secure Binance-style P2P Marketplace & Escrow routes
@@ -4868,6 +5207,7 @@ async function createServer() {
     dataDir: path.resolve(__dirname, 'data'),
     resolveAuthCaller,
     parseClientIp,
+    onAdminActivity: appendAdminActivityLog,
   });
 
   // Unknown API route handler

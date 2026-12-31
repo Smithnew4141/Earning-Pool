@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -50,6 +49,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   deleteBackendRegisteredAccount,
+  fetchAdminActivityLogs,
   fetchBackendRegisteredAccounts,
   fetchMerchantsDashboard,
   registerPlatformAccount,
@@ -480,11 +480,38 @@ export function AdminPanel({
         );
       }
       if (canConfig || isAdmin || adminEmailSessionActive) {
-        tasks.push(
-          getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(100))).then((snap) =>
-            setAuditLogs(snap.docs.map((d) => d.data() as AdminAuditLog))
-          )
-        );
+        const mergedAuditMap = new Map<string, AdminAuditLog>();
+        const flushMergedAudit = () => {
+          const list = Array.from(mergedAuditMap.values()).sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+          setAuditLogs(list);
+        };
+        if (canConfig || isAdmin) {
+          tasks.push(
+            getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(150)))
+              .then((snap) => {
+                for (const d of snap.docs) {
+                  const data = d.data() as AdminAuditLog;
+                  if (data?.logId) mergedAuditMap.set(data.logId, data);
+                }
+                flushMergedAudit();
+              })
+              .catch(() => {})
+          );
+        }
+        if (isAdmin || adminEmailSessionActive) {
+          tasks.push(
+            fetchAdminActivityLogs(adminSessionToken)
+              .then((srvLogs) => {
+                for (const entry of srvLogs) {
+                  if (entry?.logId) mergedAuditMap.set(entry.logId, entry);
+                }
+                flushMergedAudit();
+              })
+              .catch(() => {})
+          );
+        }
       }
       tasks.push(
         getDocs(query(collection(db, 'paymentConfigs'), limit(100))).then((snap) =>
@@ -561,6 +588,42 @@ export function AdminPanel({
       handleFirestoreError(err, OperationType.LIST, 'admin_console');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshActivityLogs = async () => {
+    const mergedAuditMap = new Map<string, AdminAuditLog>();
+    const tasks: Promise<unknown>[] = [];
+    if (isAdmin || hasPerm('manage_config')) {
+      tasks.push(
+        getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(150)))
+          .then((snap) => {
+            for (const d of snap.docs) {
+              const data = d.data() as AdminAuditLog;
+              if (data?.logId) mergedAuditMap.set(data.logId, data);
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    if (isAdmin || adminEmailSessionActive) {
+      tasks.push(
+        fetchAdminActivityLogs(adminSessionToken)
+          .then((srvLogs) => {
+            for (const entry of srvLogs) {
+              if (entry?.logId) mergedAuditMap.set(entry.logId, entry);
+            }
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.allSettled(tasks);
+    if (mergedAuditMap.size > 0) {
+      setAuditLogs(
+        Array.from(mergedAuditMap.values()).sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        )
+      );
     }
   };
 
@@ -2186,7 +2249,7 @@ export function AdminPanel({
                                       }
                                       setConfirmDeleteUid(null);
                                       await loadAdminData();
-                                      onNotify('ok', `Deleted account ${u.displayName}.`);
+                                      onNotify('ok', `Deleted account ${u.displayName} & purged server history (logged in Activity Log).`);
                                     } catch (e) {
                                       onNotify('err', e instanceof Error ? e.message : 'Delete failed.');
                                     } finally {
@@ -2563,6 +2626,7 @@ export function AdminPanel({
           <AdminReferralsPanel
             isAdmin={isAdmin || adminEmailSessionActive}
             adminSessionToken={adminSessionToken}
+            onActivityChanged={() => void refreshActivityLogs()}
             onNotify={onNotify}
           />
           </CustomAdminElement>
@@ -2574,6 +2638,7 @@ export function AdminPanel({
             isAdmin={isAdmin || adminEmailSessionActive}
             adminSessionToken={adminSessionToken}
             initialSearch={merchantSearchSeed}
+            onActivityChanged={() => void refreshActivityLogs()}
             onNotify={onNotify}
           />
         )}
@@ -2630,6 +2695,7 @@ export function AdminPanel({
                   isAdmin={isAdmin || hasPerm('manage_music')}
                   adminEmailSessionActive={adminEmailSessionActive}
                   adminSessionToken={adminSessionToken}
+                  onActivityChanged={() => void refreshActivityLogs()}
                   onNotify={onNotify}
                 />
               ) : (
@@ -2649,9 +2715,16 @@ export function AdminPanel({
             <AdminActivityLogPanel
               isAdmin={isAdmin}
               adminEmailSessionActive={adminEmailSessionActive}
+              adminSessionToken={adminSessionToken}
               logs={auditLogs}
               initialSearch={activitySearchSeed}
-              onLogCreated={(entry) => setAuditLogs((prev) => [entry, ...prev])}
+              onLogCreated={(entry) =>
+                setAuditLogs((prev) =>
+                  [entry, ...prev.filter((l) => l.logId !== entry.logId)].sort((a, b) =>
+                    (b.createdAt || '').localeCompare(a.createdAt || '')
+                  )
+                )
+              }
               onRefresh={loadAdminData}
               onNotify={onNotify}
             />
@@ -2680,15 +2753,6 @@ export function AdminPanel({
               paymentConfigs={paymentConfigs}
               privacyReqs={privacyReqs}
               auditLogs={auditLogs}
-              onDeleteAuditLog={
-                isAdmin
-                  ? async (logId) => {
-                      await deleteDoc(doc(db, 'adminAuditLogs', logId));
-                      setAuditLogs((prev) => prev.filter((a) => a.logId !== logId));
-                      onNotify('ok', 'Audit log entry deleted.');
-                    }
-                  : undefined
-              }
               onRefresh={loadAdminData}
               onRefreshConfig={onRefreshConfig}
               onSaveGlobalConfig={handleSaveGlobalConfigPatch}

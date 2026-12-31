@@ -28,6 +28,7 @@ interface AdminMusicPanelProps {
   isAdmin: boolean;
   adminEmailSessionActive?: boolean;
   adminSessionToken?: string | null;
+  onActivityChanged?: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
 
@@ -35,6 +36,7 @@ export function AdminMusicPanel({
   isAdmin,
   adminEmailSessionActive = false,
   adminSessionToken = null,
+  onActivityChanged,
   onNotify,
 }: AdminMusicPanelProps) {
   const [config, setConfig] = useState<AudioGlobalConfig | null>(null);
@@ -175,7 +177,8 @@ export function AdminMusicPanel({
       }
       applyServerConfig(data);
       setUrlDrafts((prev) => ({ ...prev, [slot]: '' }));
-      onNotify('ok', `Reset ${AUDIO_SLOT_META.find((m) => m.key === slot)?.label || slot} to built-in studio sound.`);
+      onActivityChanged?.();
+      onNotify('ok', `Reset ${AUDIO_SLOT_META.find((m) => m.key === slot)?.label || slot} to built-in studio sound (logged in Activity Log).`);
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Could not reset audio.');
     } finally {

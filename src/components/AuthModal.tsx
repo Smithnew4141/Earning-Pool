@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   Copy,
   Crown,
+  Eye,
+  EyeOff,
   ExternalLink,
   KeyRound,
   Mail,
@@ -27,6 +29,12 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth } from '../lib/firebase';
 import { copyTextToClipboard } from '../lib/clipboard';
+import {
+  cancelGoogleInAppOverlay,
+  hasGoogleOAuthClientId,
+  promptGoogleInAppOverlay,
+  renderGoogleInAppButton,
+} from '../lib/googleIdentity';
 import {
   captureReferralCodeFromUrl,
   clearPendingReferralCode,
@@ -66,7 +74,7 @@ interface AuthModalProps {
   defaultMode?: 'signin' | 'signup';
   onModeChange?: (mode: 'signin' | 'signup') => void;
   onClose: () => void;
-  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignIn: (googleIdToken?: string) => Promise<void>;
   onEmailAuthenticated: (session: EmailOtpSession) => void;
   onPasswordAuthenticated?: (email: string) => void;
   onPhoneAuthenticated: () => void;
@@ -187,10 +195,14 @@ export function AuthModal({
   const [pwMode, setPwMode] = useState<'signin' | 'signup'>(defaultMode);
 
   // Forgot Password 6-digit email code state
-  const [resetStep, setResetStep] = useState<'none' | 'code' | 'new_pw'>('none');
+  const [resetStep, setResetStep] = useState<'none' | 'code' | 'new_pw' | 'done'>('none');
   const [resetCode, setResetCode] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [resetNewPw, setResetNewPw] = useState('');
+  const [resetConfirmPw, setResetConfirmPw] = useState('');
+  const [showResetPw, setShowResetPw] = useState(false);
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
+  const [resetResendCooldown, setResetResendCooldown] = useState(0);
 
   // Email 6-digit verification state (2nd popup step)
   const [verifyEmailAddr, setVerifyEmailAddr] = useState('');
@@ -205,8 +217,16 @@ export function AuthModal({
 
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
+  const googleBtnContainerRef = useRef<HTMLDivElement | null>(null);
   const confirmationRef = useRef<ConfirmationResult | null>(null);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [googleBtnReady, setGoogleBtnReady] = useState(false);
+
+  useEffect(() => {
+    if (resetResendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResetResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resetResendCooldown]);
 
   const clearRecaptcha = () => {
     try {
@@ -386,6 +406,7 @@ export function AuthModal({
             fbCode === 'auth/operation-not-allowed' ||
             fbCode === 'auth/unauthorized-domain' ||
             fbCode === 'auth/invalid-credential' ||
+            fbCode === 'auth/wrong-password' ||
             fbCode === 'auth/user-not-found'
           ) {
             try {
@@ -491,7 +512,11 @@ export function AuthModal({
       if (res.ok) {
         setResetStep('code');
         setResetCode('');
-        setInfoMsg(`A 6-digit reset code from Earning Pool was sent to ${trimmed}.`);
+        setResetNewPw('');
+        setResetConfirmPw('');
+        setResetSuccessMsg('');
+        setResetResendCooldown(30);
+        setInfoMsg(`A 6-digit reset code from Earning Pool was sent to ${trimmed}. Enter it below to set your new password.`);
         onNotify('ok', `6-digit reset code sent to ${trimmed}.`);
         return;
       }
@@ -526,8 +551,12 @@ export function AuthModal({
     try {
       const res = await verifyPasswordResetCode(trimmed, clean);
       setResetToken(res.resetToken);
+      setResetNewPw('');
+      setResetConfirmPw('');
+      setShowResetPw(false);
       setResetStep('new_pw');
-      setInfoMsg('Code verified! Enter your new password (at least 8 characters or digits).');
+      setInfoMsg('Code verified! Set your new password below (at least 8 characters or digits).');
+      onNotify('ok', 'Code verified! You can now set your new password.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid 6-digit code.');
     } finally {
@@ -541,16 +570,24 @@ export function AuthModal({
       setErrorMsg('New password must be at least 8 characters or digits.');
       return;
     }
+    if (resetNewPw !== resetConfirmPw) {
+      setErrorMsg('Passwords do not match. Please re-enter the same new password.');
+      return;
+    }
     setBusy('pw_reset_save');
     setErrorMsg(null);
     try {
       const res = await completePasswordReset(trimmed, resetToken, resetNewPw);
-      setResetStep('none');
+      const msg = res.message || 'Password updated successfully! You can now sign in with your new password.';
       setResetCode('');
       setResetToken('');
       setResetNewPw('');
-      setInfoMsg(res.message);
-      onNotify('ok', 'Password reset successfully.');
+      setResetConfirmPw('');
+      setShowResetPw(false);
+      setResetSuccessMsg(msg);
+      setInfoMsg(null);
+      setResetStep('done');
+      onNotify('ok', 'Password updated successfully!');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
@@ -695,6 +732,55 @@ export function AuthModal({
       setBusy(null);
     }
   };
+
+  const handleGoogleCredential = async (idToken: string) => {
+    setBusy('google');
+    setErrorMsg(null);
+    setUnauthorizedHost(null);
+    try {
+      await onGoogleSignIn(idToken);
+      completeAndShowSuccess('Google account connected. Taking you to your Profile...');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setUnauthorizedHost(typeof window !== 'undefined' ? window.location.hostname : null);
+      }
+      setErrorMsg(mapFirebaseGoogleError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || view !== 'entry' || resetStep !== 'none' || !hasGoogleOAuthClientId()) {
+      setGoogleBtnReady(false);
+      cancelGoogleInAppOverlay();
+      return;
+    }
+    let cancelled = false;
+    const onCred = (token: string) => {
+      if (!cancelled) void handleGoogleCredential(token);
+    };
+
+    const mountTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      const el = googleBtnContainerRef.current;
+      if (el) {
+        const w = Math.max(240, Math.min(360, el.parentElement?.clientWidth || 320));
+        void renderGoogleInAppButton(el, onCred, w).then((ok) => {
+          if (!cancelled) setGoogleBtnReady(ok);
+        });
+      }
+      void promptGoogleInAppOverlay(onCred);
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(mountTimer);
+      cancelGoogleInAppOverlay();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, view, resetStep]);
 
   const handleGoogleClick = async () => {
     setBusy('google');
@@ -1195,20 +1281,34 @@ export function AuthModal({
               )}
 
               {tab === 'password' && resetStep === 'code' && (
-                <div className="space-y-3">
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleVerifyResetCode();
+                  }}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#FDE08D]">Enter 6-Digit Reset Code</span>
+                    <span className="font-semibold text-[#FDE08D]">Step 1 · Enter 6-Digit Reset Code</span>
                     <button
                       type="button"
-                      onClick={() => { setResetStep('none'); setErrorMsg(null); }}
+                      onClick={() => {
+                        setResetStep('none');
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                      }}
                       className="text-slate-400 hover:text-white cursor-pointer"
                     >
                       Back
                     </button>
                   </div>
+                  <p className="text-[11px] text-slate-400">
+                    Code sent to <strong className="text-white">{pwEmail.trim().toLowerCase()}</strong>. Check Spam/Junk if not in inbox.
+                  </p>
                   <input
                     type="text"
                     inputMode="numeric"
+                    autoFocus
                     maxLength={6}
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -1216,42 +1316,111 @@ export function AuthModal({
                     className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-center text-lg font-mono tracking-[0.4em] text-white outline-none focus:border-[#EAB308]"
                   />
                   <button
-                    type="button"
+                    type="submit"
                     disabled={busy !== null}
-                    onClick={() => void handleVerifyResetCode()}
                     className="w-full min-h-[44px] rounded-xl bg-[#EAB308] hover:bg-[#FACC15] text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
                   >
                     {busy === 'pw_reset_verify' ? 'Verifying...' : 'Verify 6-Digit Code'}
                   </button>
-                </div>
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      disabled={busy !== null || resetResendCooldown > 0}
+                      onClick={() => void handleForgotPassword()}
+                      className="text-[11px] font-semibold text-slate-400 hover:text-[#FDE08D] cursor-pointer disabled:opacity-50"
+                    >
+                      {resetResendCooldown > 0
+                        ? `Resend code in ${resetResendCooldown}s`
+                        : 'Did not receive the code? Resend 6-digit code'}
+                    </button>
+                  </div>
+                </form>
               )}
 
               {tab === 'password' && resetStep === 'new_pw' && (
-                <div className="space-y-3">
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCompleteReset();
+                  }}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-emerald-300">Set New Password (8+ chars/digits)</span>
+                    <span className="font-semibold text-emerald-300">Step 2 · Set New Password</span>
                     <button
                       type="button"
-                      onClick={() => { setResetStep('none'); setErrorMsg(null); }}
+                      onClick={() => {
+                        setResetStep('none');
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                      }}
                       className="text-slate-400 hover:text-white cursor-pointer"
                     >
                       Cancel
                     </button>
                   </div>
+                  <div className="relative">
+                    <input
+                      type={showResetPw ? 'text' : 'password'}
+                      autoFocus
+                      autoComplete="new-password"
+                      value={resetNewPw}
+                      onChange={(e) => setResetNewPw(e.target.value)}
+                      placeholder="New password (min 8 characters or digits)"
+                      className="w-full min-h-[44px] pl-3.5 pr-10 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-emerald-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPw((v) => !v)}
+                      aria-label={showResetPw ? 'Hide password' : 'Show password'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showResetPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                   <input
-                    type="password"
-                    value={resetNewPw}
-                    onChange={(e) => setResetNewPw(e.target.value)}
-                    placeholder="Enter new password (min 8 characters)"
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                    type={showResetPw ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={resetConfirmPw}
+                    onChange={(e) => setResetConfirmPw(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-emerald-400"
                   />
                   <button
-                    type="button"
+                    type="submit"
                     disabled={busy !== null}
-                    onClick={() => void handleCompleteReset()}
                     className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
                   >
-                    {busy === 'pw_reset_save' ? 'Saving...' : 'Reset Password'}
+                    {busy === 'pw_reset_save' ? 'Updating Password...' : 'Update Password'}
+                  </button>
+                </form>
+              )}
+
+              {tab === 'password' && resetStep === 'done' && (
+                <div className="rounded-2xl bg-emerald-950/60 border border-emerald-500/50 p-5 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-base font-extrabold text-white">Password Updated Successfully!</h4>
+                    <p className="text-xs text-emerald-100/90 leading-relaxed">
+                      {resetSuccessMsg || 'Your password has been updated. You can now sign in with your new password.'}
+                    </p>
+                    <p className="text-[11px] text-emerald-300/80 font-mono">{pwEmail.trim().toLowerCase()}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetStep('none');
+                      setPwMode('signin');
+                      onModeChange?.('signin');
+                      setPwValue('');
+                      setErrorMsg(null);
+                      setInfoMsg('Password updated! Enter your new password below to sign in.');
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer"
+                  >
+                    Sign In with New Password
                   </button>
                 </div>
               )}
@@ -1291,22 +1460,47 @@ export function AuthModal({
                 </form>
               )}
 
-              <div className="flex items-center gap-3 pt-1">
-                <div className="h-px flex-1 bg-slate-800" />
-                <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
-                  or option 3
-                </span>
-                <div className="h-px flex-1 bg-slate-800" />
-              </div>
+              {resetStep === 'none' && (
+                <>
+                  <div className="flex items-center gap-3 pt-1">
+                    <div className="h-px flex-1 bg-slate-800" />
+                    <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                      or option 3
+                    </span>
+                    <div className="h-px flex-1 bg-slate-800" />
+                  </div>
 
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void handleGoogleClick()}
-                className="w-full min-h-[46px] rounded-xl bg-[#16171E] hover:bg-[#1E202B] border border-slate-700 text-sm font-bold text-white cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                {busy === 'google' ? 'Connecting Google...' : 'Continue with Google'}
-              </button>
+                  <div className="space-y-2">
+                    {hasGoogleOAuthClientId() && (
+                      <div
+                        ref={googleBtnContainerRef}
+                        className={`w-full flex justify-center ${googleBtnReady ? 'min-h-[44px]' : 'hidden'}`}
+                      />
+                    )}
+                    {googleBtnReady ? (
+                      <div className="text-center">
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleGoogleClick()}
+                          className="text-[11px] font-medium text-slate-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                        >
+                          {busy === 'google' ? 'Connecting Google...' : 'Trouble with inline sign-in? Open Google popup'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => void handleGoogleClick()}
+                        className="w-full min-h-[46px] rounded-xl bg-[#16171E] hover:bg-[#1E202B] border border-slate-700 text-sm font-bold text-white cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        {busy === 'google' ? 'Connecting Google...' : 'Continue with Google'}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
 

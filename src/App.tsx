@@ -1,5 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { ArrowLeftRight, ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
@@ -799,8 +807,13 @@ function PlatformShell() {
     }
   }, [emailSession?.token]);
 
-  const handleGoogleSignIn = async () => {
-    await signInWithPopup(auth, googleProvider);
+  const handleGoogleSignIn = async (googleIdToken?: string) => {
+    if (googleIdToken) {
+      const credential = GoogleAuthProvider.credential(googleIdToken);
+      await signInWithCredential(auth, credential);
+    } else {
+      await signInWithPopup(auth, googleProvider);
+    }
     void clearServerEmailSession();
     notify('ok', 'Signed in securely with Google.');
   };
