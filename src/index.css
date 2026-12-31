@@ -614,13 +614,11 @@ body {
     height: 1.7rem !important;
   }
 
-  /* Floating Customer Service button: smaller & tucked cleanly away from page controls */
+  /* Floating Customer Service button: smaller & freely draggable anywhere on screen */
   .ep-support-fab {
     width: 38px !important;
     height: 38px !important;
     border-width: 1.5px !important;
-    bottom: max(0.65rem, env(safe-area-inset-bottom)) !important;
-    right: max(0.65rem, env(safe-area-inset-right)) !important;
   }
   .ep-fab-icon {
     width: 17px !important;

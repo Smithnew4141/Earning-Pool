@@ -5222,6 +5222,68 @@ async function createServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
+  // Android APK download route (serves local public/download/EarningPool.apk or redirects to APK_DOWNLOAD_URL)
+  app.get('/download/EarningPool.apk', (req, res) => {
+    const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
+    const cleanRef = rawRef.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+    const configuredUrl = String(process.env.APK_DOWNLOAD_URL || '').trim();
+    if (configuredUrl && /^https?:\/\//i.test(configuredUrl)) {
+      try {
+        const target = new URL(configuredUrl);
+        if (cleanRef.length >= 3) {
+          target.searchParams.set('ref', cleanRef);
+        }
+        return res.redirect(302, target.toString());
+      } catch {
+        // ignore invalid configured URL and fall through to local file lookup
+      }
+    }
+
+    const candidates = [
+      path.resolve(__dirname, 'public', 'download', 'EarningPool.apk'),
+      path.resolve(__dirname, 'dist', 'download', 'EarningPool.apk'),
+    ];
+    const apkPath = candidates.find((candidate) => fs.existsSync(candidate));
+    if (apkPath) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="EarningPool.apk"');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(apkPath);
+    }
+
+    const webHref = cleanRef.length >= 3 ? `/?ref=${encodeURIComponent(cleanRef)}` : '/';
+    const safeRefText = cleanRef.length >= 3 ? cleanRef : '';
+    return res
+      .status(404)
+      .setHeader('Content-Type', 'text/html; charset=utf-8')
+      .send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Earning Pool — Android APK</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#07060a;color:#fff7dc;font-family:system-ui,-apple-system,sans-serif;padding:20px}
+    .card{max-width:420px;width:100%;background:#0f1014;border:1px solid rgba(197,145,44,.5);border-radius:18px;padding:24px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+    h1{margin:0 0 8px;font-size:20px}
+    p{margin:0 0 14px;color:#cbd5e1;font-size:13px;line-height:1.5}
+    .code{display:inline-block;margin:0 0 16px;padding:6px 12px;border-radius:10px;background:#07060a;border:1px solid rgba(16,185,129,.45);color:#6ee7b7;font-family:monospace;font-weight:700;font-size:14px}
+    a{display:inline-block;padding:10px 18px;border-radius:12px;background:linear-gradient(#34d399,#059669);color:#04100b;text-decoration:none;font-weight:800;font-size:13px}
+    small{display:block;margin-top:14px;color:#64748b;font-size:11px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Earning Pool Android APK</h1>
+    <p>The APK installer file has not been uploaded to this server yet. You can play right away on the web app.</p>
+    ${safeRefText ? `<div class="code">Referral Code: ${safeRefText}</div>` : ''}
+    <div><a href="${webHref}">Open Earning Pool Web App</a></div>
+    <small>Admin: Upload EarningPool.apk to <code>public/download/EarningPool.apk</code> or set <code>APK_DOWNLOAD_URL</code>.</small>
+  </div>
+</body>
+</html>`);
+  });
+
   const httpServer = http.createServer(app);
   const isProd =
     process.env.NODE_ENV === 'production' ||

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Download,
   FileText,
   Globe,
   LogOut,
@@ -15,6 +16,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Share2,
   Shield,
   Square,
   Volume2,
@@ -32,7 +34,12 @@ import {
   type UserAudioPrefs,
 } from '../lib/audio';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
-import { isUserAppOnly } from '../lib/appRuntime';
+import {
+  buildReferralInviteMessage,
+  getApkDownloadUrl,
+  getReferralWebUrl,
+  isUserAppOnly,
+} from '../lib/appRuntime';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatMinor, isHighUnitCurrency } from '../lib/config';
 import {
@@ -142,9 +149,9 @@ export function ReferralsView({
 
   const activeReferralCode = mlmRefCode || profile?.referralCode || '';
   const hasSignedInIdentity = Boolean(profile || emailSessionUser);
-  const referralUrl = activeReferralCode
-    ? `${window.location.origin}/?ref=${encodeURIComponent(activeReferralCode)}`
-    : '';
+  const referralUrl = getReferralWebUrl(activeReferralCode);
+  const referralApkUrl = activeReferralCode ? getApkDownloadUrl(activeReferralCode) : '';
+  const referralInviteText = buildReferralInviteMessage(activeReferralCode);
   const referralDisplayText =
     referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
 
@@ -162,18 +169,37 @@ export function ReferralsView({
     turnover >= flags.referralMinTurnoverMinor;
 
   const handleCopy = async () => {
-    if (!referralUrl) {
+    if (!referralInviteText) {
       if (!hasSignedInIdentity) onRequireAuth();
       return;
     }
-    const ok = await copyTextToClipboard(referralUrl);
+    const ok = await copyTextToClipboard(referralInviteText);
     if (ok) {
       setCopied(true);
-      onNotify('ok', `Referral link copied: ${referralUrl}`);
+      onNotify('ok', `Copied referral link, APK download link & code (${activeReferralCode}).`);
       setTimeout(() => setCopied(false), 1800);
     } else {
       onNotify('err', 'Could not copy automatically. Long-press or select the link to copy it.');
     }
+  };
+
+  const handleShare = async () => {
+    if (!referralInviteText) {
+      if (!hasSignedInIdentity) onRequireAuth();
+      return;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Join Earning Pool',
+          text: referralInviteText,
+        });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    await handleCopy();
   };
 
   const handleCreditTestBonus = async () => {
@@ -239,21 +265,52 @@ export function ReferralsView({
             </p>
           </div>
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-400">Your referral link</div>
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+              <span>Your referral link (includes APK link &amp; code)</span>
+              {activeReferralCode && (
+                <span className="font-mono font-bold text-emerald-300 notranslate" translate="no">
+                  {activeReferralCode}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <code className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3.5 py-3 truncate text-slate-200">
                 {referralDisplayText}
               </code>
               <button
                 type="button"
-                disabled={!referralUrl && hasSignedInIdentity}
+                disabled={!referralInviteText && hasSignedInIdentity}
                 onClick={() => void handleCopy()}
-                className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                className="min-h-[44px] px-3.5 py-2 text-xs font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
+              <button
+                type="button"
+                disabled={!referralInviteText && hasSignedInIdentity}
+                onClick={() => void handleShare()}
+                className="min-h-[44px] px-3.5 py-2 text-xs font-bold bg-emerald-500/15 border border-emerald-500/45 rounded-xl text-emerald-300 hover:bg-emerald-500/25 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                title="Share Referral & APK Link"
+              >
+                <Share2 className="w-4 h-4" />
+                <span className="hidden sm:inline">Share</span>
+              </button>
             </div>
+            {referralApkUrl && (
+              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="shrink-0">APK Link:</span>
+                <a
+                  href={referralApkUrl}
+                  download="EarningPool.apk"
+                  className="font-mono text-emerald-300 hover:text-emerald-200 underline underline-offset-2 truncate notranslate"
+                  translate="no"
+                >
+                  {referralApkUrl}
+                </a>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -488,9 +545,10 @@ export function ProfileView({
 
   const hasSignedInIdentity = Boolean(profile || emailSessionUser);
   const activeReferralCode = mlmReferralCode || profile?.referralCode || '';
-  const referralUrl = activeReferralCode
-    ? `${window.location.origin}/?ref=${encodeURIComponent(activeReferralCode)}`
-    : '';
+  const apkDownloadUrl = getApkDownloadUrl();
+  const referralUrl = getReferralWebUrl(activeReferralCode);
+  const referralApkUrl = activeReferralCode ? getApkDownloadUrl(activeReferralCode) : '';
+  const referralInviteText = buildReferralInviteMessage(activeReferralCode);
   const referralDisplayText =
     referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
 
@@ -507,12 +565,31 @@ export function ProfileView({
         setTimeout(() => setCopiedId(false), 1600);
       } else {
         setCopiedRef(true);
-        onNotify('ok', `Referral link copied: ${text}`);
+        onNotify('ok', `Copied referral link, APK download link & code (${activeReferralCode}).`);
         setTimeout(() => setCopiedRef(false), 1800);
       }
     } else {
       onNotify('err', 'Could not copy automatically. Select the text and copy it manually.');
     }
+  };
+
+  const handleShareReferral = async () => {
+    if (!referralInviteText) {
+      if (!hasSignedInIdentity) onRequireAuth();
+      return;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Join Earning Pool',
+          text: referralInviteText,
+        });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    await copyText(referralInviteText, 'ref');
   };
 
   useEffect(() => {
@@ -566,6 +643,16 @@ export function ProfileView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={apkDownloadUrl}
+              download="EarningPool.apk"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-950/75 hover:bg-emerald-900/80 border border-emerald-500/50 hover:border-emerald-400 text-xs font-bold text-emerald-200 flex items-center gap-1.5 cursor-pointer transition-colors shadow whitespace-nowrap shrink-0"
+              title="Download Earning Pool Android APK"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Download APK</span>
+            </a>
+
             <div className="w-[156px] sm:w-[172px]">
               <SearchableSelect
                 value={selectedLang}
@@ -646,26 +733,51 @@ export function ProfileView({
                 </span>
               )}
             </div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-1.5">
               <code
-                onClick={() => void copyText(referralUrl, 'ref')}
-                title={referralUrl || referralDisplayText}
+                onClick={() => void copyText(referralInviteText, 'ref')}
+                title={referralInviteText || referralDisplayText}
                 className="text-xs font-mono text-slate-200 truncate notranslate cursor-pointer select-all"
                 translate="no"
               >
                 {referralDisplayText}
               </code>
-              <button
-                type="button"
-                disabled={!referralUrl && hasSignedInIdentity}
-                onClick={() => void copyText(referralUrl, 'ref')}
-                className="p-1.5 rounded-lg bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer shrink-0 disabled:opacity-50"
-                aria-label="Copy Referral Link"
-                title={copiedRef ? 'Copied!' : 'Copy Referral Link'}
-              >
-                {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={!referralInviteText && hasSignedInIdentity}
+                  onClick={() => void copyText(referralInviteText, 'ref')}
+                  className="p-1.5 rounded-lg bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer disabled:opacity-50"
+                  aria-label="Copy Referral Link, APK Link & Code"
+                  title={copiedRef ? 'Copied!' : 'Copy Referral Link + APK Link + Code'}
+                >
+                  {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={!referralInviteText && hasSignedInIdentity}
+                  onClick={() => void handleShareReferral()}
+                  className="p-1.5 rounded-lg bg-emerald-950/75 border border-emerald-500/45 text-emerald-300 hover:bg-emerald-900/80 cursor-pointer disabled:opacity-50"
+                  aria-label="Share Referral Link & APK"
+                  title="Share Referral Link + APK Link + Code"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
+            {referralApkUrl && (
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
+                <span className="truncate">Copy/Share sends Web + APK + Code</span>
+                <a
+                  href={referralApkUrl}
+                  download="EarningPool.apk"
+                  className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap shrink-0 underline underline-offset-2"
+                >
+                  <Download className="w-2.5 h-2.5" />
+                  <span>APK</span>
+                </a>
+              </div>
+            )}
           </div>
         </div>
 

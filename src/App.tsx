@@ -9,7 +9,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { ArrowLeftRight, ChevronDown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   fetchGlobalAudioConfig,
   isSoundMuted,
@@ -22,6 +22,7 @@ import {
 import type { AuthModalTab, EmailOtpSession } from './components/AuthModal';
 import type { AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FloatingSupportButton } from './components/FloatingSupportButton';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 
 // Lazy-load secondary screens and the entire Admin Console (+ recharts) so the
@@ -1419,52 +1420,27 @@ function PlatformShell() {
         </main>
       )}
 
-      {/* Floating Customer Service Popup Button & Drawer (with proper screen margin) */}
+      {/* Draggable / Flingable Floating Customer Service Button & Drawer */}
       {!isBoard && userTab !== 'support' && (
-        <>
-          {supportPopupOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] sm:hidden"
-                onClick={() => setSupportPopupOpen(false)}
-                aria-hidden="true"
-              />
-              <div
-                role="dialog"
-                aria-label="Customer Service Live Chat"
-                className="ep-support-drawer fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-1.5rem),400px)] h-[min(calc(100dvh-6.5rem),540px)]"
-              >
-                <Suspense fallback={<div className="h-full rounded-2xl bg-[#0D0B12] border border-slate-800 flex items-center justify-center text-xs text-slate-400">Loading chat...</div>}>
-                <UserLiveChatView
-                  profile={profile}
-                  compact
-                  onClose={() => setSupportPopupOpen(false)}
-                  onBackToProfile={() => setSupportPopupOpen(false)}
-                  onRequireAuth={() => {
-                    setSupportPopupOpen(false);
-                    handleRequireAuth();
-                  }}
-                  onNotify={notify}
-                />
-                </Suspense>
-              </div>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setSupportPopupOpen((v) => !v)}
-            aria-label={supportPopupOpen ? 'Close Customer Service' : 'Open Customer Service'}
-            title="Customer Service"
-            className="ep-support-fab fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))] sm:right-6 z-50 w-14 h-14 rounded-full bg-gradient-to-b from-emerald-400 to-emerald-600 border-2 border-[#FDE047]/80 text-slate-950 shadow-[0_10px_30px_rgba(16,185,129,0.45)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
-          >
-            {supportPopupOpen ? (
-              <X className="ep-fab-icon w-6 h-6 stroke-[2.5]" />
-            ) : (
-              <Headphones className="ep-fab-icon w-6 h-6 stroke-[2.4]" />
-            )}
-          </button>
-        </>
+        <FloatingSupportButton
+          open={supportPopupOpen}
+          onToggle={() => setSupportPopupOpen((v) => !v)}
+          onClose={() => setSupportPopupOpen(false)}
+        >
+          <Suspense fallback={<div className="h-full rounded-2xl bg-[#0D0B12] border border-slate-800 flex items-center justify-center text-xs text-slate-400">Loading chat...</div>}>
+            <UserLiveChatView
+              profile={profile}
+              compact
+              onClose={() => setSupportPopupOpen(false)}
+              onBackToProfile={() => setSupportPopupOpen(false)}
+              onRequireAuth={() => {
+                setSupportPopupOpen(false);
+                handleRequireAuth();
+              }}
+              onNotify={notify}
+            />
+          </Suspense>
+        </FloatingSupportButton>
       )}
 
       {/* Centered Borderless Text Notification */}

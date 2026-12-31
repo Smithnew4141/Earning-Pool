@@ -12,6 +12,64 @@ export const API_BASE_URL: string = String(
   .trim()
   .replace(/\/+$/, '');
 
+export const CONFIGURED_APK_DOWNLOAD_URL: string = String(
+  import.meta.env.VITE_APK_DOWNLOAD_URL || ''
+).trim();
+
+export function getPublicAppOrigin(): string {
+  if (API_BASE_URL && /^https?:\/\//i.test(API_BASE_URL)) {
+    return API_BASE_URL;
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+function sanitizeShareRefCode(raw?: string | null): string {
+  return (raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+}
+
+export function getReferralWebUrl(refCode?: string | null): string {
+  const clean = sanitizeShareRefCode(refCode);
+  const origin = getPublicAppOrigin();
+  if (!clean || !origin) return '';
+  return `${origin}/?ref=${encodeURIComponent(clean)}`;
+}
+
+export function getApkDownloadUrl(refCode?: string | null): string {
+  const clean = sanitizeShareRefCode(refCode);
+  const base =
+    CONFIGURED_APK_DOWNLOAD_URL && /^https?:\/\//i.test(CONFIGURED_APK_DOWNLOAD_URL)
+      ? CONFIGURED_APK_DOWNLOAD_URL
+      : `${getPublicAppOrigin()}/download/EarningPool.apk`;
+  if (!base || base === '/download/EarningPool.apk') {
+    return clean ? `/download/EarningPool.apk?ref=${encodeURIComponent(clean)}` : '/download/EarningPool.apk';
+  }
+  if (!clean) return base;
+  try {
+    const parsed = new URL(base);
+    parsed.searchParams.set('ref', clean);
+    return parsed.toString();
+  } catch {
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}ref=${encodeURIComponent(clean)}`;
+  }
+}
+
+export function buildReferralInviteMessage(refCode?: string | null): string {
+  const clean = sanitizeShareRefCode(refCode);
+  if (!clean) return '';
+  const webUrl = getReferralWebUrl(clean);
+  const apkUrl = getApkDownloadUrl(clean);
+  return [
+    'Join Earning Pool & earn rewards!',
+    `Web Link: ${webUrl}`,
+    `Android APK Download: ${apkUrl}`,
+    `Referral Code: ${clean}`,
+  ].join('\n');
+}
+
 export function isNativeAppRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as {
