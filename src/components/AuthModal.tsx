@@ -807,7 +807,7 @@ export function AuthModal({
     <div
       className={
         isDashboard
-          ? 'min-h-[100dvh] w-full flex flex-col items-center justify-center px-3 sm:px-4 py-4 sm:py-8 relative overflow-y-auto'
+          ? 'ep-auth-shell min-h-[100dvh] w-full flex flex-col items-center justify-center px-3 sm:px-4 py-4 sm:py-8 relative overflow-y-auto'
           : align === 'top'
           ? 'ep-modal-backdrop fixed inset-0 z-50 flex items-start justify-center pt-6 sm:pt-14 px-2.5 sm:px-4 pb-3 overflow-y-auto bg-black/80 backdrop-blur-sm'
           : 'ep-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/80 backdrop-blur-sm'
@@ -851,7 +851,7 @@ export function AuthModal({
           onClick={onToggleSound}
           title={soundMuted ? 'Unmute Opening Music' : 'Mute Music'}
           aria-label={soundMuted ? 'Unmute Opening Music' : 'Mute Music'}
-          className="fixed top-4 right-4 z-30 min-h-[40px] px-3.5 rounded-full bg-[#14131A]/90 border border-[#C5912C]/45 text-[#FDE08D] hover:bg-[#1E1C26] flex items-center gap-2 text-xs font-bold cursor-pointer shadow-lg backdrop-blur"
+          className="ep-auth-music-btn fixed top-4 right-4 z-30 min-h-[40px] px-3.5 rounded-full bg-[#14131A]/90 border border-[#C5912C]/45 text-[#FDE08D] hover:bg-[#1E1C26] flex items-center gap-2 text-xs font-bold cursor-pointer shadow-lg backdrop-blur"
         >
           {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
           <span>{soundMuted ? 'Sound Off' : 'Music On'}</span>
@@ -859,26 +859,28 @@ export function AuthModal({
       )}
 
       {isDashboard && (
-        <div className="ep-auth-hero relative z-10 mb-4 sm:mb-5 text-center space-y-1.5 sm:space-y-2 max-w-md">
+        <div className="ep-auth-hero relative z-10 mb-4 sm:mb-5 text-center space-y-1.5 sm:space-y-2 max-w-md w-full">
           <img
             src="/assets/aistudio/Gemini_Generated_Image_c10705f0909daca2_6ac694b0.jpeg"
             alt="Earning Pool"
-            className="ep-auth-logo mx-auto w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border border-[#C5912C]/65 shadow-[0_0_38px_rgba(234,179,8,0.4)]"
+            className="ep-auth-logo mx-auto w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border border-[#C5912C]/65 shadow-[0_0_38px_rgba(234,179,8,0.4)] shrink-0"
           />
-          <h1 className="font-display text-xl sm:text-3xl font-black tracking-tight text-[#FFF7DC]">
-            <span className="notranslate" translate="no">Earning Pool</span>
-          </h1>
-          <p className="text-[11px] sm:text-sm text-emerald-200/85">
-            Create your account or sign in to enter the live game arena
-          </p>
+          <div className="ep-auth-hero-text min-w-0">
+            <h1 className="ep-auth-title font-display text-xl sm:text-3xl font-black tracking-tight text-[#FFF7DC]">
+              <span className="notranslate" translate="no">Earning Pool</span>
+            </h1>
+            <p className="ep-auth-subtitle text-[11px] sm:text-sm text-emerald-200/85">
+              Create your account or sign in to enter the live game arena
+            </p>
+          </div>
         </div>
       )}
 
-      <div className="ep-modal-panel relative w-full max-w-md max-h-full flex flex-col rounded-2xl sm:rounded-3xl bg-[#0F1014]/95 border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
+      <div className={`ep-modal-panel ${isDashboard ? 'ep-auth-panel' : ''} relative w-full max-w-md max-h-full flex flex-col rounded-2xl sm:rounded-3xl bg-[#0F1014]/95 border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden`}>
         {/* Header */}
         <div className="ep-modal-header shrink-0 flex items-center justify-between px-4 sm:px-5 pt-3.5 sm:pt-5 pb-3 border-b border-white/10 bg-gradient-to-b from-[#171922] to-[#0F1014]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="ep-auth-header-icon w-10 h-10 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center shrink-0">
               {view === 'success' ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-400" />
               ) : view === 'email_verify' ? (
@@ -889,8 +891,8 @@ export function AuthModal({
                 <ShieldCheck className="w-5 h-5 text-[#FDE047]" />
               )}
             </div>
-            <div>
-              <h2 id="auth-modal-title" className="text-base font-extrabold text-[#FFF7DC]">
+            <div className="min-w-0">
+              <h2 id="auth-modal-title" className="ep-auth-header-title text-base font-extrabold text-[#FFF7DC] leading-tight truncate">
                 {view === 'success'
                   ? 'Verification Successful!'
                   : view === 'email_verify'
@@ -905,7 +907,7 @@ export function AuthModal({
                     </>
                   )}
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="ep-auth-header-sub text-[11px] text-slate-400 leading-tight truncate">
                 {view === 'success'
                   ? 'Entering the game arena...'
                   : view === 'email_verify'
@@ -1117,11 +1119,11 @@ export function AuthModal({
           {/* STEP 1: 3 CLEAN USER OPTIONS (Email & Password, Phone SMS, Google) */}
           {view === 'entry' && (
             <>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#07060A] border border-slate-800">
+              <div className="ep-auth-tabs grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#07060A] border border-slate-800">
                 <button
                   type="button"
                   onClick={() => switchTab('password')}
-                  className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  className={`ep-auth-tab-btn min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                     tab === 'password'
                       ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white'
@@ -1133,7 +1135,7 @@ export function AuthModal({
                 <button
                   type="button"
                   onClick={() => switchTab('phone')}
-                  className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  className={`ep-auth-tab-btn min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                     tab === 'phone'
                       ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white'
@@ -1145,7 +1147,7 @@ export function AuthModal({
               </div>
 
               {errorMsg && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed space-y-2">
+                <div className="ep-auth-alert px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/45 text-xs text-red-100 leading-relaxed space-y-2">
                   <p>{errorMsg}</p>
                   {unauthorizedHost && (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -1181,22 +1183,29 @@ export function AuthModal({
               )}
 
               {infoMsg && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-xs text-emerald-100 leading-relaxed">
+                <div className="ep-auth-alert px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-xs text-emerald-100 leading-relaxed">
                   {infoMsg}
                 </div>
               )}
 
               {tab === 'password' && resetStep === 'none' && (
                 <form
-                  className="space-y-3"
+                  className="ep-auth-form space-y-3"
                   onSubmit={(e) => {
                     e.preventDefault();
                     void handlePasswordSubmit();
                   }}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-300">
-                      {pwMode === 'signup' ? 'Create account (Email + Phone + 8+ Password)' : 'Sign in with email & password'}
+                  <div className="ep-auth-mode-row flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-300 truncate">
+                      {pwMode === 'signup' ? (
+                        <>
+                          <span className="ep-auth-mode-full">Create account (Email + Phone + 8+ Password)</span>
+                          <span className="ep-auth-mode-short hidden">Email, Phone &amp; 8+ Password</span>
+                        </>
+                      ) : (
+                        'Sign in with email & password'
+                      )}
                     </span>
                     <button
                       type="button"
@@ -1208,86 +1217,88 @@ export function AuthModal({
                         setUnauthorizedHost(null);
                         setResetStep('none');
                       }}
-                      className="text-[#FDE08D] hover:underline font-semibold cursor-pointer"
+                      className="text-[#FDE08D] hover:underline font-semibold cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {pwMode === 'signin' ? 'Create account' : 'Already registered?'}
                     </button>
                   </div>
-                  <div>
-                    <label htmlFor="auth-pw-email" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                      Email address
-                    </label>
-                    <input
-                      id="auth-pw-email"
-                      type="email"
-                      autoComplete="email"
-                      value={pwEmail}
-                      onChange={(e) => setPwEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
-                    />
-                  </div>
-                  {pwMode === 'signup' && (
-                    <>
-                      <div>
-                        <label htmlFor="auth-pw-phone" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                          Phone number
-                        </label>
-                        <input
-                          id="auth-pw-phone"
-                          type="tel"
-                          autoComplete="tel"
-                          value={pwPhone}
-                          onChange={(e) => setPwPhone(e.target.value)}
-                          placeholder="+1 555 010 9999"
-                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="auth-pw-ref" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                          Parent Referral Code (optional)
-                        </label>
-                        <input
-                          id="auth-pw-ref"
-                          type="text"
-                          value={pwParentCode}
-                          onChange={(e) => setPwParentCode(e.target.value.toUpperCase())}
-                          placeholder="e.g. EPADMIN01"
-                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
-                        />
-                      </div>
-                    </>
-                  )}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label htmlFor="auth-pw-input" className="block text-xs font-semibold text-slate-300">
-                        Password
+                  <div className="ep-auth-fields space-y-3">
+                    <div>
+                      <label htmlFor="auth-pw-email" className="ep-auth-label block text-xs font-semibold text-slate-300 mb-1.5">
+                        Email address
                       </label>
-                      {pwMode === 'signin' && (
-                        <button
-                          type="button"
-                          disabled={busy !== null}
-                          onClick={() => void handleForgotPassword()}
-                          className="text-[11px] font-semibold text-[#FDE08D] hover:underline cursor-pointer"
-                        >
-                          Forgot password?
-                        </button>
-                      )}
+                      <input
+                        id="auth-pw-email"
+                        type="email"
+                        autoComplete="email"
+                        value={pwEmail}
+                        onChange={(e) => setPwEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        className="ep-auth-input w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                      />
                     </div>
-                    <input
-                      id="auth-pw-input"
-                      type="password"
-                      autoComplete={pwMode === 'signin' ? 'current-password' : 'new-password'}
-                      value={pwValue}
-                      onChange={(e) => setPwValue(e.target.value)}
-                      placeholder={pwMode === 'signup' ? 'Minimum 8 characters or digits' : 'Enter password'}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
-                    />
+                    {pwMode === 'signup' && (
+                      <>
+                        <div>
+                          <label htmlFor="auth-pw-phone" className="ep-auth-label block text-xs font-semibold text-slate-300 mb-1.5">
+                            Phone number
+                          </label>
+                          <input
+                            id="auth-pw-phone"
+                            type="tel"
+                            autoComplete="tel"
+                            value={pwPhone}
+                            onChange={(e) => setPwPhone(e.target.value)}
+                            placeholder="+1 555 010 9999"
+                            className="ep-auth-input w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="auth-pw-ref" className="ep-auth-label block text-xs font-semibold text-slate-300 mb-1.5">
+                            Parent Referral Code (optional)
+                          </label>
+                          <input
+                            id="auth-pw-ref"
+                            type="text"
+                            value={pwParentCode}
+                            onChange={(e) => setPwParentCode(e.target.value.toUpperCase())}
+                            placeholder="e.g. EPADMIN01"
+                            className="ep-auth-input w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div>
+                      <div className="ep-auth-label-row flex items-center justify-between mb-1.5">
+                        <label htmlFor="auth-pw-input" className="ep-auth-label block text-xs font-semibold text-slate-300">
+                          Password
+                        </label>
+                        {pwMode === 'signin' && (
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => void handleForgotPassword()}
+                            className="text-[11px] font-semibold text-[#FDE08D] hover:underline cursor-pointer"
+                          >
+                            Forgot password?
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        id="auth-pw-input"
+                        type="password"
+                        autoComplete={pwMode === 'signin' ? 'current-password' : 'new-password'}
+                        value={pwValue}
+                        onChange={(e) => setPwValue(e.target.value)}
+                        placeholder={pwMode === 'signup' ? 'Minimum 8 characters or digits' : 'Enter password'}
+                        className="ep-auth-input w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                      />
+                    </div>
                   </div>
                   <button
                     type="submit"
                     disabled={busy !== null}
-                    className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                    className="ep-auth-submit w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
                   >
                     {busy === 'pw_submit'
                       ? pwMode === 'signup'
@@ -1447,17 +1458,17 @@ export function AuthModal({
 
               {tab === 'phone' && (
                 <form
-                  className="space-y-3"
+                  className="ep-auth-form space-y-3"
                   onSubmit={(e) => {
                     e.preventDefault();
                     void handleSendPhoneCode();
                   }}
                 >
-                  <p className="text-xs text-slate-400">
+                  <p className="ep-auth-mode-row text-xs text-slate-400">
                     Option 2 · Verify your phone number with a 6-digit SMS code.
                   </p>
                   <div>
-                    <label htmlFor="auth-phone-input" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    <label htmlFor="auth-phone-input" className="ep-auth-label block text-xs font-semibold text-slate-300 mb-1.5">
                       Phone number (with country code)
                     </label>
                     <input
@@ -1467,13 +1478,13 @@ export function AuthModal({
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="+1 555 010 9999"
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
+                      className="ep-auth-input w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm font-mono text-white outline-none focus:border-[#EAB308]"
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={busy !== null}
-                    className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                    className="ep-auth-submit w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-extrabold cursor-pointer disabled:opacity-50"
                   >
                     {busy === 'phone_send' ? 'Sending SMS Code...' : 'Send Verification Code'}
                   </button>
@@ -1482,7 +1493,7 @@ export function AuthModal({
 
               {resetStep === 'none' && (
                 <>
-                  <div className="flex items-center gap-3 pt-1">
+                  <div className="ep-auth-divider flex items-center gap-3 pt-1">
                     <div className="h-px flex-1 bg-slate-800" />
                     <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
                       or option 3
@@ -1490,7 +1501,7 @@ export function AuthModal({
                     <div className="h-px flex-1 bg-slate-800" />
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="ep-auth-google-wrap space-y-2">
                     {isGoogleOneTapEnabled() && (
                       <div
                         ref={googleBtnContainerRef}
@@ -1513,7 +1524,7 @@ export function AuthModal({
                         type="button"
                         disabled={busy !== null}
                         onClick={() => void handleGoogleClick()}
-                        className="w-full min-h-[44px] sm:min-h-[46px] px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-200 text-sm font-bold flex items-center justify-center gap-2.5 shadow-md cursor-pointer disabled:opacity-50 active:scale-[0.99] transition-all"
+                        className="ep-auth-google-btn w-full min-h-[44px] sm:min-h-[46px] px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-200 text-sm font-bold flex items-center justify-center gap-2.5 shadow-md cursor-pointer disabled:opacity-50 active:scale-[0.99] transition-all"
                       >
                         <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                           <path

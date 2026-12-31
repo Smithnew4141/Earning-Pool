@@ -484,40 +484,40 @@ body {
 
   /* Scrollable mobile content shell (Wallet, Profile, Referrals, Winners, P2P, Support) */
   .ep-mobile-shell {
-    padding-top: 3rem !important;
-    padding-left: max(0.65rem, env(safe-area-inset-left)) !important;
-    padding-right: max(0.65rem, env(safe-area-inset-right)) !important;
-    padding-bottom: max(3.5rem, calc(env(safe-area-inset-bottom) + 2.75rem)) !important;
+    padding-top: 2.85rem !important;
+    padding-left: max(0.45rem, env(safe-area-inset-left)) !important;
+    padding-right: max(0.45rem, env(safe-area-inset-right)) !important;
+    padding-bottom: max(3.25rem, calc(env(safe-area-inset-bottom) + 2.5rem)) !important;
   }
   .ep-mobile-shell > * + *,
   .ep-mobile-shell .space-y-5 > * + * {
-    margin-top: 0.65rem !important;
-  }
-  .ep-mobile-shell .space-y-4 > * + * {
     margin-top: 0.5rem !important;
   }
+  .ep-mobile-shell .space-y-4 > * + * {
+    margin-top: 0.42rem !important;
+  }
   .ep-mobile-shell .space-y-3 > * + * {
-    margin-top: 0.4rem !important;
+    margin-top: 0.32rem !important;
   }
 
   /* Balanced grid & flex gaps */
   .ep-mobile-shell .gap-5 {
-    gap: 0.6rem !important;
+    gap: 0.45rem !important;
   }
   .ep-mobile-shell .gap-4 {
-    gap: 0.5rem !important;
+    gap: 0.4rem !important;
   }
   .ep-mobile-shell .gap-3 {
-    gap: 0.4rem !important;
+    gap: 0.35rem !important;
   }
 
   /* Balanced card radii, padding & crisp hairline borders */
   .ep-mobile-shell .rounded-3xl {
-    border-radius: 14px !important;
+    border-radius: 12px !important;
     border-width: 1px !important;
   }
   .ep-mobile-shell .rounded-2xl {
-    border-radius: 11px !important;
+    border-radius: 10px !important;
     border-width: 1px !important;
   }
   .ep-mobile-shell .rounded-xl {
@@ -526,22 +526,22 @@ body {
   .ep-mobile-shell .p-5,
   .ep-mobile-shell .p-6,
   .ep-mobile-shell .sm\:p-6 {
-    padding: 0.72rem 0.85rem !important;
+    padding: 0.58rem 0.68rem !important;
   }
   .ep-mobile-shell .p-4,
   .ep-mobile-shell .sm\:p-5 {
-    padding: 0.62rem 0.75rem !important;
+    padding: 0.5rem 0.6rem !important;
   }
   .ep-mobile-shell .px-4,
   .ep-mobile-shell .px-5,
   .ep-mobile-shell .sm\:px-5 {
-    padding-left: 0.72rem !important;
-    padding-right: 0.72rem !important;
+    padding-left: 0.6rem !important;
+    padding-right: 0.6rem !important;
   }
   .ep-mobile-shell .py-3\.5,
   .ep-mobile-shell .py-4 {
-    padding-top: 0.5rem !important;
-    padding-bottom: 0.5rem !important;
+    padding-top: 0.42rem !important;
+    padding-bottom: 0.42rem !important;
   }
 
   /* Proportional typography inside mobile pages */
@@ -599,9 +599,9 @@ body {
   .ep-mobile-shell input,
   .ep-mobile-shell select,
   .ep-mobile-shell textarea {
-    font-size: 0.72rem !important;
-    padding-top: 0.35rem !important;
-    padding-bottom: 0.35rem !important;
+    font-size: 0.74rem !important;
+    padding-top: 0.28rem !important;
+    padding-bottom: 0.28rem !important;
   }
 
   /* Compact icon badges inside mobile cards (e.g., Binance Live Rate, Winner Board) */
@@ -633,18 +633,232 @@ body {
     height: min(calc(100dvh - 4rem), 460px) !important;
   }
 
-  /* Compact opening Auth Dashboard hero on mobile */
+  /* Single-screen compact Auth Dashboard & forms on mobile browsers & APK */
+  .ep-auth-shell {
+    padding:
+      max(0.45rem, env(safe-area-inset-top))
+      max(0.45rem, env(safe-area-inset-right))
+      max(0.45rem, env(safe-area-inset-bottom))
+      max(0.45rem, env(safe-area-inset-left)) !important;
+    justify-content: center !important;
+  }
+  .ep-auth-music-btn {
+    top: max(0.45rem, env(safe-area-inset-top)) !important;
+    right: max(0.5rem, env(safe-area-inset-right)) !important;
+    min-height: 28px !important;
+    padding: 0 0.55rem !important;
+    font-size: 0.64rem !important;
+    gap: 0.25rem !important;
+    border-width: 1px !important;
+  }
+  .ep-auth-music-btn svg {
+    width: 13px !important;
+    height: 13px !important;
+  }
   .ep-auth-hero {
-    margin-bottom: 0.65rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    gap: 0.55rem !important;
+    margin-bottom: 0.45rem !important;
+    padding-right: 6rem !important;
+  }
+  .ep-auth-hero > * + * {
+    margin-top: 0 !important;
   }
   .ep-auth-logo {
-    width: 56px !important;
-    height: 56px !important;
-    border-radius: 14px !important;
+    width: 38px !important;
+    height: 38px !important;
+    border-radius: 10px !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    border-width: 1px !important;
+  }
+  .ep-auth-title {
+    font-size: 1rem !important;
+    line-height: 1.12 !important;
+  }
+  .ep-auth-subtitle {
+    font-size: 0.625rem !important;
+    line-height: 1.2 !important;
+    margin-top: 1px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
   }
   .ep-modal-panel {
-    border-radius: 14px !important;
+    border-radius: 12px !important;
     border-width: 1px !important;
+  }
+  .ep-auth-panel .ep-modal-header {
+    padding: 0.42rem 0.62rem !important;
+  }
+  .ep-auth-header-icon {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 8px !important;
+  }
+  .ep-auth-header-icon svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+  .ep-auth-header-title {
+    font-size: 0.86rem !important;
+    line-height: 1.15 !important;
+  }
+  .ep-auth-header-sub {
+    font-size: 0.62rem !important;
+    line-height: 1.2 !important;
+  }
+  .ep-auth-panel .ep-modal-body {
+    padding: 0.48rem 0.62rem 0.55rem !important;
+  }
+  .ep-auth-panel .ep-modal-body > * + * {
+    margin-top: 0.4rem !important;
+  }
+  .ep-auth-tabs {
+    padding: 2px !important;
+    gap: 3px !important;
+    border-radius: 9px !important;
+  }
+  .ep-auth-tab-btn {
+    min-height: 30px !important;
+    font-size: 0.68rem !important;
+    border-radius: 7px !important;
+    gap: 0.3rem !important;
+  }
+  .ep-auth-alert {
+    padding: 0.35rem 0.55rem !important;
+    font-size: 0.66rem !important;
+    line-height: 1.28 !important;
+    border-radius: 8px !important;
+  }
+  .ep-auth-form > * + * {
+    margin-top: 0.35rem !important;
+  }
+  .ep-auth-mode-row {
+    font-size: 0.65rem !important;
+    line-height: 1.2 !important;
+  }
+  .ep-auth-mode-full {
+    display: none !important;
+  }
+  .ep-auth-mode-short {
+    display: inline !important;
+  }
+  .ep-auth-fields > * + * {
+    margin-top: 0.3rem !important;
+  }
+  .ep-auth-label,
+  .ep-auth-label-row {
+    font-size: 0.64rem !important;
+    line-height: 1.15 !important;
+    margin-bottom: 2px !important;
+  }
+  .ep-auth-input {
+    min-height: 34px !important;
+    height: 34px !important;
+    padding: 0 0.6rem !important;
+    font-size: 0.78rem !important;
+    border-radius: 8px !important;
+  }
+  .ep-auth-submit {
+    min-height: 36px !important;
+    font-size: 0.75rem !important;
+    border-radius: 9px !important;
+    padding: 0.25rem 0.65rem !important;
+  }
+  .ep-auth-divider {
+    padding-top: 0 !important;
+    gap: 0.5rem !important;
+  }
+  .ep-auth-divider span {
+    font-size: 0.58rem !important;
+  }
+  .ep-auth-google-btn {
+    min-height: 36px !important;
+    font-size: 0.75rem !important;
+    border-radius: 9px !important;
+    padding: 0 0.75rem !important;
+  }
+}
+
+/* Native APK tablet/high-DPI fallback keeps Auth compact even when width >= 640px */
+.ep-native-apk .ep-auth-shell {
+  padding:
+    max(0.45rem, env(safe-area-inset-top))
+    max(0.45rem, env(safe-area-inset-right))
+    max(0.45rem, env(safe-area-inset-bottom))
+    max(0.45rem, env(safe-area-inset-left)) !important;
+}
+.ep-native-apk .ep-auth-panel .ep-modal-body {
+  padding: 0.5rem 0.65rem !important;
+}
+.ep-native-apk .ep-auth-input {
+  min-height: 34px !important;
+  height: 34px !important;
+  padding: 0 0.6rem !important;
+}
+
+/* Landscape mobile/APK: use 2-column grid for Auth fields so everything fits in ~360px height */
+@media (max-height: 540px) and (max-width: 1023px) {
+  .ep-auth-shell {
+    padding:
+      max(0.28rem, env(safe-area-inset-top))
+      max(0.6rem, env(safe-area-inset-right))
+      max(0.28rem, env(safe-area-inset-bottom))
+      max(0.6rem, env(safe-area-inset-left)) !important;
+  }
+  .ep-auth-hero {
+    max-width: 42rem !important;
+    margin-bottom: 0.28rem !important;
+  }
+  .ep-auth-logo {
+    width: 32px !important;
+    height: 32px !important;
+    border-radius: 8px !important;
+  }
+  .ep-auth-title {
+    font-size: 0.92rem !important;
+  }
+  .ep-auth-panel {
+    max-width: 42rem !important;
+  }
+  .ep-auth-panel .ep-modal-header {
+    padding: 0.34rem 0.65rem !important;
+  }
+  .ep-auth-header-icon {
+    width: 26px !important;
+    height: 26px !important;
+  }
+  .ep-auth-panel .ep-modal-body {
+    padding: 0.38rem 0.65rem 0.42rem !important;
+  }
+  .ep-auth-panel .ep-modal-body > * + * {
+    margin-top: 0.3rem !important;
+  }
+  .ep-auth-tab-btn {
+    min-height: 28px !important;
+    font-size: 0.66rem !important;
+  }
+  .ep-auth-fields {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.28rem 0.55rem !important;
+  }
+  .ep-auth-fields > * + * {
+    margin-top: 0 !important;
+  }
+  .ep-auth-input {
+    min-height: 30px !important;
+    height: 30px !important;
+    font-size: 0.74rem !important;
+  }
+  .ep-auth-submit,
+  .ep-auth-google-btn {
+    min-height: 32px !important;
+    font-size: 0.72rem !important;
   }
 }
 
@@ -665,5 +879,3 @@ body {
   min-height: 25px !important;
   width: 25px !important;
 }
-
-
