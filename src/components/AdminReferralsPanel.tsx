@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { GitBranch, Percent, RefreshCw, ShieldAlert, Trash2, UserPlus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { GitBranch, Percent, RefreshCw, Search, ShieldAlert, Trash2, UserPlus, X } from 'lucide-react';
 import {
   clearAllReferralAuditLogs,
   DEFAULT_REFERRAL_RATES,
@@ -29,6 +29,8 @@ export function AdminReferralsPanel({
   const [loading, setLoading] = useState(true);
   const [savingRates, setSavingRates] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [hierarchySearch, setHierarchySearch] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
   const [linkForm, setLinkForm] = useState({
     displayName: '',
     email: '',
@@ -59,6 +61,24 @@ export function AdminReferralsPanel({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const filteredNodes = useMemo(() => {
+    const q = hierarchySearch.trim().toLowerCase();
+    if (!q) return nodes;
+    return nodes.filter((n) => {
+      const hay = `${n.displayName} ${n.email || ''} ${n.phone || ''} ${n.uid} ${n.role} ${n.referralCode} ${n.parentCode || ''} ${n.chainCodes.join(' ')}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    });
+  }, [nodes, hierarchySearch]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter((l) => {
+      const hay = `${l.eventType} ${l.targetName} ${l.targetRole} ${l.directParentCode || ''} ${l.fullChainCodes.join(' ')} ${l.note}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    });
+  }, [auditLogs, auditSearch]);
 
   const handleSaveRates = async () => {
     setSavingRates(true);
@@ -274,8 +294,31 @@ export function AdminReferralsPanel({
 
       {/* Hierarchy Table */}
       <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-white">Active Referral Hierarchy ({nodes.length})</h3>
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white">
+            Active Referral Hierarchy ({filteredNodes.length}{hierarchySearch ? ` / ${nodes.length}` : ''})
+          </h3>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={hierarchySearch}
+              onChange={(e) => setHierarchySearch(e.target.value)}
+              placeholder="Search name, email, role, code..."
+              aria-label="Search active referral hierarchy"
+              className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-52 sm:w-60"
+            />
+            {hierarchySearch && (
+              <button
+                type="button"
+                onClick={() => setHierarchySearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Clear hierarchy search"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
@@ -289,14 +332,14 @@ export function AdminReferralsPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {nodes.length === 0 ? (
+              {filteredNodes.length === 0 ? (
                 <tr>
                   <td colSpan={isAdmin ? 5 : 4} className="px-4 py-6 text-center text-slate-500">
-                    No hierarchy nodes found yet.
+                    {hierarchySearch ? 'No matching hierarchy members found.' : 'No hierarchy nodes found yet.'}
                   </td>
                 </tr>
               ) : (
-                nodes.map((n) => (
+                filteredNodes.map((n) => (
                   <tr key={n.uid} className="hover:bg-slate-800/40">
                     <td className="px-4 py-2.5 font-medium text-white">
                       <div>{n.displayName}</div>
@@ -325,22 +368,45 @@ export function AdminReferralsPanel({
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-rose-400" />
-                Referral Chain Audit Log ({auditLogs.length})
+                Referral Chain Audit Log ({filteredAuditLogs.length}{auditSearch ? ` / ${auditLogs.length}` : ''})
               </h3>
               <p className="text-[11px] text-slate-400">
                 Preserves original full referral chain for every link and user-to-user referral. Only Admin can delete entries.
               </p>
             </div>
-            {auditLogs.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleClearLogs()}
-                className="px-3 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700 text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Clear All
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Search target, event, code..."
+                  aria-label="Search referral audit log"
+                  className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-52 sm:w-56"
+                />
+                {auditSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAuditSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Clear audit search"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {auditLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearLogs()}
+                  className="px-3 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700 text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear All
+                </button>
+              )}
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
@@ -355,14 +421,14 @@ export function AdminReferralsPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {auditLogs.length === 0 ? (
+                {filteredAuditLogs.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                      No referral chain audit entries yet.
+                      {auditSearch ? 'No matching referral audit logs found.' : 'No referral chain audit entries yet.'}
                     </td>
                   </tr>
                 ) : (
-                  auditLogs.map((l) => (
+                  filteredAuditLogs.map((l) => (
                     <tr key={l.logId} className="hover:bg-slate-800/40">
                       <td className="px-4 py-2.5 font-mono text-[10px] text-amber-300">{l.eventType}</td>
                       <td className="px-4 py-2.5 text-white">{l.targetName} ({l.targetRole})</td>

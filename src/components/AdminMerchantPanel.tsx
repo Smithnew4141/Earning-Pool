@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Building2, CheckCircle2, FileText, Lock, RefreshCw, ShieldCheck, Trash2, UserPlus, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Building2, CheckCircle2, FileText, Lock, RefreshCw, Search, ShieldCheck, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import { CustomAdminElement } from './AdminLayoutCustomizer';
 import {
   closeMerchantAccount,
@@ -17,15 +17,18 @@ import type { MerchantRecord, MerchantRewardConfig } from '../types/platform';
 interface AdminMerchantPanelProps {
   isAdmin: boolean;
   adminSessionToken?: string | null;
+  initialSearch?: string;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
 }
 
 export function AdminMerchantPanel({
   isAdmin,
   adminSessionToken = null,
+  initialSearch = '',
   onNotify,
 }: AdminMerchantPanelProps) {
   const [merchants, setMerchants] = useState<MerchantRecord[]>([]);
+  const [merchantSearch, setMerchantSearch] = useState(initialSearch);
   const [cfg, setCfg] = useState<MerchantRewardConfig>({
     defaultCommissionPct: 1.5,
     defaultFlatRewardMinor: 500,
@@ -72,6 +75,19 @@ export function AdminMerchantPanel({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (initialSearch) setMerchantSearch(initialSearch);
+  }, [initialSearch]);
+
+  const filteredMerchants = useMemo(() => {
+    const q = merchantSearch.trim().toLowerCase();
+    if (!q) return merchants;
+    return merchants.filter((m) => {
+      const hay = `${m.merchantId} ${m.businessName} ${m.fullName} ${m.email} ${m.phone} ${m.country} ${m.kycDocType} ${m.kycDocNumber} ${m.kycStatus} ${m.status}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    });
+  }, [merchants, merchantSearch]);
 
   if (!isAdmin) {
     return (
@@ -352,8 +368,31 @@ export function AdminMerchantPanel({
       {/* Merchant Records Table */}
       <CustomAdminElement id="merchant-table" label="Merchant Table">
       <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800">
-          <h3 className="text-sm font-bold text-white">Merchant Accounts & Retained KYC Records ({merchants.length})</h3>
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white">
+            Merchant Accounts &amp; Retained KYC Records ({filteredMerchants.length}{merchantSearch ? ` / ${merchants.length}` : ''})
+          </h3>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={merchantSearch}
+              onChange={(e) => setMerchantSearch(e.target.value)}
+              placeholder="Search merchant, email, phone, ID..."
+              aria-label="Search merchant accounts"
+              className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-56 sm:w-64"
+            />
+            {merchantSearch && (
+              <button
+                type="button"
+                onClick={() => setMerchantSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Clear merchant search"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
@@ -368,14 +407,14 @@ export function AdminMerchantPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {merchants.length === 0 ? (
+              {filteredMerchants.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                    No merchants added yet.
+                    {merchantSearch ? 'No matching merchants found.' : 'No merchants added yet.'}
                   </td>
                 </tr>
               ) : (
-                merchants.map((m) => (
+                filteredMerchants.map((m) => (
                   <tr key={m.merchantId} className="hover:bg-slate-800/40">
                     <td className="px-4 py-2.5">
                       <div className="font-semibold text-white">{m.businessName}</div>

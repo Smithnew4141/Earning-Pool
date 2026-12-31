@@ -21,7 +21,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, CheckCircle2, Coins, KeyRound, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, ClipboardList, Coins, KeyRound, Music, Palette, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import {
   AdminCustomizerDrawer,
   AdminLayoutProvider,
@@ -29,7 +29,8 @@ import {
   CustomAdminElement,
   useAdminLayout,
 } from './AdminLayoutCustomizer';
-import { AdminGlobalSearch, type AdminSearchTarget } from './AdminGlobalSearch';
+import { AdminActivityLogPanel } from './AdminActivityLogPanel';
+import { AdminGlobalSearch, type AdminSearchTarget, type UserContactInfo } from './AdminGlobalSearch';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminMerchantPanel } from './AdminMerchantPanel';
 import { AdminMusicPanel } from './AdminMusicPanel';
@@ -50,6 +51,7 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   deleteBackendRegisteredAccount,
   fetchBackendRegisteredAccounts,
+  fetchMerchantsDashboard,
   registerPlatformAccount,
 } from '../lib/platformApi';
 import { buildAdminHash, navigateHash, parseAppRoute } from '../lib/router';
@@ -80,6 +82,7 @@ import {
   type CurrencyConfig,
   type DepositRequestRecord,
   type MakerCheckerRequest,
+  type MerchantRecord,
   type P2PDispute,
   type PaymentMethodConfig,
   type PrivacyRequest,
@@ -103,9 +106,9 @@ export type AdminTab =
   | 'merchants'
   | 'p2p'
   | 'support'
-  | 'music'
-  | 'themes'
+  | 'customize'
   | 'config'
+  | 'activity_log'
   | 'qa';
 
 interface AdminPanelProps {
@@ -188,9 +191,18 @@ export function AdminPanel({
           userPermissions.includes('manage_users'),
       },
       { id: 'support', label: 'Live Chat', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_support') },
-      { id: 'music', label: 'Custom Music', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_music') },
-      { id: 'themes', label: 'Themes & Margins', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes') },
+      {
+        id: 'customize',
+        label: 'Customize',
+        allowed:
+          isAdmin ||
+          adminEmailSessionActive ||
+          userPermissions.includes('manage_music') ||
+          userPermissions.includes('manage_themes'),
+      },
       { id: 'config', label: 'Configuration', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      // Activity Log is EXCLUSIVELY Admin-only
+      { id: 'activity_log', label: 'Activity Log', allowed: isAdmin || adminEmailSessionActive },
       { id: 'qa', label: 'QA Suite', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
     ];
     return all.filter((t) => t.allowed).map(({ id, label }) => ({ id, label }));
@@ -208,8 +220,7 @@ export function AdminPanel({
     if (userPermissions.includes('manage_deposits') || userPermissions.includes('manage_withdrawals')) return 'deposit_withdraw';
     if (userPermissions.includes('manage_users')) return 'telemetry';
     if (userPermissions.includes('manage_referrals')) return 'referrals';
-    if (userPermissions.includes('manage_themes')) return 'themes';
-    if (userPermissions.includes('manage_music')) return 'music';
+    if (userPermissions.includes('manage_themes') || userPermissions.includes('manage_music')) return 'customize';
     if (userPermissions.includes('manage_config')) return 'config';
     if (userPermissions.includes('manage_support')) return 'support';
     if (userPermissions.includes('manage_qa')) return 'qa';
@@ -350,6 +361,12 @@ export function AdminPanel({
   const [telemetryFilter, setTelemetryFilter] = useState('');
 
   const [backendOnlyUids, setBackendOnlyUids] = useState<Set<string>>(() => new Set());
+  const [customizeSubTab, setCustomizeSubTab] = useState<'themes' | 'music'>('themes');
+  const [usersSubView, setUsersSubView] = useState<'accounts' | 'tracking'>('accounts');
+  const [merchantsList, setMerchantsList] = useState<MerchantRecord[]>([]);
+  const [merchantSearchSeed, setMerchantSearchSeed] = useState('');
+  const [activitySearchSeed, setActivitySearchSeed] = useState('');
+  const [backendContactMap, setBackendContactMap] = useState<Record<string, UserContactInfo>>({});
   const hasAnyStaffAccess = isAdmin || userPermissions.length > 0;
   const canUseGlobalSearch = isAdmin || adminEmailSessionActive || userRole === 'MODERATOR';
 
@@ -372,7 +389,20 @@ export function AdminPanel({
           fetchBackendRegisteredAccounts(adminSessionToken)
             .then((list) => {
               backendAccounts = list;
+              const contacts: Record<string, UserContactInfo> = {};
+              for (const a of list) {
+                if (!a?.uid) continue;
+                contacts[a.uid] = { email: a.email || undefined, phone: a.phone || undefined };
+              }
+              setBackendContactMap(contacts);
             })
+            .catch(() => {})
+        );
+      }
+      if (isAdmin || adminEmailSessionActive) {
+        tasks.push(
+          fetchMerchantsDashboard(adminSessionToken)
+            .then((dash) => setMerchantsList(Array.isArray(dash.merchants) ? dash.merchants : []))
             .catch(() => {})
         );
       }
@@ -446,8 +476,12 @@ export function AdminPanel({
         tasks.push(
           getDocs(query(collection(db, 'privacyRequests'), limit(50))).then((snap) =>
             setPrivacyReqs(snap.docs.map((d) => d.data() as PrivacyRequest))
-          ),
-          getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(40))).then((snap) =>
+          )
+        );
+      }
+      if (canConfig || isAdmin || adminEmailSessionActive) {
+        tasks.push(
+          getDocs(query(collection(db, 'adminAuditLogs'), orderBy('createdAt', 'desc'), limit(100))).then((snap) =>
             setAuditLogs(snap.docs.map((d) => d.data() as AdminAuditLog))
           )
         );
@@ -579,6 +613,19 @@ export function AdminPanel({
   const deficitRows = useMemo(() => solvencyRows.filter((r) => r.deficit), [solvencyRows]);
   const anyDeficit = configPersisted && deficitRows.length > 0;
 
+  const userContactsByUid = useMemo(() => {
+    const map: Record<string, UserContactInfo> = { ...backendContactMap };
+    for (const s of sessions) {
+      if (!s?.uid) continue;
+      const cur = map[s.uid] || {};
+      map[s.uid] = {
+        email: cur.email || s.email || undefined,
+        phone: cur.phone || s.phone || undefined,
+      };
+    }
+    return map;
+  }, [backendContactMap, sessions]);
+
   const filteredUsers = useMemo(() => {
     const q = userSearchFilter.trim().toLowerCase();
     return users.filter((u) => {
@@ -602,12 +649,14 @@ export function AdminPanel({
         return false;
       }
       if (q) {
-        const hay = `${u.displayName} ${u.accountId || ''} ${u.uid} ${u.referralCode || ''} ${u.defaultCurrency} ${u.role} ${u.isSystemAccount ? 'system' : ''}`.toLowerCase();
+        const contact = userContactsByUid[u.uid];
+        const fallbackId = `EP-${u.uid.slice(-6).toUpperCase()}`;
+        const hay = `${u.displayName} ${u.accountId || ''} ${fallbackId} ${u.uid} ${contact?.email || ''} ${contact?.phone || ''} ${u.referralCode || ''} ${u.defaultCurrency} ${u.role} ${u.isSystemAccount ? 'system' : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [users, userSearchFilter, userRoleFilter, userStatusFilter, userWithdrawalFilter, userAccountTypeFilter]);
+  }, [users, userContactsByUid, userSearchFilter, userRoleFilter, userStatusFilter, userWithdrawalFilter, userAccountTypeFilter]);
 
   const hasActiveUserFilters =
     userSearchFilter.trim().length > 0 ||
@@ -762,6 +811,8 @@ export function AdminPanel({
             <AdminGlobalSearch
               allowedTabs={visibleTabs}
               users={users}
+              userContactsByUid={userContactsByUid}
+              merchants={merchantsList}
               wallets={wallets}
               depositRequests={depositRequests}
               withdrawals={withdrawals}
@@ -775,10 +826,24 @@ export function AdminPanel({
               slabs={slabs}
               reserves={reserves}
               onNavigate={(target: AdminSearchTarget) => {
+                if (target.externalHash) {
+                  navigateHash(target.externalHash);
+                  return;
+                }
                 if (target.dwSection) setDwSection(target.dwSection);
+                if (target.usersSubView) setUsersSubView(target.usersSubView);
+                if (target.customizeSection) setCustomizeSubTab(target.customizeSection);
                 setTab(target.tab);
-                if (target.tab === 'telemetry' && target.queryText) {
-                  setTelemetryFilter(target.queryText);
+                if (target.queryText) {
+                  if (target.tab === 'telemetry' && target.usersSubView === 'tracking') {
+                    setTelemetryFilter(target.queryText);
+                  } else if (target.tab === 'telemetry') {
+                    setUserSearchFilter(target.queryText);
+                  } else if (target.tab === 'merchants') {
+                    setMerchantSearchSeed(target.queryText);
+                  } else if (target.tab === 'activity_log') {
+                    setActivitySearchSeed(target.queryText);
+                  }
                 }
               }}
             />
@@ -1376,9 +1441,9 @@ export function AdminPanel({
             </section>
 
             <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800 space-y-3">
+              <div className="px-5 py-3.5 border-b border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2.5 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-sm font-semibold text-white">Registered Accounts</h2>
                     <button
                       type="button"
@@ -1390,11 +1455,38 @@ export function AdminPanel({
                       <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                       Refresh
                     </button>
+                    <div className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700/80 p-0.5 ml-1">
+                      <button
+                        type="button"
+                        onClick={() => setUsersSubView('accounts')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          usersSubView === 'accounts'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Accounts ({users.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUsersSubView('tracking')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          usersSubView === 'tracking'
+                            ? 'bg-sky-600 text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Tracking ({sessions.length})
+                      </button>
+                    </div>
                   </div>
                   <span className="text-xs font-mono text-slate-400">
-                    {filteredUsers.length} of {users.length} users · Showing {fakeCurrency} Main Wallet &amp; Rewards
+                    {usersSubView === 'accounts'
+                      ? `${filteredUsers.length} of ${users.length} users · Showing ${fakeCurrency} Main Wallet & Rewards`
+                      : `${sessions.length} telemetry sessions`}
                   </span>
                 </div>
+                {usersSubView === 'accounts' && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <div className="relative flex-1 min-w-[200px]">
                     <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1402,7 +1494,7 @@ export function AdminPanel({
                       type="text"
                       value={userSearchFilter}
                       onChange={(e) => setUserSearchFilter(e.target.value)}
-                      placeholder="Filter by username, User ID, UID, or currency..."
+                      placeholder="Filter by username, User ID (EP-...), email, phone, UID, or currency..."
                       className="w-full min-h-[36px] pl-8 pr-3 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -1471,20 +1563,22 @@ export function AdminPanel({
                     </button>
                   )}
                 </div>
+                )}
               </div>
+              {usersSubView === 'accounts' && (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
                     <tr>
-                      <th className="px-5 py-3">Username</th>
-                      <th className="px-3 py-3">Password</th>
-                      <th className="px-3 py-3">User ID / UID</th>
-                      <th className="px-3 py-3">Currency</th>
-                      <th className="px-3 py-3">Main Wallet ({fakeCurrency})</th>
-                      <th className="px-3 py-3">Rewards Balance ({fakeCurrency})</th>
-                      <th className="px-3 py-3">Status</th>
-                      <th className="px-3 py-3">Withdrawal</th>
-                      <th className="px-5 py-3 text-right">Control</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">Username</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Password</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">User ID / UID</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Currency</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Main ({fakeCurrency})</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Rewards ({fakeCurrency})</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Withdrawal</th>
+                      <th className="px-3 py-2.5 text-right whitespace-nowrap">Control</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
@@ -1542,9 +1636,11 @@ export function AdminPanel({
                       };
 
                       const isEditingUserRow = editingUser?.uid === u.uid;
+                      const userContact = userContactsByUid[u.uid];
+                      const displayUserId = u.accountId || `EP-${u.uid.slice(-6).toUpperCase()}`;
                       return (
-                        <tr key={u.uid}>
-                          <td className="px-5 py-3 font-medium text-white whitespace-nowrap">
+                        <tr key={u.uid} className="hover:bg-slate-800/25">
+                          <td className="px-3 py-2.5 font-medium text-white whitespace-nowrap">
                             {isEditingUserRow ? (
                               <div className="flex flex-col gap-1.5">
                                 <input
@@ -1565,47 +1661,54 @@ export function AdminPanel({
                                 </select>
                               </div>
                             ) : (
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span>{u.displayName}</span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                                    u.role === 'ADMIN'
-                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                                      : u.role === 'EDITOR'
-                                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
-                                        : u.role === 'MODERATOR'
-                                          ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
-                                          : 'bg-slate-800 text-slate-400 border-slate-700'
-                                  }`}
-                                >
-                                  {u.role}
-                                </span>
-                                {u.isSystemAccount && (
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{u.displayName}</span>
                                   <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
-                                      u.systemAccountStatus === 'APPROVED'
-                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                                        : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                                      u.role === 'ADMIN'
+                                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                        : u.role === 'EDITOR'
+                                          ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                                          : u.role === 'MODERATOR'
+                                            ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                                            : 'bg-slate-800 text-slate-400 border-slate-700'
                                     }`}
                                   >
-                                    SYSTEM · {u.systemAccountStatus || 'PENDING'}
+                                    {u.role}
                                   </span>
-                                )}
-                                {u.permissions && u.permissions.length > 0 && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-950 text-sky-300 border border-sky-700">
-                                    {u.permissions.length} perm{u.permissions.length > 1 ? 's' : ''}
-                                  </span>
-                                )}
-                                {u.uid.startsWith('fake_') && (
-                                  <span className="text-[10px] font-mono text-amber-400">(FAKE)</span>
-                                )}
-                                {backendOnlyUids.has(u.uid) && (
-                                  <span
-                                    title="Registered via Email/Phone fallback. Sign in with Firebase Admin to sync this user to Firestore."
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-950 text-emerald-300 border border-emerald-700"
-                                  >
-                                    BACKEND
-                                  </span>
+                                  {u.isSystemAccount && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                        u.systemAccountStatus === 'APPROVED'
+                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                          : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                      }`}
+                                    >
+                                      SYSTEM · {u.systemAccountStatus || 'PENDING'}
+                                    </span>
+                                  )}
+                                  {u.permissions && u.permissions.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-950 text-sky-300 border border-sky-700">
+                                      {u.permissions.length} perm{u.permissions.length > 1 ? 's' : ''}
+                                    </span>
+                                  )}
+                                  {u.uid.startsWith('fake_') && (
+                                    <span className="text-[10px] font-mono text-amber-400">(FAKE)</span>
+                                  )}
+                                  {backendOnlyUids.has(u.uid) && (
+                                    <span
+                                      title="Registered via Email/Phone fallback. Sign in with Firebase Admin to sync this user to Firestore."
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-950 text-emerald-300 border border-emerald-700"
+                                    >
+                                      BACKEND
+                                    </span>
+                                  )}
+                                </div>
+                                {(userContact?.email || userContact?.phone) && (
+                                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                                    {[userContact.email, userContact.phone].filter(Boolean).join(' · ')}
+                                  </div>
                                 )}
                               </div>
                             )}
@@ -1738,14 +1841,12 @@ export function AdminPanel({
                               </div>
                             ) : (
                               <div>
-                                {u.accountId && (
-                                  <div className="text-emerald-300 font-semibold">{u.accountId}</div>
-                                )}
-                                <div className="text-[11px] text-slate-500">{u.uid.slice(0, 16)}</div>
+                                <div className="text-emerald-300 font-semibold">{displayUserId}</div>
+                                <div className="text-[10px] text-slate-500">{u.uid.slice(0, 14)}</div>
                               </div>
                             )}
                           </td>
-                          <td className="px-3 py-3 font-mono text-slate-300">{u.defaultCurrency}</td>
+                          <td className="px-2.5 py-2.5 font-mono text-slate-300 whitespace-nowrap">{u.defaultCurrency}</td>
 
                           {/* Editable Main Wallet */}
                           <td className="px-3 py-3 font-mono tabular-nums whitespace-nowrap">
@@ -1872,7 +1973,7 @@ export function AdminPanel({
                           </td>
 
                           <td
-                            className={`px-3 py-3 font-mono whitespace-nowrap ${
+                            className={`px-2.5 py-2.5 font-mono whitespace-nowrap ${
                               u.status === 'FROZEN'
                                 ? 'text-red-400'
                                 : u.status === 'ERASED'
@@ -1884,7 +1985,7 @@ export function AdminPanel({
                           </td>
 
                           {/* Per-User Withdrawal Control Toggle */}
-                          <td className="px-3 py-3 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
                             {u.status !== 'ERASED' ? (
                               <button
                                 type="button"
@@ -1918,7 +2019,7 @@ export function AdminPanel({
                           </td>
 
                           {/* Controls: Edit, +Credit, Freeze, Delete */}
-                          <td className="px-5 py-3 text-right space-x-2.5 whitespace-nowrap">
+                          <td className="px-3 py-2.5 text-right space-x-2 whitespace-nowrap">
                             {u.status !== 'ERASED' && (
                               <button
                                 type="button"
@@ -2108,14 +2209,14 @@ export function AdminPanel({
                   </tbody>
                 </table>
               </div>
-            </section>
-
-            <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              )}
+              {usersSubView === 'tracking' && (
+              <div>
+              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/30">
                 <div>
-                  <h2 className="text-sm font-semibold text-white">
+                  <h3 className="text-sm font-semibold text-white">
                     Session Telemetry (User · Device &amp; Model · IP · MAC · Country · Location · ASN · VPN · Cam/Mic)
-                  </h2>
+                  </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     Tracks Google, Email, Email OTP, Phone &amp; Referral sign-ins. Hardware MAC addresses are blocked by web browsers for privacy.
                   </p>
@@ -2365,6 +2466,8 @@ export function AdminPanel({
                   </tbody>
                 </table>
               </div>
+              </div>
+              )}
             </section>
           </div>
           </CustomAdminElement>
@@ -2455,6 +2558,7 @@ export function AdminPanel({
           <AdminMerchantPanel
             isAdmin={isAdmin || adminEmailSessionActive}
             adminSessionToken={adminSessionToken}
+            initialSearch={merchantSearchSeed}
             onNotify={onNotify}
           />
         )}
@@ -2470,26 +2574,72 @@ export function AdminPanel({
           </CustomAdminElement>
         )}
 
-        {/* TAB: CUSTOM THEMES, MARGINS & ROLE TOGGLES */}
-        {tab === 'themes' && (
-          <CustomAdminElement id="tab-themes" label="Themes & Margins Panel">
-          <AdminThemesPanel
-            canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_themes')}
-            adminSessionToken={adminSessionToken}
-            onNotify={onNotify}
-          />
+        {/* TAB: UNIFIED CUSTOMIZE (THEMES & MARGINS + CUSTOM MUSIC) */}
+        {tab === 'customize' && (
+          <CustomAdminElement id="tab-customize" label="Customize Panel">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2 w-fit">
+                {(isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes')) && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomizeSubTab('themes')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      customizeSubTab === 'themes'
+                        ? 'bg-emerald-600 text-white shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    Themes &amp; Margins
+                  </button>
+                )}
+                {(isAdmin || adminEmailSessionActive || userPermissions.includes('manage_music')) && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomizeSubTab('music')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      customizeSubTab === 'music'
+                        ? 'bg-amber-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    Custom Music
+                  </button>
+                )}
+              </div>
+
+              {customizeSubTab === 'music' &&
+              (isAdmin || adminEmailSessionActive || userPermissions.includes('manage_music')) ? (
+                <AdminMusicPanel
+                  isAdmin={isAdmin || hasPerm('manage_music')}
+                  adminEmailSessionActive={adminEmailSessionActive}
+                  adminSessionToken={adminSessionToken}
+                  onNotify={onNotify}
+                />
+              ) : (
+                <AdminThemesPanel
+                  canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_themes')}
+                  adminSessionToken={adminSessionToken}
+                  onNotify={onNotify}
+                />
+              )}
+            </div>
           </CustomAdminElement>
         )}
 
-        {/* TAB: CUSTOM MUSIC INTEGRATION */}
-        {tab === 'music' && (
-          <CustomAdminElement id="tab-music" label="Custom Music Panel">
-          <AdminMusicPanel
-            isAdmin={isAdmin || hasPerm('manage_music')}
-            adminEmailSessionActive={adminEmailSessionActive}
-            adminSessionToken={adminSessionToken}
-            onNotify={onNotify}
-          />
+        {/* TAB: ADMIN-ONLY ACTIVITY LOG */}
+        {tab === 'activity_log' && (
+          <CustomAdminElement id="tab-activity-log" label="Activity Log Panel">
+            <AdminActivityLogPanel
+              isAdmin={isAdmin}
+              adminEmailSessionActive={adminEmailSessionActive}
+              logs={auditLogs}
+              initialSearch={activitySearchSeed}
+              onLogCreated={(entry) => setAuditLogs((prev) => [entry, ...prev])}
+              onRefresh={loadAdminData}
+              onNotify={onNotify}
+            />
           </CustomAdminElement>
         )}
 
@@ -2792,10 +2942,10 @@ function AdminLayoutShell({
           </div>
 
           <nav
-            className="flex flex-wrap items-center justify-center font-medium"
+            className="flex flex-nowrap items-center font-medium bg-slate-950/85 border border-slate-700/80 rounded-xl px-2.5 py-1.5 mx-1 overflow-x-auto max-w-full shadow-inner"
             style={{
-              gap: `${navGapPx}px`,
-              fontSize: `${navFontSizePx}px`,
+              gap: `${Math.min(navGapPx, 10)}px`,
+              fontSize: `${Math.min(navFontSizePx, 13)}px`,
             }}
           >
             {visibleTabs.map(({ id, label }) => {
@@ -2805,12 +2955,15 @@ function AdminLayoutShell({
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className="whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer"
-                  style={{
-                    borderColor: active ? layout?.accentHex || '#10B981' : 'transparent',
-                    color: active ? layout?.textHex || '#FFFFFF' : '#94A3B8',
-                  }}
+                  className={`whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 font-semibold'
+                      : 'border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
                 >
+                  {label === 'Activity Log' && (
+                    <ClipboardList className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                  )}
                   {label}
                 </button>
               );

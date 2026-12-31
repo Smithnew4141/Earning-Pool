@@ -502,14 +502,40 @@ export function P2PMarketplace({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+          {/* Sub-Navigation Menu placed in header row next to Refresh */}
+          <nav
+            aria-label="P2P marketplace navigation"
+            className="flex flex-wrap items-center gap-1.5 bg-[#0F1014] border border-slate-800 rounded-2xl p-1"
+          >
+            {[
+              { id: 'market', label: 'Marketplace' },
+              { id: 'orders', label: `My Orders (${myOrders.length})` },
+              { id: 'my_ads', label: `Post & My Ads (${myAds.length})` },
+              { id: 'security', label: 'P2P Profile & KYC' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id as typeof subTab)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+                  subTab === t.id
+                    ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
+                    : 'text-slate-300 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+
           <button
             type="button"
             onClick={() => {
               void loadMarket();
               void loadMe();
             }}
-            className="h-9 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+            className="h-9 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -555,29 +581,6 @@ export function P2PMarketplace({
             Manage
           </button>
         </div>
-      </div>
-
-      {/* Sub-Navigation */}
-      <div className="flex flex-wrap items-center gap-2 bg-[#0F1014] border border-slate-800 rounded-2xl p-1.5 w-fit">
-        {[
-          { id: 'market', label: 'Marketplace' },
-          { id: 'orders', label: `My Orders (${myOrders.length})` },
-          { id: 'my_ads', label: `Post & My Ads (${myAds.length})` },
-          { id: 'security', label: 'P2P Profile & KYC' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setSubTab(t.id as typeof subTab)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-              subTab === t.id
-                ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
-                : 'text-slate-300 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
       </div>
 
       {/* Prompt banner when signed-in user hasn't created P2P Profile or verified KYC */}

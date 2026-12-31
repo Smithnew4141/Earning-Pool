@@ -13,6 +13,7 @@ import {
   LogOut,
   Music,
   Play,
+  RefreshCw,
   RotateCcw,
   Shield,
   Square,
@@ -71,8 +72,7 @@ type AdminMaintenanceTab =
   | 'telemetry'
   | 'referrals'
   | 'support'
-  | 'music'
-  | 'themes'
+  | 'customize'
   | 'config'
   | 'qa';
 
@@ -83,8 +83,8 @@ const PERMISSION_TO_TAB: Record<AdminPermissionKey, AdminMaintenanceTab> = {
   manage_users: 'telemetry',
   manage_referrals: 'referrals',
   manage_support: 'support',
-  manage_music: 'music',
-  manage_themes: 'themes',
+  manage_music: 'customize',
+  manage_themes: 'customize',
   manage_config: 'config',
   manage_qa: 'qa',
 };
@@ -371,6 +371,8 @@ interface ProfileViewProps {
   onRequireAuth: () => void;
   emailSessionUser?: { uid: string; email: string; displayName: string; role?: 'USER' | 'ADMIN'; provider: 'email' } | null;
   emailSessionToken?: string | null;
+  autoJoinEnabled?: boolean;
+  onToggleAutoJoin?: (next: boolean) => void;
 }
 
 export function ProfileView({
@@ -391,6 +393,8 @@ export function ProfileView({
   onRequireAuth,
   emailSessionUser,
   emailSessionToken,
+  autoJoinEnabled = false,
+  onToggleAutoJoin,
 }: ProfileViewProps) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
@@ -680,6 +684,61 @@ export function ProfileView({
           >
             <ArrowUpRight className="w-5 h-5" />
             <span>Withdraw</span>
+          </button>
+        </div>
+      </section>
+
+      {/* AUTO JOIN NEXT ROUND (AVAILABLE FOR EVERY USER) */}
+      <section className="bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                autoJoinEnabled
+                  ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-400'
+              }`}
+            >
+              <RefreshCw className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm sm:text-base font-extrabold text-[#FFF7DC]">
+                  Auto Join Next Round
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                    autoJoinEnabled
+                      ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {autoJoinEnabled ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
+                Automatically join the next pool table in the same slab after a round ends when your Pool Balance covers the stake.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoJoinEnabled}
+            aria-label="Toggle Auto Join Next Round"
+            onClick={() => onToggleAutoJoin?.(!autoJoinEnabled)}
+            className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+              autoJoinEnabled
+                ? 'bg-emerald-500 border-emerald-400'
+                : 'bg-slate-800 border-slate-600'
+            }`}
+          >
+            <span
+              className={`inline-block h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                autoJoinEnabled ? 'translate-x-7' : 'translate-x-1'
+              }`}
+            />
           </button>
         </div>
       </section>

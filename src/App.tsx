@@ -574,6 +574,32 @@ function PlatformShell() {
   }, [authReady, isAdmin, configTick]);
 
   const uid = fbUser?.uid || null;
+  const autoJoinStorageKey = `ep_auto_join_${uid || emailSession?.user?.uid || 'guest'}`;
+  const [autoJoinEnabled, setAutoJoinEnabled] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      setAutoJoinEnabled(localStorage.getItem(autoJoinStorageKey) === '1');
+    } catch {
+      setAutoJoinEnabled(false);
+    }
+  }, [autoJoinStorageKey]);
+
+  const handleToggleAutoJoin = (next: boolean) => {
+    setAutoJoinEnabled(next);
+    try {
+      localStorage.setItem(autoJoinStorageKey, next ? '1' : '0');
+    } catch {
+      // ignore storage quota/privacy restrictions
+    }
+    notify(
+      'ok',
+      next
+        ? 'Auto Join enabled. You will automatically join the next table when your Pool Balance covers the stake.'
+        : 'Auto Join turned off.'
+    );
+  };
+
   const isAccountVerified = Boolean(
     fbUser?.emailVerified || fbUser?.phoneNumber || (verifyTick > 0 && auth.currentUser?.emailVerified)
   );
@@ -1163,7 +1189,7 @@ function PlatformShell() {
             currency={currency}
             slabs={slabs}
             selectedSlabNum={selectedSlabNum}
-            autoRejoin={false}
+            autoRejoin={autoJoinEnabled}
             forceFastForward={forceFastForward}
             rooms={rooms}
             wallet={activeWallet}
@@ -1261,6 +1287,8 @@ function PlatformShell() {
                 onRequireAuth={handleRequireAuth}
                 emailSessionUser={emailSession?.user || null}
                 emailSessionToken={emailSession?.token || null}
+                autoJoinEnabled={autoJoinEnabled}
+                onToggleAutoJoin={handleToggleAutoJoin}
               />
             )}
 

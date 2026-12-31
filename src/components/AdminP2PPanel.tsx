@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
   CheckCircle2,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import type {
@@ -57,6 +59,12 @@ export function AdminP2PPanel({
   const [orderMsgs, setOrderMsgs] = useState<P2POrderMessage[]>([]);
   const [resolutionNote, setResolutionNote] = useState('');
 
+  // Individual section search boxes
+  const [orderSearch, setOrderSearch] = useState('');
+  const [riskSearch, setRiskSearch] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [logSearch, setLogSearch] = useState('');
+
   // KYC Document Verification Review Modal state
   const [kycModalUser, setKycModalUser] = useState<P2PSecurityProfile | null>(null);
   const [kycModalDocs, setKycModalDocs] = useState<P2PKycDocuments | null>(null);
@@ -105,6 +113,38 @@ export function AdminP2PPanel({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    if (!q) return orders;
+    return orders.filter((o) =>
+      `${o.orderId} ${o.asset} ${o.fiatCurrency} ${o.buyerName} ${o.buyerUid} ${o.sellerName} ${o.sellerUid} ${o.status} ${o.paymentMethod}`.toLowerCase().includes(q)
+    );
+  }, [orders, orderSearch]);
+
+  const filteredRiskAlerts = useMemo(() => {
+    const q = riskSearch.trim().toLowerCase();
+    if (!q) return riskAlerts;
+    return riskAlerts.filter((a) =>
+      `${a.alertId} ${a.uid} ${a.severity} ${a.reason} ${a.orderId || ''}`.toLowerCase().includes(q)
+    );
+  }, [riskAlerts, riskSearch]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) =>
+      `${u.uid} ${u.p2pNickname || ''} ${u.kycFullName || ''} ${u.country || ''} ${u.kycStatus} ${u.idDocNumberMasked || ''}`.toLowerCase().includes(q)
+    );
+  }, [users, userSearch]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter((l) =>
+      `${l.action} ${l.summary} ${l.actorEmail} ${l.actorUid} ${l.ipAddress} ${l.deviceId} ${l.targetId}`.toLowerCase().includes(q)
+    );
+  }, [auditLogs, logSearch]);
 
   const openOrderEvidence = async (order: P2POrder) => {
     setSelectedOrder(order);
@@ -391,8 +431,25 @@ export function AdminP2PPanel({
 
       {/* Orders & Dispute Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-semibold text-white">
-          Orders &amp; Dispute Resolution Queue
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-white">
+            Orders &amp; Dispute Resolution Queue ({filteredOrders.length}{orderSearch ? ` / ${orders.length}` : ''})
+          </span>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={orderSearch}
+              onChange={(e) => setOrderSearch(e.target.value)}
+              placeholder="Search order ID, buyer, seller..."
+              className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-52"
+            />
+            {orderSearch && (
+              <button type="button" onClick={() => setOrderSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -406,14 +463,14 @@ export function AdminP2PPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {orders.length === 0 ? (
+              {filteredOrders.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                    No P2P orders created yet.
+                    {orderSearch ? 'No matching P2P orders found.' : 'No P2P orders created yet.'}
                   </td>
                 </tr>
               ) : (
-                orders.map((o) => (
+                filteredOrders.map((o) => (
                   <tr key={o.orderId} className={o.status === 'DISPUTED' ? 'bg-amber-950/20' : ''}>
                     <td className="px-4 py-3 font-mono text-white">{o.orderId}</td>
                     <td className="px-4 py-3 font-mono text-slate-200">
@@ -443,15 +500,32 @@ export function AdminP2PPanel({
       {/* Risk Alerts + P2P Users */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2.5">
-          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-rose-400" />
-            <span>Risk Alerts</span>
-          </h3>
-          {riskAlerts.length === 0 ? (
-            <div className="text-xs text-slate-500">No suspicious activity alerts recorded.</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-rose-400" />
+              <span>Risk Alerts ({filteredRiskAlerts.length})</span>
+            </h3>
+            <div className="relative">
+              <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={riskSearch}
+                onChange={(e) => setRiskSearch(e.target.value)}
+                placeholder="Search alerts..."
+                className="h-7 pl-7 pr-6 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-36"
+              />
+              {riskSearch && (
+                <button type="button" onClick={() => setRiskSearch('')} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+          {filteredRiskAlerts.length === 0 ? (
+            <div className="text-xs text-slate-500">{riskSearch ? 'No matching alerts.' : 'No suspicious activity alerts recorded.'}</div>
           ) : (
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {riskAlerts.map((a) => (
+              {filteredRiskAlerts.map((a) => (
                 <div key={a.alertId} className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-rose-300 font-bold">{a.severity}</span>
@@ -466,15 +540,32 @@ export function AdminP2PPanel({
         </div>
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2.5">
-          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <BadgeCheck className="w-4 h-4 text-amber-400" />
-            <span>P2P Users, KYC &amp; Merchant Controls</span>
-          </h3>
-          {users.length === 0 ? (
-            <div className="text-xs text-slate-500">No P2P user profiles yet.</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <BadgeCheck className="w-4 h-4 text-amber-400" />
+              <span>P2P Users, KYC &amp; Merchant Controls ({filteredUsers.length})</span>
+            </h3>
+            <div className="relative">
+              <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search user, KYC, ID..."
+                className="h-7 pl-7 pr-6 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-40"
+              />
+              {userSearch && (
+                <button type="button" onClick={() => setUserSearch('')} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+          {filteredUsers.length === 0 ? (
+            <div className="text-xs text-slate-500">{userSearch ? 'No matching P2P users.' : 'No P2P user profiles yet.'}</div>
           ) : (
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {users.map((u) => (
+              {filteredUsers.map((u) => (
                 <div key={u.uid} className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -556,8 +647,25 @@ export function AdminP2PPanel({
 
       {/* Immutable Audit Log */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-semibold text-white">
-          Immutable P2P Audit Log (IP · Device ID · Actor · Timestamp)
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-white">
+            Immutable P2P Audit Log ({filteredAuditLogs.length}{logSearch ? ` / ${auditLogs.length}` : ''})
+          </span>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={logSearch}
+              onChange={(e) => setLogSearch(e.target.value)}
+              placeholder="Search action, actor, IP, device..."
+              className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-52"
+            />
+            {logSearch && (
+              <button type="button" onClick={() => setLogSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="overflow-x-auto max-h-72">
           <table className="w-full text-left text-[11px]">
@@ -571,7 +679,7 @@ export function AdminP2PPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {auditLogs.map((l) => (
+              {filteredAuditLogs.map((l) => (
                 <tr key={l.logId}>
                   <td className="px-4 py-2 font-mono text-emerald-300 whitespace-nowrap">{l.action}</td>
                   <td className="px-4 py-2 text-slate-200">{l.summary}</td>
