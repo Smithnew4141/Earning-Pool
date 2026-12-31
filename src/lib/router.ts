@@ -1,6 +1,6 @@
 import type { AdminTab } from '../components/AdminPanel';
 
-export type UserRouteTab = 'pools' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
+export type UserRouteTab = 'pools' | 'p2p' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
 export type WalletFocusRoute = 'deposit' | 'withdraw' | null;
 
 export interface ParsedAppRoute {
@@ -18,6 +18,7 @@ const ADMIN_TAB_TO_SLUG: Record<AdminTab, string> = {
   telemetry: 'users',
   referrals: 'referrals',
   merchants: 'merchants',
+  p2p: 'p2p',
   support: 'support',
   music: 'music',
   themes: 'themes',
@@ -37,6 +38,8 @@ const SLUG_TO_ADMIN_TAB: Record<string, AdminTab> = {
   mlm: 'referrals',
   merchants: 'merchants',
   merchant: 'merchants',
+  p2p: 'p2p',
+  marketplace: 'p2p',
   support: 'support',
   chat: 'support',
   music: 'music',
@@ -51,6 +54,7 @@ const SLUG_TO_ADMIN_TAB: Record<string, AdminTab> = {
 
 const USER_TAB_TO_SLUG: Record<UserRouteTab, string> = {
   pools: 'play',
+  p2p: 'p2p',
   profile: 'profile',
   wallet: 'wallet',
   referrals: 'referrals',
@@ -126,6 +130,14 @@ export function parseAppRoute(): ParsedAppRoute {
 
   // User App routes
   switch (segments[0]) {
+    case 'p2p':
+    case 'marketplace':
+      return {
+        mode: 'user',
+        userTab: 'p2p',
+        walletFocus: null,
+        normalizedHash: '#/p2p',
+      };
     case 'profile':
       return {
         mode: 'user',

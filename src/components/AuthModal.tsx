@@ -59,6 +59,7 @@ type PopupView = 'entry' | 'email_verify' | 'phone_verify' | 'success';
 interface AuthModalProps {
   open: boolean;
   variant?: 'modal' | 'dashboard';
+  align?: 'center' | 'top';
   soundMuted?: boolean;
   onToggleSound?: () => void;
   defaultTab?: AuthModalTab;
@@ -154,6 +155,7 @@ function mapFirebaseGoogleError(err: unknown): string {
 export function AuthModal({
   open,
   variant = 'modal',
+  align = 'center',
   soundMuted = false,
   onToggleSound,
   defaultTab = 'password',
@@ -719,6 +721,8 @@ export function AuthModal({
       className={
         isDashboard
           ? 'min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-8 relative overflow-y-auto'
+          : align === 'top'
+          ? 'fixed inset-0 z-50 flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto bg-black/80 backdrop-blur-sm'
           : 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm'
       }
       style={

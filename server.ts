@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
+import { registerP2PRoutes } from './p2pEngine.ts';
 
 dotenv.config();
 
@@ -4206,6 +4207,32 @@ async function createServer() {
     notes: z.string().trim().max(500).optional(),
   });
 
+  // Public non-PII merchant directory strictly filtered by selected country (for Deposit section)
+  app.get('/api/merchants/by-country', (req, res) => {
+    const rawCountry = String(req.query?.country || '').trim().toLowerCase().slice(0, 80);
+    if (!rawCountry) {
+      res.json({ ok: true, merchants: [] });
+      return;
+    }
+    const store = loadMerchantStore();
+    const matches = (store.merchants || [])
+      .filter((m) => {
+        if (m.status !== 'ACTIVE') return false;
+        const mc = (m.country || '').trim().toLowerCase();
+        if (!mc) return false;
+        return mc === rawCountry || mc.includes(rawCountry) || rawCountry.includes(mc);
+      })
+      .map((m) => ({
+        merchantId: m.merchantId,
+        businessName: m.businessName,
+        country: m.country,
+        kycStatus: m.kycStatus,
+        status: m.status,
+        commissionBonusPct: m.commissionBonusPct,
+      }));
+    res.json({ ok: true, merchants: matches });
+  });
+
   app.get('/api/merchants', async (req, res) => {
     const caller = await resolveAuthCaller(req);
     if (!caller || !caller.isAdmin) {
@@ -4729,6 +4756,13 @@ async function createServer() {
       saveAccounts(next);
     }
     res.json({ ok: true, deleted: accounts.length - next.length });
+  });
+
+  // Secure Binance-style P2P Marketplace & Escrow routes
+  registerP2PRoutes(app, {
+    dataDir: path.resolve(__dirname, 'data'),
+    resolveAuthCaller,
+    parseClientIp,
   });
 
   // Unknown API route handler

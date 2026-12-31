@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   fetchGlobalAudioConfig,
   isSoundMuted,
@@ -16,6 +16,7 @@ import { AdminPanel, type AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { MediaPermissionModal } from './components/MediaPermissionModal';
+import { P2PMarketplace } from './components/P2PMarketplace';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
 import { ResetPasswordActionPage } from './components/ResetPasswordActionPage';
@@ -74,7 +75,7 @@ import type {
   WithdrawalRecord,
 } from './types/platform';
 
-type UserTab = 'pools' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
+type UserTab = 'pools' | 'p2p' | 'profile' | 'wallet' | 'referrals' | 'winners' | 'support';
 
 const INITIAL_DEMO_CREDITS: Record<CurrencyCode, number> = {
   USD: 0,
@@ -900,7 +901,7 @@ function PlatformShell() {
       <>
         {notice && (
           <div
-            className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-xl text-sm font-medium border shadow-2xl ${
+            className={`fixed top-4 left-1/2 -translate-x-1/2 z-[60] w-[min(92vw,420px)] text-center px-4 py-3 rounded-xl text-sm font-medium border shadow-2xl ${
               notice.kind === 'ok'
                 ? 'bg-emerald-950 border-emerald-700 text-emerald-100'
                 : 'bg-red-950 border-red-700 text-red-100'
@@ -935,6 +936,7 @@ function PlatformShell() {
         />
         <AuthModal
           open={authModalOpen}
+          align="top"
           defaultTab={authModalTab}
           defaultMode={authModalMode}
           onClose={() => setAuthModalOpen(false)}
@@ -1049,7 +1051,7 @@ function PlatformShell() {
         </>
       )}
 
-      {/* Header-only Navigation: ONLY Play and Profile buttons + Fullscreen toggle */}
+      {/* Header-only Navigation: Play, P2P Marketplace, Profile + toggles */}
       <header
         onMouseEnter={() => {
           if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -1089,6 +1091,19 @@ function PlatformShell() {
 
             <button
               type="button"
+              onClick={() => setUserTab('p2p')}
+              className={`min-h-[34px] px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                userTab === 'p2p'
+                  ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
+                  : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>P2P</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 if (!fbUser && !emailSession) {
                   handleRequireAuth();
@@ -1097,7 +1112,7 @@ function PlatformShell() {
                 }
               }}
               className={`min-h-[34px] px-3.5 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                !isBoard
+                !isBoard && userTab !== 'p2p'
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
@@ -1296,6 +1311,17 @@ function PlatformShell() {
                 myEffectiveUid={myEffectiveUid}
                 onBackToProfile={() => setUserTab('profile')}
                 onPlayNow={() => setUserTab('pools')}
+              />
+            )}
+
+            {userTab === 'p2p' && (
+              <P2PMarketplace
+                uid={uid}
+                displayName={profile?.displayName || fbUser?.displayName || emailSession?.user.displayName || 'Trader'}
+                bearerToken={fbUser ? null : emailSession?.token || null}
+                onBack={() => setUserTab('pools')}
+                onRequireAuth={handleRequireAuth}
+                onNotify={notify}
               />
             )}
 

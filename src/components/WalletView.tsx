@@ -96,7 +96,12 @@ const CATEGORY_TABS: Array<{ key: PaymentCategoryKey; label: string; icon: typeo
   { key: 'CRYPTO', label: 'Crypto', icon: Coins },
 ];
 
-function getSortedProviders(category: PaymentCategoryKey, isoCurrency: string): GlobalProviderMeta[] {
+function getSortedProviders(
+  category: PaymentCategoryKey,
+  isoCurrency: string,
+  countryName?: string,
+  strictCountryOnly = false
+): GlobalProviderMeta[] {
   const list =
     category === 'MOBILE_BANKING'
       ? GLOBAL_MOBILE_BANKING
@@ -104,9 +109,28 @@ function getSortedProviders(category: PaymentCategoryKey, isoCurrency: string): 
       ? BANK_AND_CARD_METHODS
       : EWALLET_GAMING_METHODS;
   const upper = isoCurrency.toUpperCase();
-  const preferred = list.filter((p) => p.currencies?.includes(upper));
-  const global = list.filter((p) => !p.currencies);
-  const rest = list.filter((p) => p.currencies && !p.currencies.includes(upper));
+  const cLower = (countryName || '').trim().toLowerCase();
+  const matchesCountry = (p: GlobalProviderMeta) => {
+    if (p.currencies?.includes(upper)) return true;
+    if (cLower && p.country && p.country.toLowerCase().includes(cLower)) return true;
+    return false;
+  };
+  const preferred = list.filter(matchesCountry);
+  const global = list.filter(
+    (p) => !p.currencies || p.country?.toLowerCase().includes('global')
+  );
+  if (strictCountryOnly) {
+    const dedup = new Map<string, GlobalProviderMeta>();
+    for (const p of preferred) dedup.set(p.id, p);
+    // Keep truly global rails available (cards, PayPal, Wise, etc.) only if non-mobile-banking or no local match
+    if (category !== 'MOBILE_BANKING' || dedup.size === 0) {
+      for (const p of global) {
+        if (!dedup.has(p.id)) dedup.set(p.id, p);
+      }
+    }
+    return Array.from(dedup.values());
+  }
+  const rest = list.filter((p) => !matchesCountry(p) && p.currencies);
   return [...preferred, ...global, ...rest];
 }
 
@@ -213,8 +237,39 @@ export function WalletView({
     []
   );
 
+  // Country picker drives currency, payment methods & merchant list exclusively for the selected country
+  const countryOptions: SearchableOption[] = useMemo(() => {
+    const seen = new Set<string>();
+    const out: SearchableOption[] = [];
+    for (const c of WORLD_CURRENCIES) {
+      if (c.region === 'Crypto') continue;
+      if (seen.has(c.country)) continue;
+      seen.add(c.country);
+      out.push({
+        value: c.country,
+        badge: c.code,
+        label: c.country,
+        sublabel: `${c.code} — ${c.name} (${c.symbol})`,
+        searchText: `${c.country} ${c.code} ${c.name} ${c.region}`,
+      });
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
+  }, []);
+
   // --- DEPOSIT STATE ---
+  const [depCountry, setDepCountry] = useState<string>(() => getWorldCurrency(cur).country || 'United States');
   const [depIsoCur, setDepIsoCur] = useState<string>(cur);
+  const [countryMerchants, setCountryMerchants] = useState<
+    Array<{
+      merchantId: string;
+      businessName: string;
+      country: string;
+      kycStatus: string;
+      status: string;
+    }>
+  >([]);
+  const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
+  const [countryMerchantsLoading, setCountryMerchantsLoading] = useState(false);
   const [depCategory, setDepCategory] = useState<PaymentCategoryKey>('MOBILE_BANKING');
   const [depRegion, setDepRegion] = useState<string>('All');
   const [depProviderId, setDepProviderId] = useState<string>('bKash');
@@ -284,13 +339,56 @@ export function WalletView({
 
   useEffect(() => {
     setDepIsoCur(cur);
+    const meta = getWorldCurrency(cur);
+    if (meta && meta.region !== 'Crypto' && meta.country) {
+      setDepCountry(meta.country);
+    }
     setWdrIsoCur(cur);
     setDepAmount(defaultLocalAmount(cur, false));
     setWdrAmount(defaultLocalAmount(cur, true));
   }, [cur]);
 
-  const depProviders = useMemo(() => getSortedProviders(depCategory, depIsoCur), [depCategory, depIsoCur]);
-  const wdrProviders = useMemo(() => getSortedProviders(wdrCategory, wdrIsoCur), [wdrCategory, wdrIsoCur]);
+  // Fetch merchants strictly matching the user's selected country
+  useEffect(() => {
+    let active = true;
+    const targetCountry = (depCountry || '').trim();
+    if (!targetCountry || targetCountry === 'Global Crypto') {
+      setCountryMerchants([]);
+      setSelectedMerchantId('');
+      return;
+    }
+    setCountryMerchantsLoading(true);
+    fetch(`/api/merchants/by-country?country=${encodeURIComponent(targetCountry)}`)
+      .then((r) => (r.ok ? r.json() : { merchants: [] }))
+      .then((json: { merchants?: Array<{ merchantId: string; businessName: string; country: string; kycStatus: string; status: string }> }) => {
+        if (!active) return;
+        const list = Array.isArray(json?.merchants) ? json.merchants : [];
+        setCountryMerchants(list);
+        setSelectedMerchantId((prev) => (list.some((m) => m.merchantId === prev) ? prev : list[0]?.merchantId || ''));
+      })
+      .catch(() => {
+        if (active) {
+          setCountryMerchants([]);
+          setSelectedMerchantId('');
+        }
+      })
+      .finally(() => {
+        if (active) setCountryMerchantsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [depCountry]);
+
+  // STRICT country filtering on Deposit payment methods; Withdrawal also favors country/currency
+  const depProviders = useMemo(
+    () => getSortedProviders(depCategory, depIsoCur, depCountry, true),
+    [depCategory, depIsoCur, depCountry]
+  );
+  const wdrProviders = useMemo(
+    () => getSortedProviders(wdrCategory, wdrIsoCur, depCountry, true),
+    [wdrCategory, wdrIsoCur, depCountry]
+  );
 
   useEffect(() => {
     if (depCategory !== 'CRYPTO' && !depProviders.some((p) => p.id === depProviderId)) {
@@ -602,8 +700,25 @@ export function WalletView({
       ? combinedHistory.filter((x) => x.kind === 'WITHDRAWAL')
       : combinedHistory;
 
+  const handleSelectCountry = (countryName: string) => {
+    setDepCountry(countryName);
+    const match = WORLD_CURRENCIES.find((c) => c.country === countryName && c.region !== 'Crypto');
+    if (match) {
+      setDepIsoCur(match.code);
+      setWdrIsoCur(match.code);
+      setDepAmount(defaultLocalAmount(match.code, false));
+      setWdrAmount(defaultLocalAmount(match.code, true));
+      const core = currencies.find((c) => c.code === match.code);
+      if (core) onChangeCurrency(core.code);
+    }
+  };
+
   const handleSelectGlobalCurrency = (isoCode: string) => {
     setDepIsoCur(isoCode);
+    const meta = getWorldCurrency(isoCode);
+    if (meta && meta.region !== 'Crypto' && meta.country) {
+      setDepCountry(meta.country);
+    }
     setWdrIsoCur(isoCode);
     setDepAmount(defaultLocalAmount(isoCode, false));
     setWdrAmount(defaultLocalAmount(isoCode, true));
@@ -1065,18 +1180,33 @@ export function WalletView({
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Profile</span>
         </button>
-        <div className="w-[180px] sm:w-[210px] shrink-0">
-          <SearchableSelect
-            value={depIsoCur}
-            options={currencyOptions}
-            onChange={handleSelectGlobalCurrency}
-            ariaLabel="Select currency"
-            dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
-            searchPlaceholder="Search currency or country..."
-            align="right"
-            noTranslateButton
-            buttonClassName="w-full min-h-[40px] px-3.5 py-2 text-xs font-extrabold bg-[#0F1014] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1.5 cursor-pointer shadow"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-[185px] sm:w-[215px] shrink-0">
+            <SearchableSelect
+              value={depCountry}
+              options={countryOptions}
+              onChange={handleSelectCountry}
+              ariaLabel="Select country"
+              dropdownTitle="Select Your Country"
+              searchPlaceholder="Search country..."
+              align="right"
+              noTranslateButton
+              buttonClassName="w-full min-h-[40px] px-3.5 py-2 text-xs font-extrabold bg-[#0F1014] border border-emerald-500/65 hover:border-emerald-400 text-emerald-200 rounded-xl flex items-center justify-between gap-1.5 cursor-pointer shadow"
+            />
+          </div>
+          <div className="w-[140px] sm:w-[160px] shrink-0">
+            <SearchableSelect
+              value={depIsoCur}
+              options={currencyOptions}
+              onChange={handleSelectGlobalCurrency}
+              ariaLabel="Select currency"
+              dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
+              searchPlaceholder="Currency..."
+              align="right"
+              noTranslateButton
+              buttonClassName="w-full min-h-[40px] px-3 py-2 text-xs font-extrabold bg-[#0F1014] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1.5 cursor-pointer shadow"
+            />
+          </div>
         </div>
       </div>
 
@@ -1191,7 +1321,7 @@ export function WalletView({
               : 'border-[#C5912C]/40'
           }`}
         >
-          {/* Header: clean "Deposit" heading (currency controlled by single top-right selector) */}
+          {/* Header: clean "Deposit" heading with active country filter badge */}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
@@ -1199,9 +1329,40 @@ export function WalletView({
                 <span>Deposit</span>
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                Min {formatMinor(targetDepWalletCfg.minDepositMinor, targetDepWalletCur)} · Verified approval
+                Country: <span className="text-emerald-300 font-semibold">{depCountry}</span> · Currency: <span className="text-[#FDE08D] font-semibold">{depIsoCur}</span> · Min {formatMinor(targetDepWalletCfg.minDepositMinor, targetDepWalletCur)}
               </p>
             </div>
+          </div>
+
+          {/* Country-filtered Active Merchants List */}
+          <div className="rounded-2xl bg-[#07060A] border border-slate-800 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-300">
+                Available Merchants in {depCountry}
+              </span>
+              <span className="text-[10px] font-mono text-emerald-400">
+                {countryMerchantsLoading ? 'Loading...' : `${countryMerchants.length} found`}
+              </span>
+            </div>
+            {countryMerchants.length > 0 ? (
+              <select
+                value={selectedMerchantId}
+                onChange={(e) => setSelectedMerchantId(e.target.value)}
+                className="w-full min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-[#0F1014] border border-emerald-500/40 text-white rounded-xl"
+              >
+                {countryMerchants.map((m) => (
+                  <option key={m.merchantId} value={m.merchantId}>
+                    {m.businessName} ({m.country}){m.kycStatus === 'VERIFIED' ? ' · Verified' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                {countryMerchantsLoading
+                  ? 'Checking verified merchants...'
+                  : `No active merchant listed for ${depCountry} yet. Only ${depCountry} (${depIsoCur}) payment methods are shown below.`}
+              </p>
+            )}
           </div>
 
           {/* 4-column segmented Payment Method selector directly below heading (matching screenshot) */}

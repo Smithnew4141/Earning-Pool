@@ -430,7 +430,7 @@ export function AdminCustomizerDrawer() {
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-50 w-[330px] max-w-[94vw] max-h-[80vh] flex flex-col bg-[#0E1422]/98 backdrop-blur-md border-2 border-emerald-500/70 rounded-2xl shadow-[0_24px_70px_rgba(0,0,0,0.85)] overflow-hidden"
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[360px] max-w-[94vw] max-h-[80vh] flex flex-col bg-[#0E1422]/98 backdrop-blur-md border-2 border-emerald-500/70 rounded-2xl shadow-[0_24px_70px_rgba(0,0,0,0.85)] overflow-hidden"
       onClick={(e) => e.stopPropagation()}
     >
       {/* Header */}

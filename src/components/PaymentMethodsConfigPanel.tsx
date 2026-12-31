@@ -620,7 +620,7 @@ export function PaymentMethodsConfigPanel({
 
       {previewQr && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto"
           onClick={() => setPreviewQr(null)}
         >
           <div

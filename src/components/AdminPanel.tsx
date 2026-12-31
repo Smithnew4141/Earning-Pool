@@ -33,6 +33,7 @@ import { AdminGlobalSearch, type AdminSearchTarget } from './AdminGlobalSearch';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminMerchantPanel } from './AdminMerchantPanel';
 import { AdminMusicPanel } from './AdminMusicPanel';
+import { AdminP2PPanel } from './AdminP2PPanel';
 import { AdminPoliciesPanel } from './AdminPoliciesPanel';
 import { AdminReferralsPanel } from './AdminReferralsPanel';
 import { AdminThemesPanel } from './AdminThemesPanel';
@@ -100,6 +101,7 @@ export type AdminTab =
   | 'telemetry'
   | 'referrals'
   | 'merchants'
+  | 'p2p'
   | 'support'
   | 'music'
   | 'themes'
@@ -176,6 +178,15 @@ export function AdminPanel({
       { id: 'referrals', label: 'Referrals & MLM', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_referrals') },
       // Payment Merchant Dashboard is EXCLUSIVELY Admin-only
       { id: 'merchants', label: 'Payment Merchants', allowed: isAdmin || adminEmailSessionActive },
+      {
+        id: 'p2p',
+        label: 'P2P Marketplace',
+        allowed:
+          isAdmin ||
+          adminEmailSessionActive ||
+          userRole === 'MODERATOR' ||
+          userPermissions.includes('manage_users'),
+      },
       { id: 'support', label: 'Live Chat', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_support') },
       { id: 'music', label: 'Custom Music', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_music') },
       { id: 'themes', label: 'Themes & Margins', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes') },
@@ -183,7 +194,7 @@ export function AdminPanel({
       { id: 'qa', label: 'QA Suite', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
     ];
     return all.filter((t) => t.allowed).map(({ id, label }) => ({ id, label }));
-  }, [isAdmin, adminEmailSessionActive, userPermissions]);
+  }, [isAdmin, adminEmailSessionActive, userRole, userPermissions]);
 
   const [dwSection, setDwSection] = useState<'deposits' | 'withdrawals'>(() =>
     userPermissions.includes('manage_deposits') || isAdmin || adminEmailSessionActive ? 'deposits' : 'withdrawals'
@@ -2448,6 +2459,17 @@ export function AdminPanel({
           />
         )}
 
+        {/* TAB: P2P MARKETPLACE, ESCROW & DISPUTE CONSOLE */}
+        {tab === 'p2p' && (
+          <CustomAdminElement id="tab-p2p" label="P2P Marketplace Panel">
+            <AdminP2PPanel
+              isAdmin={isAdmin || adminEmailSessionActive}
+              adminSessionToken={adminSessionToken}
+              onNotify={onNotify}
+            />
+          </CustomAdminElement>
+        )}
+
         {/* TAB: CUSTOM THEMES, MARGINS & ROLE TOGGLES */}
         {tab === 'themes' && (
           <CustomAdminElement id="tab-themes" label="Themes & Margins Panel">
@@ -2591,7 +2613,7 @@ export function AdminPanel({
 
       {/* Delegated User Panel Permissions Modal (Full Admin Only) */}
       {isAdmin && permModalUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div>

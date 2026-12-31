@@ -1,0 +1,567 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BadgeCheck,
+  CheckCircle2,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
+import { auth } from '../lib/firebase';
+import type {
+  P2PAd,
+  P2PAsset,
+  P2PAuditLog,
+  P2PBalanceBucket,
+  P2POrder,
+  P2POrderMessage,
+  P2PRiskAlert,
+  P2PSecurityProfile,
+  P2PSettings,
+} from '../types/platform';
+
+interface AdminP2PPanelProps {
+  isAdmin: boolean;
+  adminSessionToken?: string | null;
+  onNotify: (kind: 'ok' | 'err', msg: string) => void;
+}
+
+interface AdminP2PUserRow extends P2PSecurityProfile {
+  balances: Record<string, P2PBalanceBucket>;
+}
+
+export function AdminP2PPanel({
+  isAdmin,
+  adminSessionToken = null,
+  onNotify,
+}: AdminP2PPanelProps) {
+  const [settings, setSettings] = useState<P2PSettings>({
+    enabled: true,
+    feeBps: 25,
+    defaultPaymentWindowMin: 15,
+    cooldownMinutes: 15,
+    minMerchantDepositUsd: 500,
+    require2FaForRelease: false,
+    updatedAt: '',
+  });
+  const [orders, setOrders] = useState<P2POrder[]>([]);
+  const [ads, setAds] = useState<P2PAd[]>([]);
+  const [riskAlerts, setRiskAlerts] = useState<P2PRiskAlert[]>([]);
+  const [auditLogs, setAuditLogs] = useState<P2PAuditLog[]>([]);
+  const [users, setUsers] = useState<AdminP2PUserRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const [selectedOrder, setSelectedOrder] = useState<P2POrder | null>(null);
+  const [orderMsgs, setOrderMsgs] = useState<P2POrderMessage[]>([]);
+  const [resolutionNote, setResolutionNote] = useState('');
+
+  // Admin P2P wallet credit form
+  const [creditUid, setCreditUid] = useState('');
+  const [creditAsset, setCreditAsset] = useState<P2PAsset>('USDT');
+  const [creditAmount, setCreditAmount] = useState('500');
+
+  const getHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    if (adminSessionToken) return { Authorization: `Bearer ${adminSessionToken}` };
+    if (auth.currentUser) {
+      const tok = await auth.currentUser.getIdToken().catch(() => '');
+      if (tok) return { Authorization: `Bearer ${tok}` };
+    }
+    return {};
+  }, [adminSessionToken]);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const headers = await getHeaders();
+      const res = await fetch('/api/p2p/admin/overview', { headers });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        settings: P2PSettings;
+        orders: P2POrder[];
+        ads: P2PAd[];
+        riskAlerts: P2PRiskAlert[];
+        auditLogs: P2PAuditLog[];
+        users: AdminP2PUserRow[];
+      };
+      if (json.settings) setSettings(json.settings);
+      setOrders(json.orders || []);
+      setAds(json.ads || []);
+      setRiskAlerts(json.riskAlerts || []);
+      setAuditLogs(json.auditLogs || []);
+      setUsers(json.users || []);
+    } finally {
+      setLoading(false);
+    }
+  }, [getHeaders]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const openOrderEvidence = async (order: P2POrder) => {
+    setSelectedOrder(order);
+    const headers = await getHeaders();
+    const res = await fetch(`/api/p2p/orders/${encodeURIComponent(order.orderId)}`, { headers });
+    if (res.ok) {
+      const json = (await res.json()) as { messages?: P2POrderMessage[] };
+      setOrderMsgs(json.messages || []);
+    }
+  };
+
+  const handleResolve = async (decision: 'FORCE_RELEASE_TO_BUYER' | 'FORCE_REFUND_TO_SELLER') => {
+    if (!selectedOrder) return;
+    setBusy(decision);
+    try {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/p2p/admin/orders/${encodeURIComponent(selectedOrder.orderId)}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotency-key': `adm_res_${selectedOrder.orderId}_${decision}`,
+          ...headers,
+        },
+        body: JSON.stringify({
+          decision,
+          note: resolutionNote.trim() || `Moderator executed ${decision}.`,
+        }),
+      });
+      const json = (await res.json()) as { order?: P2POrder; messages?: P2POrderMessage[]; error?: string };
+      if (!res.ok) {
+        onNotify('err', json.error || 'Resolution failed.');
+        return;
+      }
+      if (json.order) setSelectedOrder(json.order);
+      if (json.messages) setOrderMsgs(json.messages);
+      setResolutionNote('');
+      onNotify('ok', `Order resolved (${decision}).`);
+      await loadAll();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    setBusy('settings');
+    try {
+      const headers = await getHeaders();
+      const res = await fetch('/api/p2p/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(settings),
+      });
+      if (!res.ok) {
+        onNotify('err', 'Failed to save P2P settings.');
+        return;
+      }
+      onNotify('ok', 'P2P marketplace settings saved.');
+      await loadAll();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreditUser = async () => {
+    if (!creditUid.trim()) {
+      onNotify('err', 'Enter user UID first.');
+      return;
+    }
+    setBusy('credit');
+    try {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/p2p/admin/users/${encodeURIComponent(creditUid.trim())}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          adjustAsset: creditAsset,
+          adjustDelta: Number(creditAmount),
+        }),
+      });
+      if (!res.ok) {
+        onNotify('err', 'Failed to adjust P2P wallet balance.');
+        return;
+      }
+      onNotify('ok', `Credited ${creditAmount} ${creditAsset} to ${creditUid.trim()}.`);
+      await loadAll();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disputedCount = orders.filter((o) => o.status === 'DISPUTED').length;
+
+  return (
+    <div className="space-y-6">
+      {/* Header & KPIs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-white flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-emerald-400" />
+            <span>P2P Marketplace Dispute &amp; Risk Console</span>
+          </h2>
+          <p className="text-xs text-slate-400">
+            Review disputes &amp; receipts, force-release/refund escrow atomically, manage merchants, fees &amp; immutable audit trails.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadAll()}
+          className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="text-xs text-slate-400">Active Ads</div>
+          <div className="text-2xl font-bold font-mono text-white mt-1">{ads.filter((a) => a.status === 'ACTIVE').length}</div>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="text-xs text-slate-400">Total Orders</div>
+          <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{orders.length}</div>
+        </div>
+        <div className="bg-slate-900 border border-amber-800/70 rounded-xl p-4">
+          <div className="text-xs text-amber-300">Open Disputes</div>
+          <div className="text-2xl font-bold font-mono text-amber-300 mt-1">{disputedCount}</div>
+        </div>
+        <div className="bg-slate-900 border border-rose-800/70 rounded-xl p-4">
+          <div className="text-xs text-rose-300">Risk Alerts</div>
+          <div className="text-2xl font-bold font-mono text-rose-300 mt-1">{riskAlerts.length}</div>
+        </div>
+      </div>
+
+      {/* Settings & Admin Liquidity Credit */}
+      {isAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-white">Marketplace Settings &amp; Fees</h3>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="text-slate-400 block mb-1">Fee (BPS, 100 = 1%)</label>
+                <input
+                  type="number"
+                  value={settings.feeBps}
+                  onChange={(e) => setSettings((s) => ({ ...s, feeBps: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Security Cooldown (min)</label>
+                <input
+                  type="number"
+                  value={settings.cooldownMinutes}
+                  onChange={(e) => setSettings((s) => ({ ...s, cooldownMinutes: Number(e.target.value) }))}
+                  className="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.enabled}
+                  onChange={(e) => setSettings((s) => ({ ...s, enabled: e.target.checked }))}
+                />
+                P2P Enabled
+              </label>
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.require2FaForRelease}
+                  onChange={(e) => setSettings((s) => ({ ...s, require2FaForRelease: e.target.checked }))}
+                />
+                Require 2FA for Release
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleSaveSettings()}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer"
+            >
+              Save P2P Settings
+            </button>
+          </div>
+
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-white">Credit User P2P Escrow Balance (Admin Only)</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <input
+                type="text"
+                value={creditUid}
+                onChange={(e) => setCreditUid(e.target.value)}
+                placeholder="User UID..."
+                className="h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+              />
+              <select
+                value={creditAsset}
+                onChange={(e) => setCreditAsset(e.target.value as P2PAsset)}
+                className="h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-white"
+              >
+                {(['USDT', 'USD', 'BDT', 'INR', 'EUR', 'GBP', 'BRL', 'RUB'] as P2PAsset[]).map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                value={creditAmount}
+                onChange={(e) => setCreditAmount(e.target.value)}
+                placeholder="Amount"
+                className="h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleCreditUser()}
+              className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950 cursor-pointer"
+            >
+              Apply P2P Balance Adjustment
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Orders & Dispute Table */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-semibold text-white">
+          Orders &amp; Dispute Resolution Queue
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+              <tr>
+                <th className="px-4 py-3">Order ID</th>
+                <th className="px-4 py-3">Pair</th>
+                <th className="px-4 py-3">Buyer / Seller</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {orders.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                    No P2P orders created yet.
+                  </td>
+                </tr>
+              ) : (
+                orders.map((o) => (
+                  <tr key={o.orderId} className={o.status === 'DISPUTED' ? 'bg-amber-950/20' : ''}>
+                    <td className="px-4 py-3 font-mono text-white">{o.orderId}</td>
+                    <td className="px-4 py-3 font-mono text-slate-200">
+                      {o.assetAmount} {o.asset} / {o.fiatAmount} {o.fiatCurrency}
+                    </td>
+                    <td className="px-4 py-3 text-slate-300">
+                      B: {o.buyerName} · S: {o.sellerName}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-amber-300">{o.status}</td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => void openOrderEvidence(o)}
+                        className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        Review / Resolve
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Risk Alerts + P2P Users */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-rose-400" />
+            <span>Risk Alerts</span>
+          </h3>
+          {riskAlerts.length === 0 ? (
+            <div className="text-xs text-slate-500">No suspicious activity alerts recorded.</div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {riskAlerts.map((a) => (
+                <div key={a.alertId} className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-rose-300 font-bold">{a.severity}</span>
+                    <span className="font-mono text-[10px] text-slate-500">{new Date(a.createdAt).toLocaleString()}</span>
+                  </div>
+                  <div className="text-slate-200 mt-1">{a.reason}</div>
+                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">UID: {a.uid}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+            <BadgeCheck className="w-4 h-4 text-amber-400" />
+            <span>P2P Users, KYC &amp; Merchant Controls</span>
+          </h3>
+          {users.length === 0 ? (
+            <div className="text-xs text-slate-500">No P2P user profiles yet.</div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {users.map((u) => (
+                <div key={u.uid} className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-white font-semibold">{u.uid}</div>
+                    <div className="text-[10px] text-slate-400">
+                      KYC: {u.kycStatus} · NameMatch: {u.nameMatched ? 'YES' : 'NO'} · Trades: {u.completedOrders} ok / {u.cancelledOrders} cancel
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const headers = await getHeaders();
+                          await fetch(`/api/p2p/admin/users/${encodeURIComponent(u.uid)}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...headers },
+                            body: JSON.stringify({ verifiedMerchant: !u.verifiedMerchant }),
+                          });
+                          await loadAll();
+                        }}
+                        className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                          u.verifiedMerchant ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {u.verifiedMerchant ? 'Verified' : 'Verify Merchant'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const headers = await getHeaders();
+                        await fetch(`/api/p2p/admin/users/${encodeURIComponent(u.uid)}`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json', ...headers },
+                          body: JSON.stringify({ frozen: !u.frozen }),
+                        });
+                        await loadAll();
+                      }}
+                      className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                        u.frozen ? 'bg-rose-600 text-white' : 'bg-slate-800 text-rose-300'
+                      }`}
+                    >
+                      {u.frozen ? 'Unfreeze' : 'Freeze'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Immutable Audit Log */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-semibold text-white">
+          Immutable P2P Audit Log (IP · Device ID · Actor · Timestamp)
+        </div>
+        <div className="overflow-x-auto max-h-72">
+          <table className="w-full text-left text-[11px]">
+            <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+              <tr>
+                <th className="px-4 py-2.5">Action</th>
+                <th className="px-4 py-2.5">Summary</th>
+                <th className="px-4 py-2.5">Actor</th>
+                <th className="px-4 py-2.5">IP / Device</th>
+                <th className="px-4 py-2.5 text-right">Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {auditLogs.map((l) => (
+                <tr key={l.logId}>
+                  <td className="px-4 py-2 font-mono text-emerald-300 whitespace-nowrap">{l.action}</td>
+                  <td className="px-4 py-2 text-slate-200">{l.summary}</td>
+                  <td className="px-4 py-2 font-mono text-slate-400 whitespace-nowrap">{l.actorEmail}</td>
+                  <td className="px-4 py-2 font-mono text-slate-400 whitespace-nowrap">{l.ipAddress} · {l.deviceId}</td>
+                  <td className="px-4 py-2 font-mono text-slate-500 text-right whitespace-nowrap">
+                    {new Date(l.createdAt).toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Moderator Dispute Evidence Modal (Top-Middle!) */}
+      {selectedOrder && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">Order Evidence: {selectedOrder.orderId}</h3>
+                <p className="text-xs text-slate-400">
+                  {selectedOrder.assetAmount} {selectedOrder.asset} = {selectedOrder.fiatAmount} {selectedOrder.fiatCurrency} · Status: {selectedOrder.status}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                className="text-slate-400 hover:text-white cursor-pointer text-sm"
+              >
+                Close
+              </button>
+            </div>
+
+            {selectedOrder.receiptUrl && (
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
+                <div className="text-xs text-amber-300 font-semibold mb-2">Attached Payment Receipt ({selectedOrder.receiptName}):</div>
+                <img src={selectedOrder.receiptUrl} alt="Receipt" className="max-h-56 rounded-lg object-contain mx-auto" />
+              </div>
+            )}
+
+            <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 max-h-48 overflow-y-auto space-y-2 text-xs">
+              {orderMsgs.map((m) => (
+                <div key={m.messageId} className="text-slate-200">
+                  <span className="font-mono text-[10px] text-sky-300 mr-1.5">[{m.senderRole}]</span>
+                  <strong className="mr-1.5">{m.senderName}:</strong>
+                  <span>{m.text}</span>
+                </div>
+              ))}
+            </div>
+
+            {(selectedOrder.status === 'DISPUTED' || selectedOrder.status === 'PAID_CONFIRMING') && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <input
+                  type="text"
+                  value={resolutionNote}
+                  onChange={(e) => setResolutionNote(e.target.value)}
+                  placeholder="Moderator resolution note (logged in audit trail)..."
+                  className="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleResolve('FORCE_RELEASE_TO_BUYER')}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Force Release to Buyer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleResolve('FORCE_REFUND_TO_SELLER')}
+                    className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" /> Force Refund to Seller
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

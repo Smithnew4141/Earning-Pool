@@ -791,3 +791,141 @@ export interface AdminLayoutConfig {
   elements: Record<string, AdminElementStyle>;
   updatedAt: string;
 }
+
+// ===== SECURE P2P MARKETPLACE (BINANCE P2P-STYLE) =====
+
+export type P2PAsset = 'USDT' | 'USD' | 'EUR' | 'GBP' | 'INR' | 'BRL' | 'BDT' | 'RUB';
+export type P2PAdSide = 'BUY' | 'SELL';
+export type P2POrderStatus =
+  | 'PENDING_PAYMENT'
+  | 'PAID_CONFIRMING'
+  | 'RELEASED'
+  | 'CANCELLED'
+  | 'EXPIRED_REFUNDED'
+  | 'DISPUTED'
+  | 'RESOLVED_BUYER'
+  | 'RESOLVED_SELLER';
+
+export interface P2PAd {
+  adId: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerVerifiedMerchant: boolean;
+  ownerCompletedOrders: number;
+  ownerCompletionRate: number; // 0..100
+  side: P2PAdSide; // Advertiser wants to BUY or SELL asset
+  asset: P2PAsset;
+  fiatCurrency: string; // e.g. BDT, INR, USD
+  country: string;
+  unitPrice: number; // fiat per 1 unit of asset
+  totalAmount: number;
+  availableAmount: number;
+  minLimitFiat: number;
+  maxLimitFiat: number;
+  paymentMethods: string[];
+  paymentWindowMin: number; // 15, 30, 45
+  terms: string;
+  status: 'ACTIVE' | 'PAUSED' | 'CLOSED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface P2POrderMessage {
+  messageId: string;
+  orderId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: 'BUYER' | 'SELLER' | 'ADMIN' | 'MODERATOR' | 'SYSTEM';
+  text: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  createdAt: string;
+}
+
+export interface P2POrder {
+  orderId: string;
+  adId: string;
+  asset: P2PAsset;
+  fiatCurrency: string;
+  country: string;
+  unitPrice: number;
+  assetAmount: number;
+  fiatAmount: number;
+  feeAmount: number;
+  buyerUid: string;
+  buyerName: string;
+  sellerUid: string;
+  sellerName: string;
+  paymentMethod: string;
+  paymentWindowMin: number;
+  status: P2POrderStatus;
+  escrowLocked: boolean;
+  escrowAmount: number;
+  receiptUrl?: string;
+  receiptName?: string;
+  disputeReason?: string;
+  disputeOpenedBy?: string;
+  resolutionNote?: string;
+  resolvedBy?: string;
+  expiresAtMs: number;
+  paidAt?: string;
+  releasedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface P2PBalanceBucket {
+  available: number;
+  escrowLocked: number;
+}
+
+export interface P2PSecurityProfile {
+  uid: string;
+  twoFaEnabled: boolean;
+  antiPhishingCode: string;
+  kycFullName: string;
+  kycStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED';
+  linkedAccountName: string;
+  nameMatched: boolean;
+  verifiedMerchant: boolean;
+  merchantDepositUsd: number;
+  cooldownUntilMs: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  disputeCount: number;
+  frozen: boolean;
+  updatedAt: string;
+}
+
+export interface P2PAuditLog {
+  logId: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetType: 'ORDER' | 'AD' | 'SECURITY' | 'SETTINGS' | 'WALLET';
+  targetId: string;
+  summary: string;
+  ipAddress: string;
+  deviceId: string;
+  createdAt: string;
+}
+
+export interface P2PRiskAlert {
+  alertId: string;
+  uid: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH';
+  reason: string;
+  orderId?: string;
+  createdAt: string;
+}
+
+export interface P2PSettings {
+  enabled: boolean;
+  feeBps: number; // e.g. 25 = 0.25%
+  defaultPaymentWindowMin: number;
+  cooldownMinutes: number;
+  minMerchantDepositUsd: number;
+  require2FaForRelease: boolean;
+  updatedAt: string;
+}
+
