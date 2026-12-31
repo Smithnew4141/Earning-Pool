@@ -243,13 +243,16 @@ export function P2PMarketplace({
     void loadMe();
   }, [loadMe]);
 
-  // Live countdown ticker
+  // Live countdown ticker (paused when tab/app is hidden)
   useEffect(() => {
-    const id = window.setInterval(() => setTickNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setTickNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Poll active order chat & escrow state every 3.5s
+  // Poll active order chat & escrow state every 3.5s (paused when hidden)
   useEffect(() => {
     if (!activeOrder) return;
     if (
@@ -260,6 +263,7 @@ export function P2PMarketplace({
       return;
     }
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadOrderRoom(activeOrder.orderId);
     }, 3500);
     return () => window.clearInterval(id);

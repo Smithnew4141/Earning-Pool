@@ -16,6 +16,9 @@ interface ResetPasswordActionPageProps {
 
 type ResetViewState = 'checking' | 'form' | 'expired' | 'success';
 
+const verifiedOobEmailCache = new Map<string, string>();
+const inFlightOobChecks = new Map<string, Promise<string>>();
+
 function mapResetError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   if (code === 'auth/expired-action-code') {
@@ -58,9 +61,27 @@ export function ResetPasswordActionPage({
 
   useEffect(() => {
     let active = true;
+    const cachedEmail = verifiedOobEmailCache.get(oobCode);
+    if (cachedEmail) {
+      setAccountEmail(cachedEmail);
+      setResendEmail(cachedEmail);
+      setState('form');
+      return;
+    }
     setState('checking');
     setErrorMsg(null);
-    verifyPasswordResetCode(auth, oobCode)
+    let pending = inFlightOobChecks.get(oobCode);
+    if (!pending) {
+      pending = verifyPasswordResetCode(auth, oobCode).then((email) => {
+        verifiedOobEmailCache.set(oobCode, email);
+        return email;
+      });
+      inFlightOobChecks.set(oobCode, pending);
+      pending.finally(() => {
+        inFlightOobChecks.delete(oobCode);
+      });
+    }
+    pending
       .then((email) => {
         if (!active) return;
         setAccountEmail(email);
@@ -229,7 +250,7 @@ export function ResetPasswordActionPage({
             }}
           >
             <p className="text-xs text-slate-400 leading-relaxed">
-              Each password reset link is single-use and expires after 1 hour. Request a new link below and always open the most recent email.
+              Some email apps (Gmail/Outlook/Messenger) pre-scan links and expire single-use Firebase links before you open them. Request a fresh 6-digit code or new link below, and open only the most recent email.
             </p>
             <div>
               <label htmlFor="reset-resend-email" className="block text-xs font-semibold text-slate-300 mb-1.5">

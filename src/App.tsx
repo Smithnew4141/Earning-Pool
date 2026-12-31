@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { ArrowLeftRight, ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
@@ -11,18 +11,24 @@ import {
   toggleSoundMute,
   unlockAndStartAudio,
 } from './lib/audio';
-import { AuthModal, type AuthModalTab, type EmailOtpSession } from './components/AuthModal';
-import { AdminPanel, type AdminTab } from './components/AdminPanel';
+import type { AuthModalTab, EmailOtpSession } from './components/AuthModal';
+import type { AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HowToPlayModal } from './components/HowToPlayModal';
-import { MediaPermissionModal } from './components/MediaPermissionModal';
-import { P2PMarketplace } from './components/P2PMarketplace';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
-import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
-import { ResetPasswordActionPage } from './components/ResetPasswordActionPage';
-import { UserLiveChatView } from './components/SupportChatView';
-import { WalletView } from './components/WalletView';
-import { WinnersView } from './components/WinnersView';
+
+// Lazy-load secondary screens and the entire Admin Console (+ recharts) so the
+// initial User App / Android APK bundle loads several times faster.
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const AdminPanel = lazy(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+const HowToPlayModal = lazy(() => import('./components/HowToPlayModal').then((m) => ({ default: m.HowToPlayModal })));
+const MediaPermissionModal = lazy(() => import('./components/MediaPermissionModal').then((m) => ({ default: m.MediaPermissionModal })));
+const P2PMarketplace = lazy(() => import('./components/P2PMarketplace').then((m) => ({ default: m.P2PMarketplace })));
+const ProfileView = lazy(() => import('./components/ReferralsProfileView').then((m) => ({ default: m.ProfileView })));
+const ReferralsView = lazy(() => import('./components/ReferralsProfileView').then((m) => ({ default: m.ReferralsView })));
+const ResetPasswordActionPage = lazy(() => import('./components/ResetPasswordActionPage').then((m) => ({ default: m.ResetPasswordActionPage })));
+const UserLiveChatView = lazy(() => import('./components/SupportChatView').then((m) => ({ default: m.UserLiveChatView })));
+const WalletView = lazy(() => import('./components/WalletView').then((m) => ({ default: m.WalletView })));
+const WinnersView = lazy(() => import('./components/WinnersView').then((m) => ({ default: m.WinnersView })));
 import { isUserAppOnly } from './lib/appRuntime';
 import { recordClientTelemetry } from './lib/deviceTelemetry';
 import {
@@ -347,6 +353,7 @@ function PlatformShell() {
   useEffect(() => {
     fetchServerTimeOffsetMs().then(setServerTimeOffsetMs);
     const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchServerTimeOffsetMs().then(setServerTimeOffsetMs);
     }, 60_000);
     return () => clearInterval(id);
@@ -898,6 +905,7 @@ function PlatformShell() {
   // Branded Earning Pool handler for Firebase password reset action links
   if (resetOobCode) {
     return (
+      <Suspense fallback={<div className="min-h-[100dvh] bg-[#060509] text-amber-200/90 flex items-center justify-center text-sm font-medium">Loading password reset...</div>}>
       <ResetPasswordActionPage
         oobCode={resetOobCode}
         onDone={() => {
@@ -917,6 +925,7 @@ function PlatformShell() {
         }}
         onNotify={notify}
       />
+      </Suspense>
     );
   }
 
@@ -944,6 +953,7 @@ function PlatformShell() {
             {notice.msg}
           </div>
         )}
+        <Suspense fallback={<div className="min-h-screen bg-[#0B1120] text-slate-300 flex items-center justify-center text-sm font-medium">Loading Admin Console...</div>}>
         <AdminPanel
           isAdmin={isAdmin}
           userRole={profile?.role}
@@ -968,19 +978,24 @@ function PlatformShell() {
           onRefreshConfig={() => setConfigTick((t) => t + 1)}
           onNotify={notify}
         />
-        <AuthModal
-          open={authModalOpen}
-          align="top"
-          defaultTab={authModalTab}
-          defaultMode={authModalMode}
-          onClose={() => setAuthModalOpen(false)}
-          onGoogleSignIn={handleGoogleSignIn}
-          onEmailAuthenticated={handleEmailAuthenticated}
-          onPasswordAuthenticated={() => void clearServerEmailSession()}
-          onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
-          onVerifiedComplete={() => navigateUser('pools')}
-          onNotify={notify}
-        />
+        </Suspense>
+        {authModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              open={authModalOpen}
+              align="top"
+              defaultTab={authModalTab}
+              defaultMode={authModalMode}
+              onClose={() => setAuthModalOpen(false)}
+              onGoogleSignIn={handleGoogleSignIn}
+              onEmailAuthenticated={handleEmailAuthenticated}
+              onPasswordAuthenticated={() => void clearServerEmailSession()}
+              onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
+              onVerifiedComplete={() => navigateUser('pools')}
+              onNotify={notify}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -1011,6 +1026,7 @@ function PlatformShell() {
             {notice.msg}
           </div>
         )}
+        <Suspense fallback={<div className="min-h-[100dvh] flex items-center justify-center text-sm font-medium text-amber-200/90">Loading Earning Pool...</div>}>
         <AuthModal
           open
           variant="dashboard"
@@ -1051,6 +1067,7 @@ function PlatformShell() {
           }}
           onNotify={notify}
         />
+        </Suspense>
       </div>
     );
   }
@@ -1273,6 +1290,7 @@ function PlatformShell() {
               </div>
             )}
 
+            <Suspense fallback={<div className="py-16 text-center text-xs text-amber-200/80 font-medium">Loading...</div>}>
             {userTab === 'profile' && (
               <ProfileView
                 profile={profile}
@@ -1369,6 +1387,7 @@ function PlatformShell() {
                 onNotify={notify}
               />
             )}
+            </Suspense>
           </div>
         </main>
       )}
@@ -1388,6 +1407,7 @@ function PlatformShell() {
                 aria-label="Customer Service Live Chat"
                 className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-2rem),400px)] h-[min(72dvh,560px)]"
               >
+                <Suspense fallback={<div className="h-full rounded-2xl bg-[#0D0B12] border border-slate-800 flex items-center justify-center text-xs text-slate-400">Loading chat...</div>}>
                 <UserLiveChatView
                   profile={profile}
                   compact
@@ -1399,6 +1419,7 @@ function PlatformShell() {
                   }}
                   onNotify={notify}
                 />
+                </Suspense>
               </div>
             </>
           )}
@@ -1434,28 +1455,40 @@ function PlatformShell() {
           {notice.msg}
         </div>
       )}
-      <AuthModal
-        open={authModalOpen}
-        defaultTab={authModalTab}
-        defaultMode={authModalMode}
-        onClose={() => setAuthModalOpen(false)}
-        onGoogleSignIn={handleGoogleSignIn}
-        onEmailAuthenticated={handleEmailAuthenticated}
-        onPasswordAuthenticated={() => void clearServerEmailSession()}
-        onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
-        onVerifiedComplete={() => setUserTab('profile')}
-        onNotify={notify}
-      />
-      <HowToPlayModal
-        open={howToPlayOpen}
-        onClose={() => setHowToPlayOpen(false)}
-        onEnterDemoPlayground={handleEnterDemoPlayground}
-        onGoToDeposit={handleGoToDeposit}
-      />
-      <MediaPermissionModal
-        open={mediaPromptNeeded}
-        onComplete={handleMediaPermissionComplete}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authModalOpen}
+            defaultTab={authModalTab}
+            defaultMode={authModalMode}
+            onClose={() => setAuthModalOpen(false)}
+            onGoogleSignIn={handleGoogleSignIn}
+            onEmailAuthenticated={handleEmailAuthenticated}
+            onPasswordAuthenticated={() => void clearServerEmailSession()}
+            onPhoneAuthenticated={() => notify('ok', 'Phone number verified and signed in.')}
+            onVerifiedComplete={() => setUserTab('profile')}
+            onNotify={notify}
+          />
+        </Suspense>
+      )}
+      {howToPlayOpen && (
+        <Suspense fallback={null}>
+          <HowToPlayModal
+            open={howToPlayOpen}
+            onClose={() => setHowToPlayOpen(false)}
+            onEnterDemoPlayground={handleEnterDemoPlayground}
+            onGoToDeposit={handleGoToDeposit}
+          />
+        </Suspense>
+      )}
+      {mediaPromptNeeded && (
+        <Suspense fallback={null}>
+          <MediaPermissionModal
+            open={mediaPromptNeeded}
+            onComplete={handleMediaPermissionComplete}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

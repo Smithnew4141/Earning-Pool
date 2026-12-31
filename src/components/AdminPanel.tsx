@@ -1351,8 +1351,13 @@ export function AdminPanel({
                   onClick={async () => {
                     setResetBusy(true);
                     try {
-                      await adminSendUserPasswordReset(resetEmailInput);
-                      onNotify('ok', `Sent Firebase password reset email to ${resetEmailInput.trim()}.`);
+                      const method = await adminSendUserPasswordReset(resetEmailInput);
+                      onNotify(
+                        'ok',
+                        method === 'code'
+                          ? `Sent 6-digit reset code to ${resetEmailInput.trim()}.`
+                          : `Sent Firebase password reset link to ${resetEmailInput.trim()} (open only the newest email).`
+                      );
                       setResetEmailInput('');
                     } catch (e) {
                       onNotify('err', e instanceof Error ? e.message : 'Could not send reset email.');
@@ -1737,9 +1742,14 @@ export function AdminPanel({
                                     const targetEmail = rowResetPw.email.trim().toLowerCase();
                                     setFakeBusy(`rst_${u.uid}`);
                                     try {
-                                      await adminSendUserPasswordReset(targetEmail);
+                                      const method = await adminSendUserPasswordReset(targetEmail);
                                       setRowResetPw(null);
-                                      onNotify('ok', `Password reset link sent to ${targetEmail}.`);
+                                      onNotify(
+                                        'ok',
+                                        method === 'code'
+                                          ? `6-digit reset code sent to ${targetEmail}.`
+                                          : `Password reset link sent to ${targetEmail} (open only the newest email).`
+                                      );
                                     } catch (e) {
                                       onNotify('err', e instanceof Error ? e.message : 'Failed to send reset link.');
                                     } finally {
@@ -1775,8 +1785,13 @@ export function AdminPanel({
                                       ? String((privSnap.data() as { email?: string }).email || '').trim().toLowerCase()
                                       : '';
                                     if (storedEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(storedEmail)) {
-                                      await adminSendUserPasswordReset(storedEmail);
-                                      onNotify('ok', `Password reset link sent to ${storedEmail} (${u.displayName}).`);
+                                      const method = await adminSendUserPasswordReset(storedEmail);
+                                      onNotify(
+                                        'ok',
+                                        method === 'code'
+                                          ? `6-digit reset code sent to ${storedEmail} (${u.displayName}).`
+                                          : `Password reset link sent to ${storedEmail} (${u.displayName}).`
+                                      );
                                     } else {
                                       setRowResetPw({ uid: u.uid, email: '' });
                                       onNotify('err', `No email saved for ${u.displayName}. Enter an email to send a reset link.`);

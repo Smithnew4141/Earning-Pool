@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { recordClientTelemetry } from './deviceTelemetry';
+import { requestPasswordResetCode } from './platformApi';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   buildDefaultCurrencies,
@@ -2113,19 +2114,35 @@ export async function adminUpdateManagedUser(params: {
   }
 }
 
-export async function adminSendUserPasswordReset(email: string): Promise<void> {
+export async function adminSendUserPasswordReset(
+  email: string
+): Promise<'code' | 'link'> {
   const trimmed = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    throw new Error('Enter a valid email address to send a password reset link.');
+    throw new Error('Enter a valid email address to send a password reset email.');
   }
-  if (typeof window !== 'undefined') {
-    await sendPasswordResetEmail(auth, trimmed, {
-      url: window.location.origin,
-      handleCodeInApp: false,
-    });
-  } else {
-    await sendPasswordResetEmail(auth, trimmed);
+  // Prefer 6-digit Earning Pool OTP code (immune to email link previewers / scanners
+  // that prematurely invalidate single-use firebaseapp.com reset links).
+  try {
+    const otpRes = await requestPasswordResetCode(trimmed);
+    if (otpRes.ok) {
+      return 'code';
+    }
+    if (!otpRes.needsConfig && otpRes.message) {
+      // Fall back to Firebase link only when email server needs configuration
+      throw new Error(otpRes.message);
+    }
+  } catch (err) {
+    if (err instanceof Error && !/network|fetch|needsConfig/i.test(err.message)) {
+      // If server returned an explicit validation error, surface it
+      throw err;
+    }
   }
+  await sendPasswordResetEmail(auth, trimmed, {
+    url: typeof window !== 'undefined' ? window.location.origin : 'https://localhost',
+    handleCodeInApp: false,
+  });
+  return 'link';
 }
 
 export async function adminDeleteSession(sessionId: string): Promise<void> {

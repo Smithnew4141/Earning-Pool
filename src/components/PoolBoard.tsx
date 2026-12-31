@@ -359,8 +359,38 @@ export function PoolBoard({
   serverTimeOffsetRef.current = serverTimeOffsetMs;
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 120);
-    return () => clearInterval(id);
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const schedule = () => {
+      if (cancelled) return;
+      const room = activeRoomRef.current;
+      const isActiveTick =
+        room &&
+        (room.status === 'LOCKED_20S' ||
+          (room.status === 'WAITING' && room.seatCount > 0));
+      const delayMs = isActiveTick ? 250 : 1000;
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        if (typeof document === 'undefined' || !document.hidden) {
+          setNowMs(Date.now());
+        }
+        schedule();
+      }, delayMs);
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setNowMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    schedule();
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (timerId) clearTimeout(timerId);
+    };
   }, []);
 
   const clearPayoutSequence = () => {

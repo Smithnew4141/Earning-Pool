@@ -4,6 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { z } from 'zod';
 import { registerP2PRoutes } from './p2pEngine.ts';
 
@@ -1017,6 +1018,77 @@ function saveStoredTelemetrySessions(list: StoredTelemetrySession[]): void {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Zero-dependency gzip compression for text/JS/CSS/JSON/SVG/HTML responses > 1 KB.
+  // Cuts web & Android APK download sizes by ~70% over mobile connections.
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const lowerUrl = (req.url || '').toLowerCase().split('?')[0];
+    const isBinaryPath =
+      /\.(png|jpe?g|webp|gif|ico|mp3|wav|ogg|m4a|mp4|webm|woff2?|zip|apk)$/.test(lowerUrl) ||
+      lowerUrl.startsWith('/api/audio/file') ||
+      lowerUrl.startsWith('/api/audio/stream');
+    if (req.method === 'HEAD' || !acceptEnc.includes('gzip') || isBinaryPath) {
+      next();
+      return;
+    }
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const chunks: Buffer[] = [];
+    let skipped = false;
+
+    const shouldCompress = () => {
+      if (res.getHeader('Content-Encoding')) return false;
+      const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+      return (
+        ct.includes('text/') ||
+        ct.includes('javascript') ||
+        ct.includes('json') ||
+        ct.includes('svg+xml') ||
+        ct.includes('manifest')
+      );
+    };
+
+    res.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+      if (skipped || (!chunks.length && !shouldCompress() && res.headersSent)) {
+        skipped = true;
+        return origWrite(chunk as string, encoding as BufferEncoding, cb as () => void);
+      }
+      if (chunk != null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+      }
+      if (typeof encoding === 'function') encoding();
+      else if (typeof cb === 'function') cb();
+      return true;
+    }) as typeof res.write;
+
+    res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+      if (skipped) {
+        return origEnd(chunk as string, encoding as BufferEncoding, cb as () => void);
+      }
+      if (chunk != null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+      }
+      const raw = Buffer.concat(chunks);
+      if (raw.length >= 1024 && shouldCompress() && !res.headersSent) {
+        try {
+          const gz = zlib.gzipSync(raw, { level: zlib.constants.Z_BEST_SPEED });
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(gz.length));
+          return origEnd(gz, cb as () => void);
+        } catch {
+          // fall through to uncompressed response
+        }
+      }
+      if (!res.headersSent && raw.length > 0 && !res.getHeader('Content-Length')) {
+        res.setHeader('Content-Length', String(raw.length));
+      }
+      return origEnd(raw, cb as () => void);
+    }) as typeof res.end;
+
+    next();
+  });
 
   // Allow cross-origin requests from packaged mobile app runtimes (Capacitor Android/iOS)
   // plus any explicitly configured origin in ALLOWED_APP_ORIGINS.
@@ -4814,8 +4886,21 @@ async function createServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          maxAge: '7d',
+          setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              // Vite hashed bundles never change content for the same filename
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

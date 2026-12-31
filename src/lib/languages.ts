@@ -439,21 +439,10 @@ export function preloadGoogleTranslate(): void {
   if (typeof window === 'undefined') return;
   ensureBrandTitleGuard();
   const saved = getSavedSiteLanguage();
+  // Only download the heavy external Google Translate script when a non-English
+  // language is actively selected (switching languages in Profile loads it on demand).
   if (saved && saved !== 'en') {
     void applySiteLanguage(saved);
-    return;
-  }
-  // Preload silently so first language switch is instant
-  const start = () => {
-    void loadGoogleTranslateScript();
-  };
-  const win = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void;
-  };
-  if (typeof win.requestIdleCallback === 'function') {
-    win.requestIdleCallback(start, { timeout: 1800 });
-  } else {
-    globalThis.setTimeout(start, 600);
   }
 }
 
