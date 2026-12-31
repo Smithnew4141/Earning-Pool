@@ -84,7 +84,7 @@ export function HowToPlayModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="ep-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/80 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
       }}
@@ -92,14 +92,14 @@ export function HowToPlayModal({
       aria-modal="true"
       aria-labelledby="how-to-play-title"
     >
-      <div className="relative w-full max-w-lg rounded-3xl bg-[#0F1014] border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
-        <div className="flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-white/10">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center">
-              <BookOpen className="w-5 h-5 text-[#FDE047]" />
+      <div className="ep-modal-panel relative w-full max-w-lg max-h-full flex flex-col rounded-2xl sm:rounded-3xl bg-[#0F1014] border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
+        <div className="ep-modal-header shrink-0 flex items-center justify-between px-4 sm:px-5 pt-4 pb-3 border-b border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 text-[#FDE047]" />
             </div>
-            <div>
-              <h2 id="how-to-play-title" className="text-base font-extrabold text-[#FFF7DC]">
+            <div className="min-w-0">
+              <h2 id="how-to-play-title" className="text-sm sm:text-base font-extrabold text-[#FFF7DC] truncate">
                 How to Play <span className="notranslate" translate="no">Earning Pool</span>
               </h2>
               <p className="text-[11px] text-slate-400">{current.badge}</p>
@@ -109,13 +109,13 @@ export function HowToPlayModal({
             type="button"
             onClick={handleClose}
             aria-label="Close guide"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
+        <div className="ep-modal-body flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-5">
           {/* Progress dots */}
           <div className="flex items-center justify-center gap-2">
             {STEPS.map((s, idx) => (

@@ -46,6 +46,182 @@
   overflow: hidden;
 }
 
+/* Universal viewport-safe modal framing across portrait, landscape, tablet, desktop & APK */
+.ep-modal-backdrop {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile-landscape-force .ep-modal-backdrop {
+  padding-top: max(0.5rem, env(safe-area-inset-right));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, env(safe-area-inset-left));
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+}
+
+.ep-modal-panel {
+  max-height: 100%;
+  width: 100%;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Compact popup spacing on short screens (mobile landscape & forced-landscape APK) */
+@media (max-height: 540px) {
+  .ep-modal-header {
+    padding: 0.6rem 0.9rem !important;
+  }
+  .ep-modal-body {
+    padding: 0.7rem 0.9rem !important;
+    gap: 0.55rem !important;
+  }
+  .ep-modal-body > * + * {
+    margin-top: 0.55rem !important;
+  }
+  .ep-compact-tile {
+    padding: 0.45rem 0.65rem !important;
+  }
+  .ep-compact-btn {
+    min-height: 36px !important;
+    padding-top: 0.4rem !important;
+    padding-bottom: 0.4rem !important;
+  }
+}
+
+.mobile-landscape-force .ep-modal-header {
+  padding: 0.55rem 0.9rem !important;
+}
+.mobile-landscape-force .ep-modal-body {
+  padding: 0.65rem 0.9rem !important;
+}
+.mobile-landscape-force .ep-modal-body > * + * {
+  margin-top: 0.5rem !important;
+}
+.mobile-landscape-force .ep-compact-tile {
+  padding: 0.45rem 0.65rem !important;
+}
+.mobile-landscape-force .ep-compact-btn {
+  min-height: 36px !important;
+  padding-top: 0.4rem !important;
+  padding-bottom: 0.4rem !important;
+}
+
+/* Pool board responsive sizing: maximize oval felt & slim down buttons on short/landscape screens */
+.ep-board-root {
+  padding-top: max(0.35rem, env(safe-area-inset-top));
+  padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.mobile-landscape-force .ep-board-root {
+  padding-top: max(0.35rem, env(safe-area-inset-right));
+  padding-bottom: max(0.4rem, env(safe-area-inset-left));
+  padding-left: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.ep-dock-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ep-dock-btn {
+  min-height: 36px;
+  padding: 0.35rem 0.95rem;
+  font-size: 0.72rem;
+}
+
+@media (min-width: 640px) and (min-height: 541px) {
+  .ep-dock-btn {
+    min-height: 40px;
+    padding: 0.4rem 1.15rem;
+    font-size: 0.8rem;
+  }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .ep-dock-rows {
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 0.4rem !important;
+  }
+  .ep-dock-btn {
+    min-height: 32px !important;
+    padding: 0.25rem 0.75rem !important;
+    font-size: 0.68rem !important;
+  }
+  .ep-rail-outer {
+    padding: 10px !important;
+  }
+  .ep-rail-inner {
+    padding: 3px !important;
+  }
+  .ep-seat-btn {
+    width: 66px !important;
+  }
+  .ep-seat-avatar {
+    width: 32px !important;
+    height: 32px !important;
+  }
+  .ep-pot-badge {
+    padding: 0.15rem 0.75rem !important;
+  }
+  .ep-pot-text {
+    font-size: 0.72rem !important;
+  }
+  .ep-timer-ring {
+    width: 68px !important;
+    height: 68px !important;
+  }
+  .ep-timer-num {
+    font-size: 1.35rem !important;
+  }
+}
+
+.mobile-landscape-force .ep-dock-rows {
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  gap: 0.4rem !important;
+}
+.mobile-landscape-force .ep-dock-btn {
+  min-height: 32px !important;
+  padding: 0.25rem 0.75rem !important;
+  font-size: 0.68rem !important;
+}
+.mobile-landscape-force .ep-rail-outer {
+  padding: 10px !important;
+}
+.mobile-landscape-force .ep-rail-inner {
+  padding: 3px !important;
+}
+.mobile-landscape-force .ep-seat-btn {
+  width: 66px !important;
+}
+.mobile-landscape-force .ep-seat-avatar {
+  width: 32px !important;
+  height: 32px !important;
+}
+.mobile-landscape-force .ep-pot-badge {
+  padding: 0.15rem 0.75rem !important;
+}
+.mobile-landscape-force .ep-pot-text {
+  font-size: 0.72rem !important;
+}
+.mobile-landscape-force .ep-timer-ring {
+  width: 68px !important;
+  height: 68px !important;
+}
+.mobile-landscape-force .ep-timer-num {
+  font-size: 1.35rem !important;
+}
+
 @keyframes winnerPop {
   0% {
     opacity: 0;

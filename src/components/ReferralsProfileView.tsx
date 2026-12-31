@@ -1038,13 +1038,13 @@ export function ProfileView({
       {/* Privacy & Policy Modal */}
       {showPolicyModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-label="Privacy and Policy"
         >
-          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-[#0E1118] border border-[#C5912C]/60 rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xl">
-            <div className="flex items-center justify-between gap-3 sticky top-0 bg-[#0E1118] pb-2 border-b border-slate-800">
+          <div className="ep-modal-panel w-full max-w-2xl max-h-full overflow-y-auto bg-[#0E1118] border border-[#C5912C]/60 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 sm:space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 sticky top-0 bg-[#0E1118] pb-2 border-b border-slate-800 z-10">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-sky-400" />
                 <h3 className="text-base font-extrabold text-white">Privacy &amp; Policy</h3>

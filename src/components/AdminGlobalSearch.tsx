@@ -431,11 +431,11 @@ export function AdminGlobalSearch({
       {/* Top-Middle Search Modal */}
       {open && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-start justify-center pt-6 sm:pt-14 px-2.5 sm:px-4 pb-3 overflow-y-auto"
           onClick={() => setOpen(false)}
         >
           <div
-            className="w-full max-w-xl rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden"
+            className="ep-modal-panel w-full max-w-xl max-h-full overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-3 border-b border-slate-800 flex items-center gap-2.5">

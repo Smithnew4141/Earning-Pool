@@ -82,6 +82,18 @@ export function hasGoogleOAuthClientId(): boolean {
   return OAUTH_CLIENT_ID.length > 10 && OAUTH_CLIENT_ID.includes('.apps.googleusercontent.com');
 }
 
+/**
+ * Google Identity Services (One Tap / inline renderButton) requires every
+ * serving origin (e.g. https://bulkchat.store, preview URL, APK localhost)
+ * to be explicitly registered under Authorized JavaScript origins in Google
+ * Cloud Console; otherwise Google displays "Error 400: origin_mismatch".
+ * Keep it opt-in so default sign-in uses Firebase Auth popup reliably everywhere.
+ */
+export function isGoogleOneTapEnabled(): boolean {
+  const flag = String(import.meta.env.VITE_ENABLE_GOOGLE_ONE_TAP || '').trim().toLowerCase();
+  return flag === 'true' && hasGoogleOAuthClientId();
+}
+
 function loadGoogleIdentityScript(): Promise<boolean> {
   if (typeof window === 'undefined' || !hasGoogleOAuthClientId()) {
     return Promise.resolve(false);

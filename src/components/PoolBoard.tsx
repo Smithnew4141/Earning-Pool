@@ -1282,7 +1282,7 @@ export function PoolBoard({
 
   return (
     <div
-      className="relative w-full h-full min-h-0 flex flex-col items-center justify-center pt-2 sm:pt-3 pb-28 sm:pb-32 md:pb-36 overflow-hidden select-none"
+      className="ep-board-root relative w-full h-full min-h-0 flex flex-col items-center justify-between gap-1 overflow-hidden select-none"
       style={{
         paddingLeft: `${appearance.boardOuterMarginPx}px`,
         paddingRight: `${appearance.boardOuterMarginPx}px`,
@@ -1291,29 +1291,41 @@ export function PoolBoard({
         backgroundSize: '100% 100%, 20px 20px',
       }}
     >
-      {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — FULL CLEARANCE ABOVE STACKED BUTTON ROWS */}
-      <div className="relative w-full max-w-[1160px] h-full max-h-[540px] mx-auto my-auto">
+      {/* Dedicated non-overlapping top status strip for Demo Mode */}
+      {!hasPlayableRealFunds && (
+        <div
+          className="shrink-0 w-full flex items-center justify-center pt-0.5 pr-14 sm:pr-0 pointer-events-none select-none"
+          style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95)' }}
+        >
+          <span className="whitespace-nowrap truncate text-[9px] sm:text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-200/90">
+            Demo Playing · Deposit to Join
+          </span>
+        </div>
+      )}
+
+      {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — DOMINATES VIEWPORT ABOVE COMPACT DOCK */}
+      <div className="relative flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto">
         {/* Soft Under-Table Ambient Shadow & Glow */}
         <div
-          className="absolute inset-x-[9%] inset-y-[12%] rounded-[999px] blur-2xl opacity-55 pointer-events-none"
+          className="absolute inset-x-[9%] inset-y-[11%] rounded-[999px] blur-2xl opacity-50 pointer-events-none"
           style={{
             background: `radial-gradient(ellipse at 50% 55%, ${feltStyle.outerGlow}, rgba(0,0,0,0.95) 75%)`,
           }}
         />
 
-        {/* Thick Walnut & Gleaming Gold Oval Rail (Admin-adjustable thickness) */}
+        {/* Thick Walnut & Gleaming Gold Oval Rail (Admin-adjustable thickness, auto-clamped in mobile landscape) */}
         <div
-          className="absolute inset-x-[7%] sm:inset-x-[8%] inset-y-[9%] sm:inset-y-[10%] rounded-[999px] shadow-[0_26px_70px_rgba(0,0,0,0.94)]"
+          className="ep-rail-outer absolute inset-x-[6%] sm:inset-x-[8%] inset-y-[8%] sm:inset-y-[9%] rounded-[999px] shadow-[0_22px_58px_rgba(0,0,0,0.92)]"
           style={{
             padding: `${appearance.outerRailPaddingPx}px`,
             background: railStyle.railGradient,
             boxShadow:
-              '0 24px 66px rgba(0,0,0,0.95), inset 0 2px 8px rgba(255,220,140,0.48), inset 0 -6px 14px rgba(0,0,0,0.85)',
+              '0 22px 58px rgba(0,0,0,0.94), inset 0 2px 8px rgba(255,220,140,0.48), inset 0 -6px 14px rgba(0,0,0,0.85)',
           }}
         >
           {/* Thick Inner Brushed Gold Bezel */}
           <div
-            className="w-full h-full rounded-[999px]"
+            className="ep-rail-inner w-full h-full rounded-[999px]"
             style={{
               padding: `${appearance.innerBezelPaddingPx}px`,
               background: railStyle.bezelGradient,
@@ -1393,7 +1405,7 @@ export function PoolBoard({
                       Earning Pool
                     </span>
                     <div
-                      className={`absolute w-[76px] h-[76px] sm:w-[118px] sm:h-[118px] md:w-[132px] md:h-[132px] rounded-full flex items-center justify-center backdrop-blur-sm transition-transform ${
+                      className={`ep-timer-ring absolute w-[74px] h-[74px] sm:w-[112px] sm:h-[112px] md:w-[128px] md:h-[128px] rounded-full flex items-center justify-center backdrop-blur-sm transition-transform ${
                         isUrgent ? 'animate-pulse scale-105' : ''
                       }`}
                       style={{
@@ -1430,7 +1442,7 @@ export function PoolBoard({
                       </svg>
                       <div className="relative flex flex-col items-center justify-center leading-none">
                         <span
-                          className={`font-mono font-black tabular-nums text-2xl sm:text-4xl md:text-5xl drop-shadow ${
+                          className={`ep-timer-num font-mono font-black tabular-nums text-2xl sm:text-4xl md:text-5xl drop-shadow ${
                             isUrgent
                               ? 'text-rose-300'
                               : showDrawTimer
@@ -1452,25 +1464,15 @@ export function PoolBoard({
           </div>
         </div>
 
-        {/* Subtle borderless Demo Mode indicator when user has no real balance */}
-        {!hasPlayableRealFunds && (
+        {/* TOP-CENTER TOTAL POT PLACARD — STRADDLING THE UPPER RAIL CLEANLY */}
+        <div className="absolute top-[8.5%] sm:top-[9.5%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none">
           <div
-            className="absolute top-[2%] sm:top-[3%] left-1/2 -translate-x-1/2 z-20 pointer-events-none select-none whitespace-nowrap text-[10px] sm:text-xs font-extrabold uppercase tracking-[0.2em] text-amber-200/80"
-            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95)' }}
-          >
-            Demo Playing · Deposit to Join
-          </div>
-        )}
-
-        {/* TOP-CENTER TOTAL POT PLACARD — STRADDLING THE UPPER RAIL */}
-        <div className="absolute top-[10%] sm:top-[11%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none">
-          <div
-            className="px-3.5 sm:px-6 py-1 sm:py-1.5 rounded-full border-2 border-[#E6B84C] flex items-center gap-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)]"
+            className="ep-pot-badge px-3.5 sm:px-5 py-0.5 sm:py-1 rounded-full border-2 border-[#E6B84C] flex items-center gap-2 shadow-[0_6px_18px_rgba(0,0,0,0.85)]"
             style={{
               background: 'linear-gradient(180deg, #1F2620 0%, #0C100E 100%)',
             }}
           >
-            <span className="text-[11px] sm:text-lg font-mono font-extrabold tabular-nums text-[#FFF7DC] whitespace-nowrap">
+            <span className="ep-pot-text text-[11px] sm:text-base font-mono font-extrabold tabular-nums text-[#FFF7DC] whitespace-nowrap">
               {formatMinor(livePotMinor, currency, false)}
             </span>
           </div>
@@ -1583,7 +1585,7 @@ export function PoolBoard({
                   }
                 }}
                 disabled={busy !== null || (!isOpen && !isMe) || (isOpen && isSeated && !usingDemoTable)}
-                className={`absolute ${slot.posClass} z-20 w-[72px] sm:w-[100px] md:w-[116px] flex flex-col items-center transition-transform active:scale-95 ${
+                className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[68px] sm:w-[96px] md:w-[112px] flex flex-col items-center transition-transform active:scale-95 ${
                   isOpen && (!isSeated || usingDemoTable) ? 'cursor-pointer' : 'cursor-default'
                 }`}
               >
@@ -1602,7 +1604,7 @@ export function PoolBoard({
                 )}
 
                 <div
-                  className={`relative z-10 w-9 h-9 sm:w-12 sm:h-12 md:w-14 md:h-14 rounded-full p-[2px] sm:p-[2.5px] transition-all ${
+                  className={`ep-seat-avatar relative z-10 w-8 h-8 sm:w-11 sm:h-11 md:w-13 md:h-13 rounded-full p-[2px] sm:p-[2.5px] transition-all ${
                     isWinner || isLit
                       ? 'bg-gradient-to-b from-[#FEF08A] via-[#FACC15] to-[#CA8A04] scale-110 shadow-[0_0_24px_rgba(250,204,21,0.95)]'
                       : isMe
@@ -1665,15 +1667,12 @@ export function PoolBoard({
         })()}
       </div>
 
-      {/* 2 COMPACT STACKED ROWS OF INDEPENDENT BUTTONS WITH BOLD BORDERS & ADMIN-ADJUSTABLE GAPS */}
-      <div
-        className="fixed left-1/2 -translate-x-1/2 z-40 flex flex-col items-center w-full max-w-[99vw] sm:max-w-fit px-1.5 sm:px-0 pb-[env(safe-area-inset-bottom)]"
-        style={{ bottom: `${appearance.bottomSafeMarginPx}px` }}
-      >
+      {/* SLEEK RESPONSIVE CONTROL DOCK — SINGLE ROW IN LANDSCAPE, COMPACT 2 ROWS IN PORTRAIT */}
+      <div className="relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-1 pb-0.5">
         {/* Table / Slab Selector Popover */}
         {showTablePicker && (
-          <div className="mb-2 w-[290px] sm:w-[370px] max-w-[94vw] bg-[#0F1016]/96 backdrop-blur-md border-2 border-[#C5912C]/80 rounded-2xl p-3.5 shadow-2xl space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(92vw,370px)] max-h-[220px] overflow-y-auto bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/80 rounded-2xl p-3 shadow-2xl space-y-2">
+            <div className="flex items-center justify-between sticky top-0 bg-[#0F1016]/96 pb-1">
               <span className="text-[11px] font-bold text-[#FDE08D] uppercase tracking-wider">
                 {showTablePicker === 'table'
                   ? `Table #${currentTableNumber} · Select Table`
@@ -1691,7 +1690,7 @@ export function PoolBoard({
 
             {showTablePicker === 'table' ? (
               <div className="space-y-2">
-                <div className="text-xs text-slate-300 bg-[#141620] border-2 border-slate-700 rounded-xl p-2.5 flex items-center justify-between">
+                <div className="text-xs text-slate-300 bg-[#141620] border border-slate-700 rounded-xl p-2 flex items-center justify-between">
                   <span>Current Table</span>
                   <span className="font-mono font-bold text-[#FDE08D]">
                     #{currentTableNumber} · {activeRoom?.seatCount ?? 0}/{POOL_SEATS} Seats
@@ -1700,14 +1699,14 @@ export function PoolBoard({
                 <button
                   type="button"
                   onClick={() => void handleNextTable(false)}
-                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-200 text-white text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-200/80 text-white text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>Jump to Next Table (#{currentTableNumber + 1})</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-[210px] overflow-y-auto no-scrollbar">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
                 {currencySlabs
                   .filter((s) => s.enabled)
                   .map((slab, idx) => {
@@ -1724,14 +1723,14 @@ export function PoolBoard({
                           setSpotlightSeat(null);
                           setShowTablePicker(null);
                         }}
-                        className={`py-2 px-1.5 rounded-xl border-[3px] text-center transition-all cursor-pointer active:scale-95 hover:brightness-110 shadow-md ${colorClass} ${
-                          active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#0F1016] scale-[1.03] font-black' : ''
+                        className={`py-1.5 px-1.5 rounded-xl border-2 text-center transition-all cursor-pointer active:scale-95 hover:brightness-110 shadow-md ${colorClass} ${
+                          active ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0F1016] scale-[1.03] font-black' : ''
                         }`}
                       >
                         <div className="text-[10px] font-black tracking-wide leading-none drop-shadow-sm">
                           S{slab.slabNumber}
                         </div>
-                        <div className="text-[11px] font-mono font-black tabular-nums mt-1 leading-none truncate drop-shadow-sm">
+                        <div className="text-[11px] font-mono font-black tabular-nums mt-0.5 leading-none truncate drop-shadow-sm">
                           {formatMinor(slab.stakeMinor, currency, false).replace(/\.00$/, '')}
                         </div>
                       </button>
@@ -1742,17 +1741,9 @@ export function PoolBoard({
           </div>
         )}
 
-        {/* 2 COMPACT STACKED ROWS (Row 1: Add to Pool · Next | Row 2: Slab · Table # · PLAY) — NO BORDERS */}
-        <div
-          className="flex flex-col items-center"
-          style={{ gap: `${appearance.buttonRowGapPx}px` }}
-        >
-          {/* Row 1: Add to Pool / Pool Balance + Next */}
-          <div
-            className="flex flex-nowrap items-center justify-center"
-            style={{ gap: `${appearance.buttonGapPx}px` }}
-          >
-            {/* Add to Pool / Pool Balance Button — borderless */}
+        <div className="ep-dock-rows max-w-full overflow-x-auto no-scrollbar py-0.5">
+          {/* Group 1: Add to Pool / Pool Balance + Next */}
+          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1762,43 +1753,38 @@ export function PoolBoard({
                 setShowAddToPoolModal(true);
               }}
               aria-label={effectivePoolBalanceMinor > 0 ? 'Pool Balance' : 'Add to Pool'}
-              className={`shrink-0 min-h-[40px] sm:min-h-[44px] md:min-h-[48px] px-5 sm:px-6.5 py-1.5 rounded-full border-0 outline-none font-black text-xs sm:text-sm md:text-[15px] tracking-wide flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-all active:scale-95 hover:brightness-110 ${
+              className={`ep-dock-btn shrink-0 rounded-full border-0 outline-none font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95 hover:brightness-110 ${
                 effectivePoolBalanceMinor > 0
-                  ? 'bg-gradient-to-b from-emerald-500 via-emerald-600 to-teal-700 text-white font-mono tabular-nums shadow-[0_6px_22px_rgba(16,185,129,0.5)]'
-                  : 'bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] text-slate-950 shadow-[0_6px_22px_rgba(234,179,8,0.5)]'
+                  ? 'bg-gradient-to-b from-emerald-500 to-teal-700 text-white font-mono tabular-nums shadow-[0_3px_10px_rgba(16,185,129,0.35)]'
+                  : 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-[0_3px_10px_rgba(234,179,8,0.35)]'
               }`}
             >
               {effectivePoolBalanceMinor > 0 ? (
-                <span className="notranslate drop-shadow-sm" translate="no">
+                <span className="notranslate" translate="no">
                   {formatMinor(effectivePoolBalanceMinor, currency, false)}
                 </span>
               ) : (
                 <>
-                  <Plus className="w-4 h-4 shrink-0 stroke-[3]" />
+                  <Plus className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
                   <span>Add to Pool</span>
                 </>
               )}
             </button>
 
-            {/* Next Button — borderless */}
             <button
               type="button"
               onClick={() => void handleNextTable(false)}
               title={`Next Table (#${currentTableNumber + 1})`}
               aria-label="Next table"
-              className="shrink-0 min-h-[40px] sm:min-h-[44px] md:min-h-[48px] px-5 sm:px-6.5 py-1.5 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 via-blue-600 to-indigo-700 hover:brightness-110 text-white text-xs sm:text-sm md:text-[15px] font-black tracking-wide flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all shadow-[0_6px_22px_rgba(56,189,248,0.45)] active:scale-95"
+              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 to-indigo-700 hover:brightness-110 text-white font-extrabold tracking-wide flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(56,189,248,0.3)] active:scale-95"
             >
-              <span className="drop-shadow-sm">Next</span>
-              <ChevronRight className="w-4 h-4 sm:w-4.5 sm:h-4.5 shrink-0 stroke-[3]" />
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
             </button>
           </div>
 
-          {/* Row 2: Slab (Violet) + Table # (Orange) + PLAY (Gold) — borderless */}
-          <div
-            className="flex flex-nowrap items-center justify-center"
-            style={{ gap: `${Math.max(8, appearance.buttonGapPx - 2)}px` }}
-          >
-            {/* Slab Button — borderless */}
+          {/* Group 2: Slab + Table # + PLAY */}
+          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1806,13 +1792,12 @@ export function PoolBoard({
                 setShowTablePicker((v) => (v === 'slab' ? null : 'slab'));
               }}
               aria-label="Select slab"
-              className="shrink-0 min-h-[38px] sm:min-h-[42px] md:min-h-[46px] px-3.5 sm:px-5 py-1.5 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 via-purple-600 to-indigo-700 hover:brightness-110 text-xs sm:text-sm font-black text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-all shadow-[0_6px_20px_rgba(139,92,246,0.45)] active:scale-95"
+              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 to-indigo-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(139,92,246,0.3)] active:scale-95"
             >
-              <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-violet-100 shrink-0 stroke-[2.5]" />
-              <span className="drop-shadow-sm">Slab {selectedSlab?.slabNumber ?? selectedSlabNum}</span>
+              <Layers className="w-3 h-3 text-violet-100 shrink-0 stroke-[2.5]" />
+              <span>Slab {selectedSlab?.slabNumber ?? selectedSlabNum}</span>
             </button>
 
-            {/* Table Button — borderless */}
             <button
               type="button"
               onClick={() => {
@@ -1820,13 +1805,12 @@ export function PoolBoard({
                 setShowTablePicker((v) => (v === 'table' ? null : 'table'));
               }}
               aria-label="Table number"
-              className="shrink-0 min-h-[38px] sm:min-h-[42px] md:min-h-[46px] px-3.5 sm:px-5 py-1.5 rounded-full border-0 outline-none bg-gradient-to-b from-amber-500 via-orange-600 to-red-700 hover:brightness-110 text-xs sm:text-sm font-black text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-all shadow-[0_6px_20px_rgba(249,115,22,0.45)] active:scale-95"
+              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-amber-500 to-red-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(249,115,22,0.3)] active:scale-95"
             >
-              <Table2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-100 shrink-0 stroke-[2.5]" />
-              <span className="drop-shadow-sm">Table #{currentTableNumber}</span>
+              <Table2 className="w-3 h-3 text-amber-100 shrink-0 stroke-[2.5]" />
+              <span>Table #{currentTableNumber}</span>
             </button>
 
-            {/* Play Button — borderless (gold color unchanged) */}
             <button
               type="button"
               onClick={() => {
@@ -1862,175 +1846,182 @@ export function PoolBoard({
                 void handleJoin();
               }}
               disabled={busy === 'join' || (isSeated && isLockedOrSpinning) || (!isLockedOrSpinning && !canJoin && !isSeated && hasPlayableRealFunds)}
-              className="shrink-0 min-h-[38px] sm:min-h-[42px] md:min-h-[46px] px-4.5 sm:px-6.5 md:px-7.5 py-1.5 rounded-full border-0 outline-none text-xs sm:text-sm md:text-[15px] font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 shadow-[0_6px_24px_rgba(234,179,8,0.5)] flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 shadow-[0_3px_12px_rgba(234,179,8,0.38)] flex items-center justify-center gap-1 whitespace-nowrap"
             >
-              <Play className="w-3.5 h-3.5 md:w-4 md:h-4 fill-slate-950 shrink-0" />
+              <Play className="w-3 h-3 fill-slate-950 shrink-0" />
               <span>Play</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* ADD TO POOL TRANSFER POPUP MODAL (Main Balance <-> Pool Balance, Min $5 to Unlimited) */}
+      {/* ADD TO POOL TRANSFER POPUP MODAL — VIEWPORT-SAFE FOR PORTRAIT, LANDSCAPE & APK */}
       {showAddToPoolModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-label="Add to Pool Transfer"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddToPoolModal(false);
+          }}
         >
-          <div className="w-full max-w-sm bg-[#0F1118] border border-[#C5912C]/70 rounded-3xl p-5 shadow-[0_24px_80px_rgba(0,0,0,0.9)] space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-amber-500/15 border border-[#C5912C]/60 flex items-center justify-center">
-                  <ArrowDownUp className="w-4 h-4 text-[#FDE047]" />
+          <div className="ep-modal-panel w-full max-w-sm sm:max-w-md max-h-full flex flex-col bg-[#0F1118] border border-[#C5912C]/70 rounded-2xl sm:rounded-3xl shadow-[0_24px_80px_rgba(0,0,0,0.9)] overflow-hidden">
+            {/* Sticky Header */}
+            <div className="ep-modal-header shrink-0 flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/10">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-amber-500/15 border border-[#C5912C]/60 flex items-center justify-center shrink-0">
+                  <ArrowDownUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FDE047]" />
                 </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-white leading-tight">Add to Pool</h2>
-                  <p className="text-[11px] text-slate-400">Transfer between Main & Pool balance</p>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-extrabold text-white leading-tight truncate">Add to Pool</h2>
+                  <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">Transfer between Main &amp; Pool balance</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAddToPoolModal(false)}
-                className="p-1.5 rounded-full bg-slate-800/70 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                className="p-1.5 rounded-full bg-slate-800/70 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
                 aria-label="Close transfer modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Balance Comparison Cards */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-2xl bg-[#161923] border border-[#C5912C]/35 p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Main Balance
+            {/* Scrollable Body */}
+            <div className="ep-modal-body flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3 sm:space-y-4">
+              {/* Balance Comparison Cards */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="ep-compact-tile rounded-xl sm:rounded-2xl bg-[#161923] border border-[#C5912C]/35 p-2.5 sm:p-3">
+                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Main Balance
+                  </div>
+                  <div
+                    className="mt-0.5 text-sm sm:text-base font-mono font-black tabular-nums text-[#FDE08D] truncate notranslate"
+                    translate="no"
+                  >
+                    {formatMinor(effectiveMainBalanceMinor, currency, false)}
+                  </div>
                 </div>
-                <div
-                  className="mt-1 text-base font-mono font-black tabular-nums text-[#FDE08D] truncate notranslate"
-                  translate="no"
-                >
-                  {formatMinor(effectiveMainBalanceMinor, currency, false)}
+                <div className="ep-compact-tile rounded-xl sm:rounded-2xl bg-[#0A2218] border border-emerald-500/45 p-2.5 sm:p-3">
+                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-emerald-300/80">
+                    Pool Balance
+                  </div>
+                  <div
+                    className="mt-0.5 text-sm sm:text-base font-mono font-black tabular-nums text-emerald-300 truncate notranslate"
+                    translate="no"
+                  >
+                    {formatMinor(effectivePoolBalanceMinor, currency, false)}
+                  </div>
                 </div>
               </div>
-              <div className="rounded-2xl bg-[#0A2218] border border-emerald-500/45 p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300/80">
-                  Pool Balance
-                </div>
-                <div
-                  className="mt-1 text-base font-mono font-black tabular-nums text-emerald-300 truncate notranslate"
-                  translate="no"
-                >
-                  {formatMinor(effectivePoolBalanceMinor, currency, false)}
-                </div>
-              </div>
-            </div>
 
-            {/* Direction Toggle */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#08090D] border border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setTransferDir('toPool');
-                  setTransferAmountInput(String(minPoolTransferMajor));
-                }}
-                className={`py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                  transferDir === 'toPool'
-                    ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Main → Pool
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTransferDir('toMain');
-                  setTransferAmountInput(
-                    effectivePoolBalanceMinor > 0 ? String((effectivePoolBalanceMinor / 100).toFixed(2)).replace(/\.00$/, '') : '0'
-                  );
-                }}
-                className={`py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                  transferDir === 'toMain'
-                    ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Pool → Main
-              </button>
-            </div>
-
-            {/* Custom Amount Input */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <label className="font-semibold text-slate-300">
-                  {transferDir === 'toPool'
-                    ? `Amount (Min ${formatMinor(minPoolTransferMinor, currency, false)} · Unlimited)`
-                    : 'Amount to return to Main Balance'}
-                </label>
+              {/* Direction Toggle */}
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#08090D] border border-slate-800">
                 <button
                   type="button"
                   onClick={() => {
-                    const maxMinor = transferDir === 'toPool' ? effectiveMainBalanceMinor : effectivePoolBalanceMinor;
-                    setTransferAmountInput((maxMinor / 100).toFixed(2).replace(/\.00$/, ''));
+                    setTransferDir('toPool');
+                    setTransferAmountInput(String(minPoolTransferMajor));
                   }}
-                  className="text-[11px] font-bold text-[#FDE047] hover:underline cursor-pointer"
+                  className={`ep-compact-btn py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                    transferDir === 'toPool'
+                      ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
                 >
-                  Max
+                  Main → Pool
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferDir('toMain');
+                    setTransferAmountInput(
+                      effectivePoolBalanceMinor > 0 ? String((effectivePoolBalanceMinor / 100).toFixed(2)).replace(/\.00$/, '') : '0'
+                    );
+                  }}
+                  className={`ep-compact-btn py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                    transferDir === 'toMain'
+                      ? 'bg-emerald-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Pool → Main
                 </button>
               </div>
-              <input
-                type="number"
-                min={transferDir === 'toPool' ? minPoolTransferMajor : 0.01}
-                step="any"
-                value={transferAmountInput}
-                onChange={(e) => setTransferAmountInput(e.target.value)}
-                placeholder={transferDir === 'toPool' ? `Min ${minPoolTransferMajor}` : 'Amount'}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-[#07080C] border border-slate-700 focus:border-[#EAB308] text-base font-mono font-bold text-white outline-none"
-              />
-              {transferDir === 'toPool' && (
-                <div className="grid grid-cols-5 gap-1.5">
-                  {quickTransferAmounts.map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setTransferAmountInput(String(amt))}
-                      className="py-1.5 rounded-xl bg-[#181B25] hover:bg-[#242838] border border-[#C5912C]/35 text-[11px] font-mono font-bold text-slate-100 cursor-pointer"
-                    >
-                      {amt}
-                    </button>
-                  ))}
+
+              {/* Custom Amount Input */}
+              <div className="space-y-1.5 sm:space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px]">
+                  <label className="font-semibold text-slate-300 truncate">
+                    {transferDir === 'toPool'
+                      ? `Amount (Min ${formatMinor(minPoolTransferMinor, currency, false)} · Unlimited)`
+                      : 'Amount to return to Main Balance'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const maxMinor = transferDir === 'toPool' ? effectiveMainBalanceMinor : effectivePoolBalanceMinor;
+                      setTransferAmountInput((maxMinor / 100).toFixed(2).replace(/\.00$/, ''));
+                    }}
+                    className="text-[11px] font-bold text-[#FDE047] hover:underline cursor-pointer shrink-0"
+                  >
+                    Max
+                  </button>
                 </div>
+                <input
+                  type="number"
+                  min={transferDir === 'toPool' ? minPoolTransferMajor : 0.01}
+                  step="any"
+                  value={transferAmountInput}
+                  onChange={(e) => setTransferAmountInput(e.target.value)}
+                  placeholder={transferDir === 'toPool' ? `Min ${minPoolTransferMajor}` : 'Amount'}
+                  className="ep-compact-btn w-full px-3 py-2 rounded-xl sm:rounded-2xl bg-[#07080C] border border-slate-700 focus:border-[#EAB308] text-sm sm:text-base font-mono font-bold text-white outline-none"
+                />
+                {transferDir === 'toPool' && (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {quickTransferAmounts.map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setTransferAmountInput(String(amt))}
+                        className="py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-[#181B25] hover:bg-[#242838] border border-[#C5912C]/35 text-[11px] font-mono font-bold text-slate-100 cursor-pointer"
+                      >
+                        {amt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Submit Transfer or Deposit Prompt */}
+              {!hasPlayableRealFunds && transferDir === 'toPool' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddToPoolModal(false);
+                    onGoToDeposit?.();
+                  }}
+                  className="ep-compact-btn w-full py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wide cursor-pointer active:scale-[0.98] transition-all shadow-lg bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 border-0"
+                >
+                  Deposit Real Funds to Play
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleExecutePoolTransfer(transferDir, Number(transferAmountInput))}
+                  className={`ep-compact-btn w-full py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wide cursor-pointer active:scale-[0.98] transition-all shadow-lg ${
+                    transferDir === 'toPool'
+                      ? 'bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] text-slate-950 border border-[#FEF08A]'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-300'
+                  }`}
+                >
+                  {transferDir === 'toPool'
+                    ? 'Transfer to Pool'
+                    : 'Transfer to Main Balance'}
+                </button>
               )}
             </div>
-
-            {/* Submit Transfer or Deposit Prompt */}
-            {!hasPlayableRealFunds && transferDir === 'toPool' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddToPoolModal(false);
-                  onGoToDeposit?.();
-                }}
-                className="w-full py-3 rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wide cursor-pointer active:scale-[0.98] transition-all shadow-lg bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 border-0"
-              >
-                Deposit Real Funds to Play
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleExecutePoolTransfer(transferDir, Number(transferAmountInput))}
-                className={`w-full py-3 rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wide cursor-pointer active:scale-[0.98] transition-all shadow-lg ${
-                  transferDir === 'toPool'
-                    ? 'bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] text-slate-950 border border-[#FEF08A]'
-                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-emerald-300'
-                }`}
-              >
-                {transferDir === 'toPool'
-                  ? 'Transfer to Pool'
-                  : 'Transfer to Main Balance'}
-              </button>
-            )}
           </div>
         </div>
       )}

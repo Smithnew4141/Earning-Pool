@@ -236,11 +236,11 @@ export function WinnersView({
 
       {verifiedDraw && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-6"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-6 overflow-y-auto"
           onClick={() => setVerifiedDraw(null)}
         >
           <div
-            className="w-full sm:max-w-xl bg-[#111216] border border-[#C5912C]/60 rounded-t-3xl sm:rounded-3xl p-6 space-y-4 shadow-2xl"
+            className="ep-modal-panel w-full sm:max-w-xl max-h-full overflow-y-auto bg-[#111216] border border-[#C5912C]/60 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">

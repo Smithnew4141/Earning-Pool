@@ -697,8 +697,8 @@ export function AdminP2PPanel({
 
       {/* Moderator Dispute Evidence Modal (Top-Middle!) */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="ep-modal-panel bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-full overflow-y-auto p-4 sm:p-5 space-y-3 sm:space-y-4 shadow-2xl">
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-base font-bold text-white">Order Evidence: {selectedOrder.orderId}</h3>
@@ -766,8 +766,8 @@ export function AdminP2PPanel({
       )}
       {/* KYC Document Verification Review Modal (Top-Middle!) */}
       {kycModalUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="ep-modal-panel bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-full overflow-y-auto p-4 sm:p-5 space-y-3 sm:space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">

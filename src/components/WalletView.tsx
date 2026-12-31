@@ -2143,11 +2143,11 @@ export function WalletView({
 
       {qrModalOpen && (safeCustomQrUrl || depositAddress) && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           onClick={() => setQrModalOpen(false)}
         >
           <div
-            className="bg-[#0F1014] border border-[#C5912C]/55 rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
+            className="ep-modal-panel bg-[#0F1014] border border-[#C5912C]/55 rounded-2xl sm:rounded-3xl p-4 sm:p-5 max-w-sm w-full max-h-full overflow-y-auto space-y-3 sm:space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">

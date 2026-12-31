@@ -116,20 +116,20 @@ export function MediaPermissionModal({ open, onComplete }: MediaPermissionModalP
       role="dialog"
       aria-modal="true"
       aria-label="Camera and Microphone Access"
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      className="ep-modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/75 backdrop-blur-sm"
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#C5912C]/50 bg-[#0D0B12] text-slate-100 shadow-2xl overflow-hidden">
-        <div className="px-6 pt-6 pb-4 border-b border-slate-800/80 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-[#FDE047] shrink-0">
+      <div className="ep-modal-panel w-full max-w-md max-h-full flex flex-col rounded-2xl border border-[#C5912C]/50 bg-[#0D0B12] text-slate-100 shadow-2xl overflow-hidden">
+        <div className="ep-modal-header shrink-0 px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-slate-800/80 flex items-center gap-3">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-[#FDE047] shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-base font-extrabold text-white">Enable Camera &amp; Microphone</h2>
-            <p className="text-xs text-slate-400">Quick verification before you start playing</p>
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-extrabold text-white truncate">Enable Camera &amp; Microphone</h2>
+            <p className="text-[11px] sm:text-xs text-slate-400">Quick verification before you start playing</p>
           </div>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="ep-modal-body flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-3 sm:space-y-4">
           <p className="text-xs leading-relaxed text-slate-300">
             Allow access to your device&apos;s Camera and Microphone for fair-play verification and voice features.
             Hardware streams are released immediately after permission is confirmed.

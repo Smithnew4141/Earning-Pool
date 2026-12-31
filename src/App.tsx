@@ -1107,7 +1107,7 @@ function PlatformShell() {
             type="button"
             onClick={revealHeader}
             aria-label="Show menu"
-            className="fixed top-1.5 right-2 sm:top-2.5 sm:right-3 z-50 flex items-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-[#0D0B12]/90 hover:bg-[#16131E] border border-[#C5912C]/50 text-[10px] sm:text-[11px] font-bold text-[#FDE08D] backdrop-blur-md shadow-lg transition-opacity cursor-pointer"
+            className="fixed top-[max(0.35rem,env(safe-area-inset-top))] right-[max(0.5rem,env(safe-area-inset-right))] z-50 flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0D0B12]/90 hover:bg-[#16131E] border border-[#C5912C]/50 text-[10px] sm:text-[11px] font-bold text-[#FDE08D] backdrop-blur-md shadow-lg transition-opacity cursor-pointer"
           >
             <span>Menu</span>
             <ChevronDown className="w-3 h-3" />
@@ -1129,40 +1129,40 @@ function PlatformShell() {
             : 'translate-y-0 opacity-100'
         }`}
       >
-        <div className="w-full h-full px-3 sm:px-6 flex items-center justify-between gap-3">
+        <div className="w-full h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setUserTab('pools')}
-            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+            className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
           >
             <Crown className="w-4 h-4 sm:w-5 sm:h-5 text-[#EAB308] shrink-0" />
-            <span className="notranslate" translate="no">Earning Pool</span>
+            <span className="notranslate hidden sm:inline" translate="no">Earning Pool</span>
           </button>
 
-          <nav className="flex items-center gap-2 shrink-0" aria-label="Main navigation">
+          <nav className="flex items-center gap-1.5 sm:gap-2 shrink-0" aria-label="Main navigation">
             <button
               type="button"
               onClick={() => setUserTab('pools')}
-              className={`min-h-[34px] px-3.5 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 isBoard
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
+              <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
               <span>Play</span>
             </button>
 
             <button
               type="button"
               onClick={() => setUserTab('p2p')}
-              className={`min-h-[34px] px-3 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 userTab === 'p2p'
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <ArrowLeftRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>P2P</span>
             </button>
 
@@ -1175,13 +1175,13 @@ function PlatformShell() {
                   setUserTab('profile');
                 }
               }}
-              className={`min-h-[34px] px-3.5 sm:px-4 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 !isBoard && userTab !== 'p2p'
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <UserCircle2 className="w-4 h-4" />
+              <UserCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Profile</span>
             </button>
 
@@ -1195,7 +1195,7 @@ function PlatformShell() {
               }}
               title={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
               aria-label={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
-              className="min-h-[34px] w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+              className="min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
             >
               {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
             </button>
@@ -1205,7 +1205,7 @@ function PlatformShell() {
               onClick={toggleFullscreen}
               title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
               aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-              className="min-h-[34px] w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+              className="min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
@@ -1249,7 +1249,7 @@ function PlatformShell() {
         </main>
       ) : (
         <main className="flex-1 w-full min-h-0 overflow-y-auto bg-[#07060A]">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-16 sm:pt-20 pb-12 space-y-5">
+          <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-14 sm:pt-20 pb-20 sm:pb-12 space-y-4 sm:space-y-5 overflow-x-hidden">
             {fbUser && !isAccountVerified && fbUser.email && (
               <div className="bg-amber-950/60 border border-amber-500/45 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
                 <div className="space-y-0.5 max-w-xl">
@@ -1418,7 +1418,7 @@ function PlatformShell() {
               <div
                 role="dialog"
                 aria-label="Customer Service Live Chat"
-                className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-2rem),400px)] h-[min(72dvh,560px)]"
+                className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-1.5rem),400px)] h-[min(calc(100dvh-6.5rem),540px)]"
               >
                 <Suspense fallback={<div className="h-full rounded-2xl bg-[#0D0B12] border border-slate-800 flex items-center justify-center text-xs text-slate-400">Loading chat...</div>}>
                 <UserLiveChatView

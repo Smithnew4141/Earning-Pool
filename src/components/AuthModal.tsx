@@ -31,7 +31,7 @@ import { auth } from '../lib/firebase';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
   cancelGoogleInAppOverlay,
-  hasGoogleOAuthClientId,
+  isGoogleOneTapEnabled,
   promptGoogleInAppOverlay,
   renderGoogleInAppButton,
 } from '../lib/googleIdentity';
@@ -141,7 +141,8 @@ function mapFirebasePhoneError(err: unknown): string {
 
 function mapFirebaseGoogleError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/unauthorized-domain') {
+  const rawMsg = err instanceof Error ? err.message : '';
+  if (code === 'auth/unauthorized-domain' || /origin_mismatch/i.test(rawMsg)) {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
     return `Google Sign-In is blocked on "${host}" because it is not listed under Firebase Console → Authentication → Settings → Authorized domains.`;
   }
@@ -157,7 +158,7 @@ function mapFirebaseGoogleError(err: unknown): string {
   if (code === 'auth/network-request-failed') {
     return 'Network error while connecting to Google. Check your connection and try again.';
   }
-  return err instanceof Error ? err.message : 'Google sign-in failed.';
+  return rawMsg || 'Google sign-in failed.';
 }
 
 export function AuthModal({
@@ -752,7 +753,7 @@ export function AuthModal({
   };
 
   useEffect(() => {
-    if (!open || view !== 'entry' || resetStep !== 'none' || !hasGoogleOAuthClientId()) {
+    if (!open || view !== 'entry' || resetStep !== 'none' || !isGoogleOneTapEnabled()) {
       setGoogleBtnReady(false);
       cancelGoogleInAppOverlay();
       return;
@@ -806,10 +807,10 @@ export function AuthModal({
     <div
       className={
         isDashboard
-          ? 'min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-8 relative overflow-y-auto'
+          ? 'min-h-[100dvh] w-full flex flex-col items-center justify-center px-3 sm:px-4 py-4 sm:py-8 relative overflow-y-auto'
           : align === 'top'
-          ? 'fixed inset-0 z-50 flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto bg-black/80 backdrop-blur-sm'
-          : 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm'
+          ? 'ep-modal-backdrop fixed inset-0 z-50 flex items-start justify-center pt-6 sm:pt-14 px-2.5 sm:px-4 pb-3 overflow-y-auto bg-black/80 backdrop-blur-sm'
+          : 'ep-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/80 backdrop-blur-sm'
       }
       style={
         isDashboard
@@ -854,9 +855,9 @@ export function AuthModal({
         </div>
       )}
 
-      <div className="relative w-full max-w-md rounded-3xl bg-[#0F1014]/95 border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
+      <div className="ep-modal-panel relative w-full max-w-md max-h-full flex flex-col rounded-2xl sm:rounded-3xl bg-[#0F1014]/95 border border-[#C5912C]/55 shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-white/10 bg-gradient-to-b from-[#171922] to-[#0F1014]">
+        <div className="ep-modal-header shrink-0 flex items-center justify-between px-4 sm:px-5 pt-3.5 sm:pt-5 pb-3 border-b border-white/10 bg-gradient-to-b from-[#171922] to-[#0F1014]">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-[#C5912C]/50 flex items-center justify-center shrink-0">
               {view === 'success' ? (
@@ -908,7 +909,7 @@ export function AuthModal({
           )}
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="ep-modal-body flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3 sm:space-y-4">
           {/* SUCCESS SCREEN */}
           {view === 'success' && (
             <div className="py-5 text-center space-y-4">
@@ -1471,13 +1472,13 @@ export function AuthModal({
                   </div>
 
                   <div className="space-y-2">
-                    {hasGoogleOAuthClientId() && (
+                    {isGoogleOneTapEnabled() && (
                       <div
                         ref={googleBtnContainerRef}
                         className={`w-full flex justify-center ${googleBtnReady ? 'min-h-[44px]' : 'hidden'}`}
                       />
                     )}
-                    {googleBtnReady ? (
+                    {isGoogleOneTapEnabled() && googleBtnReady ? (
                       <div className="text-center">
                         <button
                           type="button"
@@ -1493,9 +1494,27 @@ export function AuthModal({
                         type="button"
                         disabled={busy !== null}
                         onClick={() => void handleGoogleClick()}
-                        className="w-full min-h-[46px] rounded-xl bg-[#16171E] hover:bg-[#1E202B] border border-slate-700 text-sm font-bold text-white cursor-pointer disabled:opacity-50 transition-colors"
+                        className="w-full min-h-[44px] sm:min-h-[46px] px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-200 text-sm font-bold flex items-center justify-center gap-2.5 shadow-md cursor-pointer disabled:opacity-50 active:scale-[0.99] transition-all"
                       >
-                        {busy === 'google' ? 'Connecting Google...' : 'Continue with Google'}
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                          />
+                        </svg>
+                        <span>{busy === 'google' ? 'Connecting Google...' : 'Continue with Google'}</span>
                       </button>
                     )}
                   </div>

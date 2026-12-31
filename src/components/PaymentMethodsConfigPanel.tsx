@@ -620,11 +620,11 @@ export function PaymentMethodsConfigPanel({
 
       {previewQr && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto"
+          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           onClick={() => setPreviewQr(null)}
         >
           <div
-            className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-xs w-full space-y-3 shadow-2xl"
+            className="ep-modal-panel bg-slate-900 border border-slate-700 rounded-2xl p-4 sm:p-5 max-w-xs w-full max-h-full overflow-y-auto space-y-3 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">

@@ -1294,8 +1294,8 @@ export function P2PMarketplace({
 
       {/* Order Creation Modal */}
       {selectedAd && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-14 px-4 pb-4 overflow-y-auto">
-          <div className="w-full max-w-md rounded-2xl bg-[#0F1014] border border-[#C5912C]/55 p-5 space-y-4 shadow-2xl">
+        <div className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="ep-modal-panel w-full max-w-md max-h-full overflow-y-auto rounded-2xl bg-[#0F1014] border border-[#C5912C]/55 p-4 sm:p-5 space-y-3 sm:space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-base font-extrabold text-white">
