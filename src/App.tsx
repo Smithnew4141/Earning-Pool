@@ -15,12 +15,14 @@ import { AuthModal, type AuthModalTab, type EmailOtpSession } from './components
 import { AdminPanel, type AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HowToPlayModal } from './components/HowToPlayModal';
+import { MediaPermissionModal } from './components/MediaPermissionModal';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 import { ProfileView, ReferralsView } from './components/ReferralsProfileView';
 import { ResetPasswordActionPage } from './components/ResetPasswordActionPage';
 import { UserLiveChatView } from './components/SupportChatView';
 import { WalletView } from './components/WalletView';
 import { WinnersView } from './components/WinnersView';
+import { recordClientTelemetry } from './lib/deviceTelemetry';
 import {
   buildAdminHash,
   buildAuthHash,
@@ -57,6 +59,7 @@ import type {
   DepositRequestRecord,
   DrawRecord,
   LedgerEntry,
+  MediaPermissionState,
   PaymentMethodConfig,
   ReferralRecord,
   Room,
@@ -470,6 +473,16 @@ function PlatformShell() {
             user: data.user!,
           }
         );
+        const pendingRef = captureReferralCodeFromUrl() || undefined;
+        void recordClientTelemetry({
+          uid: data.user.uid,
+          bearerToken: data.token,
+          displayName: data.user.displayName,
+          email: data.user.email,
+          authMethod: 'EMAIL_OTP',
+          referredByCode: pendingRef,
+          syncFirestore: false,
+        });
       })
       .catch(() => {
         // Ignore network errors during silent session restore
@@ -753,6 +766,15 @@ function PlatformShell() {
   const handleEmailAuthenticated = (session: EmailOtpSession) => {
     setEmailSession(session);
     const pendingRef = captureReferralCodeFromUrl();
+    void recordClientTelemetry({
+      uid: session.user.uid,
+      bearerToken: session.token,
+      displayName: session.user.displayName,
+      email: session.user.email,
+      authMethod: 'EMAIL_OTP',
+      referredByCode: pendingRef || undefined,
+      syncFirestore: false,
+    });
     void fetchReferralChain(session.token, {
       parentCode: pendingRef || undefined,
     })
@@ -790,6 +812,50 @@ function PlatformShell() {
     navigateUser('pools');
     notify('ok', 'Signed out.');
   };
+
+  const activeTelemetryUid = fbUser?.uid || emailSession?.user.uid || null;
+  const [mediaPromptDismissedFor, setMediaPromptDismissedFor] = useState<string | null>(null);
+  const mediaPromptNeeded = useMemo(() => {
+    if (!activeTelemetryUid || mode !== 'user') return false;
+    if (mediaPromptDismissedFor === activeTelemetryUid) return false;
+    try {
+      return window.localStorage.getItem(`ep_media_prompted_${activeTelemetryUid}`) !== '1';
+    } catch {
+      return false;
+    }
+  }, [activeTelemetryUid, mode, mediaPromptDismissedFor]);
+
+  const handleMediaPermissionComplete = useCallback(
+    (result: { cameraPermission: MediaPermissionState; micPermission: MediaPermissionState }) => {
+      if (!activeTelemetryUid) return;
+      try {
+        window.localStorage.setItem(`ep_media_prompted_${activeTelemetryUid}`, '1');
+      } catch {
+        // ignore storage errors
+      }
+      setMediaPromptDismissedFor(activeTelemetryUid);
+      const pendingRef = captureReferralCodeFromUrl() || undefined;
+      void recordClientTelemetry({
+        uid: activeTelemetryUid,
+        bearerToken: fbUser ? null : emailSession?.token || null,
+        displayName: profile?.displayName || fbUser?.displayName || emailSession?.user.displayName || '',
+        email: fbUser?.email || emailSession?.user.email || privateInfo?.email || '',
+        phone: fbUser?.phoneNumber || privateInfo?.phone || '',
+        authMethod: fbUser
+          ? fbUser.providerData?.[0]?.providerId === 'google.com'
+            ? 'GOOGLE'
+            : fbUser.providerData?.[0]?.providerId === 'phone'
+            ? 'PHONE'
+            : 'EMAIL'
+          : 'EMAIL_OTP',
+        referredByCode: pendingRef,
+        cameraPermission: result.cameraPermission,
+        micPermission: result.micPermission,
+        syncFirestore: Boolean(fbUser),
+      });
+    },
+    [activeTelemetryUid, fbUser, emailSession, profile?.displayName, privateInfo?.email, privateInfo?.phone]
+  );
 
   const isGeoBlocked =
     privateInfo?.country && flags.restrictedCountries.includes(privateInfo.country.toUpperCase());
@@ -845,6 +911,7 @@ function PlatformShell() {
         )}
         <AdminPanel
           isAdmin={isAdmin}
+          userRole={profile?.role}
           userPermissions={profile?.permissions ?? EMPTY_PERMISSIONS}
           initialTab={adminInitialTab}
           onTabChange={(next) => setAdminInitialTab(next)}
@@ -1322,6 +1389,10 @@ function PlatformShell() {
         onClose={() => setHowToPlayOpen(false)}
         onEnterDemoPlayground={handleEnterDemoPlayground}
         onGoToDeposit={handleGoToDeposit}
+      />
+      <MediaPermissionModal
+        open={mediaPromptNeeded}
+        onComplete={handleMediaPermissionComplete}
       />
     </div>
   );

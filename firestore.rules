@@ -144,7 +144,13 @@ service cloud.firestore {
 
     function isValidSession(d) {
       return d.keys().hasAll(['sessionId', 'uid', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent', 'status', 'createdAt', 'lastSeenAt'])
-        && d.keys().hasOnly(['sessionId', 'uid', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent', 'status', 'createdAt', 'lastSeenAt'])
+        && d.keys().hasOnly([
+          'sessionId', 'uid', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent', 'status', 'createdAt', 'lastSeenAt',
+          'displayName', 'email', 'phone', 'authMethod', 'referredByCode',
+          'deviceName', 'deviceModel', 'osName', 'browserName', 'screenResolution', 'timezone',
+          'countryName', 'location', 'geoCoords', 'isp', 'macAddress',
+          'cameraPermission', 'micPermission'
+        ])
         && isValidId(d.sessionId)
         && isValidId(d.uid)
         && isStr(d.ipAddress, 64)
@@ -155,7 +161,25 @@ service cloud.firestore {
         && isStr(d.userAgent, 280)
         && d.status in ['ACTIVE', 'REVOKED']
         && isNonEmptyStr(d.createdAt, 64)
-        && isNonEmptyStr(d.lastSeenAt, 64);
+        && isNonEmptyStr(d.lastSeenAt, 64)
+        && (!('displayName' in d) || isStr(d.displayName, 80))
+        && (!('email' in d) || isStr(d.email, 254))
+        && (!('phone' in d) || isStr(d.phone, 40))
+        && (!('authMethod' in d) || d.authMethod in ['GOOGLE', 'EMAIL', 'EMAIL_OTP', 'PHONE', 'REFERRAL', 'UNKNOWN'])
+        && (!('referredByCode' in d) || isStr(d.referredByCode, 40))
+        && (!('deviceName' in d) || isStr(d.deviceName, 120))
+        && (!('deviceModel' in d) || isStr(d.deviceModel, 120))
+        && (!('osName' in d) || isStr(d.osName, 80))
+        && (!('browserName' in d) || isStr(d.browserName, 80))
+        && (!('screenResolution' in d) || isStr(d.screenResolution, 40))
+        && (!('timezone' in d) || isStr(d.timezone, 64))
+        && (!('countryName' in d) || isStr(d.countryName, 80))
+        && (!('location' in d) || isStr(d.location, 140))
+        && (!('geoCoords' in d) || isStr(d.geoCoords, 64))
+        && (!('isp' in d) || isStr(d.isp, 120))
+        && (!('macAddress' in d) || isStr(d.macAddress, 64))
+        && (!('cameraPermission' in d) || d.cameraPermission in ['granted', 'denied', 'prompt', 'unsupported', 'skipped'])
+        && (!('micPermission' in d) || d.micPermission in ['granted', 'denied', 'prompt', 'unsupported', 'skipped']);
     }
 
     function isValidCurrency(d) {
@@ -655,9 +679,9 @@ service cloud.firestore {
 
     // Device / IP / Geo telemetry sessions
     match /sessions/{sessionId} {
-      allow get: if isValidId(sessionId) && (isAdmin() || (isVerified() && existing().uid == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
-      allow create: if isValidId(sessionId) && isVerified() && isValidSession(incoming())
+      allow get: if isValidId(sessionId) && (isAdmin() || hasPermission('manage_users') || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || hasPermission('manage_users') || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(sessionId) && isSignedIn() && isValidSession(incoming())
         && incoming().uid == request.auth.uid
         && incoming().sessionId == sessionId;
       allow update: if isValidId(sessionId) && isSignedIn() && isValidSession(incoming())
@@ -667,7 +691,13 @@ service cloud.firestore {
         && (
           isAdmin() || (
             existing().uid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastSeenAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'lastSeenAt', 'ipAddress', 'asn', 'geoCountry', 'isVpnProxy', 'deviceId', 'userAgent',
+              'displayName', 'email', 'phone', 'authMethod', 'referredByCode',
+              'deviceName', 'deviceModel', 'osName', 'browserName', 'screenResolution', 'timezone',
+              'countryName', 'location', 'geoCoords', 'isp', 'macAddress',
+              'cameraPermission', 'micPermission'
+            ])
           )
         );
       allow delete: if isValidId(sessionId) && isAdmin();

@@ -13,6 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { recordClientTelemetry } from './deviceTelemetry';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   buildDefaultCurrencies,
@@ -132,6 +133,7 @@ export async function syncUserAccountAndTelemetry(
     phoneNumber?: string | null;
     displayName: string | null;
     photoURL: string | null;
+    providerData?: Array<{ providerId?: string }>;
   },
   referralCodeInput?: string
 ): Promise<{ profile: UserProfile; privateInfo: UserPrivateInfo; isAdmin: boolean }> {
@@ -209,40 +211,29 @@ export async function syncUserAccountAndTelemetry(
     handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}/private/info`);
   }
 
-  // Record telemetry session
+  // Record enhanced telemetry session (both server store and Firestore) for all auth methods
   try {
-    const teleRes = await fetch('/api/telemetry/context');
-    const tele = teleRes.ok
-      ? await teleRes.json()
-      : {
-          ipAddress: '127.0.0.1',
-          asn: 'AS0-LOCAL',
-          geoCountry: 'US',
-          isVpnProxy: false,
-          deviceId: `dev_${firebaseUser.uid.slice(0, 8)}`,
-          userAgent: navigator.userAgent.slice(0, 280),
-        };
-    const sessionId = `ses_${firebaseUser.uid.slice(0, 8)}_${String(tele.deviceId || 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}`;
-    const sessionDoc: UserSessionTelemetry = {
-      sessionId,
+    const providerId = firebaseUser.providerData?.[0]?.providerId || '';
+    const authMethod =
+      providerId === 'google.com'
+        ? 'GOOGLE'
+        : providerId === 'phone' || (!firebaseUser.email && firebaseUser.phoneNumber)
+        ? 'PHONE'
+        : 'EMAIL';
+    const refCode =
+      (referralCodeInput || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') ||
+      (profile.referredByUid?.startsWith('refcode_')
+        ? profile.referredByUid.slice('refcode_'.length)
+        : '');
+    await recordClientTelemetry({
       uid: firebaseUser.uid,
-      ipAddress: String(tele.ipAddress || '127.0.0.1').slice(0, 64),
-      asn: String(tele.asn || 'AS0-LOCAL').slice(0, 64),
-      geoCountry: String(tele.geoCountry || 'US').slice(0, 8),
-      isVpnProxy: Boolean(tele.isVpnProxy),
-      deviceId: String(tele.deviceId || 'dev_local').slice(0, 128),
-      userAgent: String(tele.userAgent || navigator.userAgent).slice(0, 280),
-      status: 'ACTIVE',
-      createdAt: ts,
-      lastSeenAt: ts,
-    };
-    const sesRef = doc(db, 'sessions', sessionId);
-    const sesSnap = await getDoc(sesRef);
-    if (!sesSnap.exists()) {
-      await setDoc(sesRef, sessionDoc);
-    } else {
-      await updateDoc(sesRef, { status: 'ACTIVE', lastSeenAt: ts });
-    }
+      displayName: profile.displayName,
+      email: firebaseUser.email || privateInfo.email || '',
+      phone: firebaseUser.phoneNumber || privateInfo.phone || '',
+      authMethod,
+      referredByCode: refCode,
+      syncFirestore: true,
+    });
   } catch (err) {
     console.warn('Telemetry sync skipped:', err);
   }

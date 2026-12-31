@@ -56,7 +56,7 @@
     },
     "UserSessionTelemetry": {
       "title": "UserSessionTelemetry",
-      "description": "Device, IP, ASN, VPN/proxy and geo telemetry per authenticated session.",
+      "description": "Device, IP, ASN, VPN/proxy, geo, auth method, referral, and camera/mic permission telemetry per session.",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -69,7 +69,25 @@
         "userAgent": { "type": "string", "maxLength": 280 },
         "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
         "createdAt": { "type": "string", "format": "date-time" },
-        "lastSeenAt": { "type": "string", "format": "date-time" }
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "authMethod": { "type": "string", "enum": ["GOOGLE", "EMAIL", "EMAIL_OTP", "PHONE", "REFERRAL", "UNKNOWN"] },
+        "referredByCode": { "type": "string", "maxLength": 40 },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "deviceModel": { "type": "string", "maxLength": 120 },
+        "osName": { "type": "string", "maxLength": 80 },
+        "browserName": { "type": "string", "maxLength": 80 },
+        "screenResolution": { "type": "string", "maxLength": 40 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "countryName": { "type": "string", "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 140 },
+        "geoCoords": { "type": "string", "maxLength": 64 },
+        "isp": { "type": "string", "maxLength": 120 },
+        "macAddress": { "type": "string", "maxLength": 64 },
+        "cameraPermission": { "type": "string", "enum": ["granted", "denied", "prompt", "unsupported", "skipped"] },
+        "micPermission": { "type": "string", "enum": ["granted", "denied", "prompt", "unsupported", "skipped"] }
       },
       "required": ["sessionId", "uid", "ipAddress", "asn", "geoCountry", "isVpnProxy", "deviceId", "userAgent", "status", "createdAt", "lastSeenAt"]
     },

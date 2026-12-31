@@ -29,6 +29,7 @@ import {
   CustomAdminElement,
   useAdminLayout,
 } from './AdminLayoutCustomizer';
+import { AdminGlobalSearch, type AdminSearchTarget } from './AdminGlobalSearch';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminMerchantPanel } from './AdminMerchantPanel';
 import { AdminMusicPanel } from './AdminMusicPanel';
@@ -40,6 +41,10 @@ import { DepositAutomationAdminPanel } from './DepositAutomationAdminPanel';
 import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
 import { AdminSupportChatPanel } from './SupportChatView';
 import { BOOTSTRAP_ADMIN_EMAIL, countryCodeToName, formatMinor } from '../lib/config';
+import {
+  deleteServerTelemetrySession,
+  fetchServerTelemetrySessions,
+} from '../lib/deviceTelemetry';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   deleteBackendRegisteredAccount,
@@ -103,6 +108,7 @@ export type AdminTab =
 
 interface AdminPanelProps {
   isAdmin: boolean;
+  userRole?: UserProfile['role'];
   userPermissions?: AdminPermissionKey[];
   initialTab?: AdminTab;
   onTabChange?: (next: AdminTab) => void;
@@ -132,6 +138,7 @@ interface AdminPanelProps {
 
 export function AdminPanel({
   isAdmin,
+  userRole,
   userPermissions = [],
   initialTab,
   onTabChange,
@@ -329,9 +336,11 @@ export function AdminPanel({
   } | null>(null);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [telemetryFilter, setTelemetryFilter] = useState('');
 
   const [backendOnlyUids, setBackendOnlyUids] = useState<Set<string>>(() => new Set());
   const hasAnyStaffAccess = isAdmin || userPermissions.length > 0;
+  const canUseGlobalSearch = isAdmin || adminEmailSessionActive || userRole === 'MODERATOR';
 
   const loadAdminData = async () => {
     if (!hasAnyStaffAccess && !adminEmailSessionActive) return;
@@ -364,11 +373,38 @@ export function AdminPanel({
           })
         );
       }
-      if (isAdmin) {
+      if (isAdmin || adminEmailSessionActive || canUsers || userRole === 'MODERATOR') {
+        const mergedSessionMap = new Map<string, UserSessionTelemetry>();
+        const flushMergedSessions = () => {
+          const list = Array.from(mergedSessionMap.values()).sort((a, b) =>
+            (b.lastSeenAt || '').localeCompare(a.lastSeenAt || '')
+          );
+          setSessions(list);
+        };
+        if (isAdmin || (hasAnyStaffAccess && canUsers)) {
+          tasks.push(
+            getDocs(query(collection(db, 'sessions'), limit(100)))
+              .then((snap) => {
+                for (const d of snap.docs) {
+                  const data = d.data() as UserSessionTelemetry;
+                  if (data?.sessionId) mergedSessionMap.set(data.sessionId, data);
+                }
+                flushMergedSessions();
+              })
+              .catch(() => {})
+          );
+        }
         tasks.push(
-          getDocs(query(collection(db, 'sessions'), limit(50))).then((snap) =>
-            setSessions(snap.docs.map((d) => d.data() as UserSessionTelemetry))
-          )
+          fetchServerTelemetrySessions(adminSessionToken)
+            .then((srvList) => {
+              for (const s of srvList) {
+                if (!s?.sessionId) continue;
+                const existing = mergedSessionMap.get(s.sessionId);
+                mergedSessionMap.set(s.sessionId, existing ? { ...existing, ...s } : s);
+              }
+              flushMergedSessions();
+            })
+            .catch(() => {})
         );
       }
       if (hasAnyStaffAccess && (canUsers || canDeposits || canWithdrawals || canTreasury)) {
@@ -710,6 +746,33 @@ export function AdminPanel({
         tab={tab}
         setTab={setTab}
         onExitAdmin={onExitAdmin}
+        searchSlot={
+          canUseGlobalSearch ? (
+            <AdminGlobalSearch
+              allowedTabs={visibleTabs}
+              users={users}
+              wallets={wallets}
+              depositRequests={depositRequests}
+              withdrawals={withdrawals}
+              sessions={sessions}
+              paymentConfigs={paymentConfigs}
+              disputes={disputes}
+              mcRequests={mcRequests}
+              privacyReqs={privacyReqs}
+              auditLogs={auditLogs}
+              currencies={currencies}
+              slabs={slabs}
+              reserves={reserves}
+              onNavigate={(target: AdminSearchTarget) => {
+                if (target.dwSection) setDwSection(target.dwSection);
+                setTab(target.tab);
+                if (target.tab === 'telemetry' && target.queryText) {
+                  setTelemetryFilter(target.queryText);
+                }
+              }}
+            />
+          ) : null
+        }
       >
         {/* Read-only admin password session notice */}
         {!isAdmin && adminEmailSessionActive && (
@@ -2037,92 +2100,257 @@ export function AdminPanel({
             </section>
 
             <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-white">Session Telemetry (IP · Country · ASN · VPN · Geo · Device)</h2>
-                <span className="text-xs font-mono text-slate-400">{sessions.length} sessions</span>
+              <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Session Telemetry (User · Device &amp; Model · IP · MAC · Country · Location · ASN · VPN · Cam/Mic)
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Tracks Google, Email, Email OTP, Phone &amp; Referral sign-ins. Hardware MAC addresses are blocked by web browsers for privacy.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={telemetryFilter}
+                      onChange={(e) => setTelemetryFilter(e.target.value)}
+                      placeholder="Filter IP, device, user, ref..."
+                      className="h-8 pl-8 pr-7 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none w-52"
+                    />
+                    {telemetryFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setTelemetryFilter('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadAdminData()}
+                    className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 cursor-pointer"
+                    title="Refresh telemetry"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-xs font-mono text-slate-400 whitespace-nowrap">
+                    {sessions.length} sessions
+                  </span>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
                     <tr>
-                      <th className="px-6 py-3">Device ID</th>
-                      <th className="px-4 py-3">IP Address</th>
-                      <th className="px-4 py-3">Country</th>
-                      <th className="px-4 py-3">ASN</th>
-                      <th className="px-4 py-3">Geo</th>
-                      <th className="px-4 py-3">VPN/Proxy</th>
-                      <th className="px-4 py-3 text-right">Status</th>
-                      <th className="px-6 py-3 text-right">Action</th>
+                      <th className="px-4 py-3 whitespace-nowrap">User / Method</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Device Name &amp; Model</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Device ID</th>
+                      <th className="px-4 py-3 whitespace-nowrap">IP Address</th>
+                      <th className="px-4 py-3 whitespace-nowrap">MAC Address</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Country</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Location / Geo</th>
+                      <th className="px-4 py-3 whitespace-nowrap">ASN / ISP</th>
+                      <th className="px-4 py-3 whitespace-nowrap">VPN/Proxy</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Cam / Mic</th>
+                      <th className="px-4 py-3 text-right whitespace-nowrap">Status</th>
+                      <th className="px-4 py-3 text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {sessions.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="px-6 py-6 text-center text-slate-500">
-                          No session telemetry records found.
-                        </td>
-                      </tr>
-                    ) : (
-                      sessions.map((s) => (
-                        <tr key={s.sessionId}>
-                          <td className="px-6 py-3 font-mono text-white whitespace-nowrap">{s.deviceId}</td>
-                          <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">{s.ipAddress}</td>
-                          <td className="px-4 py-3 text-slate-200 whitespace-nowrap">
-                            {countryCodeToName(s.geoCountry)}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-slate-400 whitespace-nowrap">{s.asn}</td>
-                          <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">{s.geoCountry}</td>
-                          <td className={`px-4 py-3 font-mono whitespace-nowrap ${s.isVpnProxy ? 'text-amber-400' : 'text-emerald-400'}`}>
-                            {s.isVpnProxy ? 'Flagged' : 'Clean'}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-slate-400 whitespace-nowrap">{s.status}</td>
-                          <td className="px-6 py-3 text-right whitespace-nowrap">
-                            {confirmDeleteSessionId === s.sessionId ? (
-                              <span className="inline-flex items-center gap-1.5">
+                    {(() => {
+                      const q = telemetryFilter.trim().toLowerCase();
+                      const filteredSessions = q
+                        ? sessions.filter((s) =>
+                            [
+                              s.sessionId,
+                              s.uid,
+                              s.displayName,
+                              s.email,
+                              s.phone,
+                              s.authMethod,
+                              s.referredByCode,
+                              s.deviceId,
+                              s.deviceName,
+                              s.deviceModel,
+                              s.osName,
+                              s.browserName,
+                              s.ipAddress,
+                              s.geoCountry,
+                              s.countryName,
+                              s.location,
+                              s.geoCoords,
+                              s.asn,
+                              s.isp,
+                              s.cameraPermission,
+                              s.micPermission,
+                              s.isVpnProxy ? 'vpn proxy flagged' : 'clean',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')
+                              .toLowerCase()
+                              .includes(q)
+                          )
+                        : sessions;
+
+                      if (filteredSessions.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={12} className="px-6 py-6 text-center text-slate-500">
+                              {q
+                                ? `No telemetry sessions match "${telemetryFilter.trim()}".`
+                                : 'No session telemetry records found yet. New sign-ins will appear here automatically.'}
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      const permBadge = (label: string, val?: string) => {
+                        const v = val || 'prompt';
+                        const cls =
+                          v === 'granted'
+                            ? 'text-emerald-400'
+                            : v === 'denied'
+                            ? 'text-rose-400'
+                            : v === 'skipped'
+                            ? 'text-amber-300'
+                            : 'text-slate-400';
+                        return (
+                          <span className={`font-mono text-[10px] ${cls}`}>
+                            {label}:{v}
+                          </span>
+                        );
+                      };
+
+                      return filteredSessions.map((s) => {
+                        const linkedUser = users.find((u) => u.uid === s.uid);
+                        const labelName = s.displayName || linkedUser?.displayName || s.uid.slice(0, 10);
+                        const labelContact = s.email || s.phone || s.uid.slice(0, 14);
+                        return (
+                          <tr key={s.sessionId} className="hover:bg-slate-800/35 align-top">
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="font-semibold text-white">{labelName}</div>
+                              <div className="text-[11px] text-slate-400 font-mono">{labelContact}</div>
+                              <div className="flex items-center gap-1.5 mt-1">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-mono text-sky-300">
+                                  {s.authMethod || 'SESSION'}
+                                </span>
+                                {s.referredByCode && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-[9px] font-mono text-amber-300">
+                                    REF:{s.referredByCode}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="font-medium text-slate-100">
+                                {s.deviceName || s.deviceModel || 'Unknown Device'}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {[s.osName, s.browserName].filter(Boolean).join(' · ') || s.userAgent.slice(0, 42)}
+                              </div>
+                              {(s.screenResolution || s.timezone) && (
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  {[s.screenResolution, s.timezone].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-slate-200 whitespace-nowrap">{s.deviceId}</td>
+                            <td className="px-4 py-3 font-mono text-slate-200 whitespace-nowrap">{s.ipAddress}</td>
+                            <td className="px-4 py-3 text-[11px] text-slate-500 whitespace-nowrap" title="Web browsers block hardware MAC addresses for security and privacy.">
+                              {s.macAddress || 'Blocked by browser'}
+                            </td>
+                            <td className="px-4 py-3 text-slate-200 whitespace-nowrap">
+                              <div>{s.countryName || countryCodeToName(s.geoCountry)}</div>
+                              <div className="text-[10px] font-mono text-slate-400">{s.geoCountry}</div>
+                            </td>
+                            <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                              <div>{s.location || 'Unknown'}</div>
+                              {s.geoCoords && (
+                                <div className="text-[10px] font-mono text-slate-500">{s.geoCoords}</div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="font-mono text-slate-300">{s.asn}</div>
+                              {s.isp && s.isp !== 'Unknown' && (
+                                <div className="text-[10px] text-slate-400 max-w-[160px] truncate" title={s.isp}>
+                                  {s.isp}
+                                </div>
+                              )}
+                            </td>
+                            <td
+                              className={`px-4 py-3 font-mono whitespace-nowrap ${
+                                s.isVpnProxy ? 'text-amber-400 font-semibold' : 'text-emerald-400'
+                              }`}
+                            >
+                              {s.isVpnProxy ? 'Flagged' : 'Clean'}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="flex flex-col gap-0.5">
+                                {permBadge('CAM', s.cameraPermission)}
+                                {permBadge('MIC', s.micPermission)}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              <div className="font-mono text-emerald-300">{s.status}</div>
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                {s.lastSeenAt ? new Date(s.lastSeenAt).toLocaleString() : ''}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              {confirmDeleteSessionId === s.sessionId ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={fakeBusy !== null}
+                                    onClick={async () => {
+                                      setFakeBusy(`del_ses_${s.sessionId}`);
+                                      try {
+                                        await Promise.allSettled([
+                                          isAdmin ? adminDeleteSession(s.sessionId) : Promise.resolve(),
+                                          deleteServerTelemetrySession(s.sessionId, adminSessionToken),
+                                        ]);
+                                        setConfirmDeleteSessionId(null);
+                                        await loadAdminData();
+                                        onNotify('ok', `Deleted session ${s.deviceId}.`);
+                                      } catch (e) {
+                                        onNotify('err', e instanceof Error ? e.message : 'Session delete failed.');
+                                      } finally {
+                                        setFakeBusy(null);
+                                      }
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSessionId(null)}
+                                    className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
                                 <button
                                   type="button"
-                                  disabled={fakeBusy !== null}
-                                  onClick={async () => {
-                                    setFakeBusy(`del_ses_${s.sessionId}`);
-                                    try {
-                                      await adminDeleteSession(s.sessionId);
-                                      setConfirmDeleteSessionId(null);
-                                      await loadAdminData();
-                                      onNotify('ok', `Deleted session ${s.deviceId}.`);
-                                    } catch (e) {
-                                      onNotify('err', e instanceof Error ? e.message : 'Session delete failed.');
-                                    } finally {
-                                      setFakeBusy(null);
-                                    }
-                                  }}
-                                  className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                                  disabled={fakeBusy !== null || (!isAdmin && !adminEmailSessionActive)}
+                                  title="Delete telemetry session"
+                                  onClick={() => setConfirmDeleteSessionId(s.sessionId)}
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-red-400 hover:text-red-300 cursor-pointer disabled:opacity-40"
                                 >
-                                  Confirm
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Delete
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteSessionId(null)}
-                                  className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={fakeBusy !== null}
-                                title="Delete telemetry session"
-                                onClick={() => setConfirmDeleteSessionId(s.sessionId)}
-                                className="inline-flex items-center gap-1 text-xs font-semibold text-red-400 hover:text-red-300 cursor-pointer disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Delete
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -2476,6 +2704,7 @@ function AdminLayoutShell({
   tab,
   setTab,
   onExitAdmin,
+  searchSlot,
   children,
 }: {
   isAdmin: boolean;
@@ -2485,6 +2714,7 @@ function AdminLayoutShell({
   tab: AdminTab;
   setTab: (next: AdminTab) => void;
   onExitAdmin: () => void;
+  searchSlot?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const ctx = useAdminLayout();
@@ -2565,7 +2795,8 @@ function AdminLayoutShell({
             })}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap justify-end">
+            {searchSlot}
             <button
               type="button"
               onClick={() => ctx?.setEditMode(!editMode)}

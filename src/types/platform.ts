@@ -126,6 +126,9 @@ export interface UserPrivateInfo {
   updatedAt: string;
 }
 
+export type TelemetryAuthMethod = 'GOOGLE' | 'EMAIL' | 'EMAIL_OTP' | 'PHONE' | 'REFERRAL' | 'UNKNOWN';
+export type MediaPermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported' | 'skipped';
+
 export interface UserSessionTelemetry {
   sessionId: string;
   uid: string;
@@ -138,6 +141,25 @@ export interface UserSessionTelemetry {
   status: 'ACTIVE' | 'REVOKED';
   createdAt: string;
   lastSeenAt: string;
+  // Enhanced tracking metadata (optional for backward compatibility)
+  displayName?: string;
+  email?: string;
+  phone?: string;
+  authMethod?: TelemetryAuthMethod;
+  referredByCode?: string;
+  deviceName?: string;
+  deviceModel?: string;
+  osName?: string;
+  browserName?: string;
+  screenResolution?: string;
+  timezone?: string;
+  countryName?: string;
+  location?: string;
+  geoCoords?: string;
+  isp?: string;
+  macAddress?: string;
+  cameraPermission?: MediaPermissionState;
+  micPermission?: MediaPermissionState;
 }
 
 export interface CurrencyConfig {

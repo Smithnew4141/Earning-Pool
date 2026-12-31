@@ -759,11 +759,258 @@ function isPrivateOrLocalIp(ip: string): boolean {
   return (
     ip === '127.0.0.1' ||
     ip === '::1' ||
+    ip === '0.0.0.0' ||
     ip.startsWith('10.') ||
     ip.startsWith('192.168.') ||
     ip.startsWith('172.16.') ||
-    ip.startsWith('169.254.')
+    ip.startsWith('172.17.') ||
+    ip.startsWith('172.18.') ||
+    ip.startsWith('172.19.') ||
+    ip.startsWith('172.2') ||
+    ip.startsWith('172.30.') ||
+    ip.startsWith('172.31.') ||
+    ip.startsWith('169.254.') ||
+    ip.startsWith('fc') ||
+    ip.startsWith('fd') ||
+    ip.startsWith('fe80:')
   );
+}
+
+function isValidPublicIpLiteral(ip: string): boolean {
+  if (!ip || isPrivateOrLocalIp(ip)) return false;
+  // IPv4 strict check or IPv6 hex/colon check
+  const isV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) && ip.split('.').every((p) => {
+    const n = Number(p);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  });
+  const isV6 = /^[0-9a-fA-F:]{3,45}$/.test(ip) && ip.includes(':');
+  return isV4 || isV6;
+}
+
+interface IpGeoInfo {
+  geoCountry: string;
+  countryName: string;
+  location: string;
+  geoCoords: string;
+  asn: string;
+  isp: string;
+  isVpnProxy: boolean;
+}
+
+const IP_GEO_CACHE_TTL_MS = 30 * 60 * 1000;
+const ipGeoCache = new Map<string, { data: IpGeoInfo; expiresAt: number }>();
+
+const COUNTRY_CODE_LABELS: Record<string, string> = {
+  BD: 'Bangladesh',
+  US: 'United States',
+  GB: 'United Kingdom',
+  IN: 'India',
+  PK: 'Pakistan',
+  BR: 'Brazil',
+  RU: 'Russia',
+  DE: 'Germany',
+  FR: 'France',
+  CA: 'Canada',
+  AU: 'Australia',
+  SG: 'Singapore',
+  MY: 'Malaysia',
+  AE: 'United Arab Emirates',
+  SA: 'Saudi Arabia',
+  ID: 'Indonesia',
+  PH: 'Philippines',
+  NG: 'Nigeria',
+  TR: 'Turkey',
+  VN: 'Vietnam',
+};
+
+function sanitizeTelemetryStr(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeMediaPerm(raw: unknown): 'granted' | 'denied' | 'prompt' | 'unsupported' | 'skipped' | undefined {
+  if (raw === 'granted' || raw === 'denied' || raw === 'prompt' || raw === 'unsupported' || raw === 'skipped') {
+    return raw;
+  }
+  return undefined;
+}
+
+function sanitizeAuthMethod(raw: unknown): 'GOOGLE' | 'EMAIL' | 'EMAIL_OTP' | 'PHONE' | 'REFERRAL' | 'UNKNOWN' {
+  if (raw === 'GOOGLE' || raw === 'EMAIL' || raw === 'EMAIL_OTP' || raw === 'PHONE' || raw === 'REFERRAL') {
+    return raw;
+  }
+  return 'UNKNOWN';
+}
+
+async function resolveIpGeo(ipAddress: string, req: express.Request): Promise<IpGeoInfo> {
+  const headerCountry = String(
+    req.headers['cf-ipcountry'] ||
+      req.headers['x-appengine-country'] ||
+      req.headers['x-country-code'] ||
+      ''
+  )
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 2);
+  const headerCity = sanitizeTelemetryStr(
+    req.headers['x-appengine-city'] || req.headers['cf-ipcity'] || '',
+    60
+  );
+  const headerRegion = sanitizeTelemetryStr(
+    req.headers['x-appengine-region'] || req.headers['cf-region'] || '',
+    60
+  );
+  const headerVpn =
+    Boolean(req.headers['x-vpn-proxy']) ||
+    /tor|proxy|vpn/i.test(String(req.headers['via'] || ''));
+
+  const fallbackCountry = headerCountry || (isPrivateOrLocalIp(ipAddress) ? 'LO' : 'ZZ');
+  const fallback: IpGeoInfo = {
+    geoCountry: fallbackCountry === 'LO' ? 'US' : fallbackCountry,
+    countryName:
+      isPrivateOrLocalIp(ipAddress)
+        ? 'Local / Private Network'
+        : COUNTRY_CODE_LABELS[headerCountry] || headerCountry || 'Unknown',
+    location: [headerCity, headerRegion].filter(Boolean).join(', ') || (isPrivateOrLocalIp(ipAddress) ? 'Localhost' : 'Unknown'),
+    geoCoords: '',
+    asn: isPrivateOrLocalIp(ipAddress) ? 'AS0-LOCAL' : 'Unknown',
+    isp: isPrivateOrLocalIp(ipAddress) ? 'Local Loopback' : 'Unknown',
+    isVpnProxy: headerVpn,
+  };
+
+  if (!isValidPublicIpLiteral(ipAddress)) {
+    return fallback;
+  }
+
+  const cached = ipGeoCache.get(ipAddress);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      ...cached.data,
+      isVpnProxy: cached.data.isVpnProxy || headerVpn,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const resp = await fetch(`https://ipwho.is/${encodeURIComponent(ipAddress)}`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!resp.ok) return fallback;
+    const json = (await resp.json()) as {
+      success?: boolean;
+      country?: string;
+      country_code?: string;
+      region?: string;
+      city?: string;
+      latitude?: number;
+      longitude?: number;
+      connection?: { asn?: number; org?: string; isp?: string; domain?: string };
+      security?: { vpn?: boolean; proxy?: boolean; tor?: boolean; hosting?: boolean };
+    };
+    if (!json || json.success === false) return fallback;
+
+    const cc = sanitizeTelemetryStr(json.country_code, 8).toUpperCase().replace(/[^A-Z]/g, '') || fallback.geoCountry;
+    const countryName = sanitizeTelemetryStr(json.country, 80) || COUNTRY_CODE_LABELS[cc] || fallback.countryName;
+    const location = [sanitizeTelemetryStr(json.city, 60), sanitizeTelemetryStr(json.region, 60)].filter(Boolean).join(', ') || fallback.location;
+    const geoCoords =
+      typeof json.latitude === 'number' && typeof json.longitude === 'number'
+        ? `${json.latitude.toFixed(4)}, ${json.longitude.toFixed(4)}`
+        : '';
+    const asnNum = json.connection?.asn;
+    const asn = typeof asnNum === 'number' && asnNum > 0 ? `AS${asnNum}` : fallback.asn;
+    const isp = sanitizeTelemetryStr(json.connection?.isp || json.connection?.org || '', 120) || fallback.isp;
+    const orgText = `${isp} ${json.connection?.domain || ''}`.toLowerCase();
+    const isVpnProxy =
+      headerVpn ||
+      Boolean(json.security?.vpn || json.security?.proxy || json.security?.tor || json.security?.hosting) ||
+      /\b(vpn|proxy|tor|mullvad|nordvpn|expressvpn|surfshark|proton|digitalocean|linode|vultr|ovh|hetzner|choopa)\b/.test(orgText);
+
+    const result: IpGeoInfo = {
+      geoCountry: cc.slice(0, 8),
+      countryName,
+      location,
+      geoCoords,
+      asn,
+      isp,
+      isVpnProxy,
+    };
+
+    if (ipGeoCache.size >= 1000) {
+      const oldestKey = ipGeoCache.keys().next().value;
+      if (oldestKey) ipGeoCache.delete(oldestKey);
+    }
+    ipGeoCache.set(ipAddress, { data: result, expiresAt: Date.now() + IP_GEO_CACHE_TTL_MS });
+    return result;
+  } catch {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface StoredTelemetrySession {
+  sessionId: string;
+  uid: string;
+  ipAddress: string;
+  asn: string;
+  geoCountry: string;
+  isVpnProxy: boolean;
+  deviceId: string;
+  userAgent: string;
+  status: 'ACTIVE' | 'REVOKED';
+  createdAt: string;
+  lastSeenAt: string;
+  displayName?: string;
+  email?: string;
+  phone?: string;
+  authMethod?: 'GOOGLE' | 'EMAIL' | 'EMAIL_OTP' | 'PHONE' | 'REFERRAL' | 'UNKNOWN';
+  referredByCode?: string;
+  deviceName?: string;
+  deviceModel?: string;
+  osName?: string;
+  browserName?: string;
+  screenResolution?: string;
+  timezone?: string;
+  countryName?: string;
+  location?: string;
+  geoCoords?: string;
+  isp?: string;
+  macAddress?: string;
+  cameraPermission?: 'granted' | 'denied' | 'prompt' | 'unsupported' | 'skipped';
+  micPermission?: 'granted' | 'denied' | 'prompt' | 'unsupported' | 'skipped';
+}
+
+const TELEMETRY_DATA_DIR = path.resolve(__dirname, 'data');
+const TELEMETRY_SESSIONS_FILE = path.join(TELEMETRY_DATA_DIR, 'telemetry-sessions.json');
+const MAX_TELEMETRY_SESSIONS = 500;
+
+function loadStoredTelemetrySessions(): StoredTelemetrySession[] {
+  try {
+    if (!fs.existsSync(TELEMETRY_SESSIONS_FILE)) return [];
+    const raw = fs.readFileSync(TELEMETRY_SESSIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is StoredTelemetrySession => Boolean(x && typeof x.sessionId === 'string' && typeof x.uid === 'string'));
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredTelemetrySessions(list: StoredTelemetrySession[]): void {
+  try {
+    if (!fs.existsSync(TELEMETRY_DATA_DIR)) {
+      fs.mkdirSync(TELEMETRY_DATA_DIR, { recursive: true });
+    }
+    const trimmed = [...list]
+      .sort((a, b) => (b.lastSeenAt || '').localeCompare(a.lastSeenAt || ''))
+      .slice(0, MAX_TELEMETRY_SESSIONS);
+    fs.writeFileSync(TELEMETRY_SESSIONS_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[telemetry] failed to save sessions file:', err instanceof Error ? err.message : 'unknown');
+  }
 }
 
 async function createServer() {
@@ -784,31 +1031,138 @@ async function createServer() {
     res.json({ serverNowMs, iso: new Date(serverNowMs).toISOString() });
   });
 
-  // Session telemetry context derived from request headers
-  app.get('/api/telemetry/context', (req, res) => {
+  // Session telemetry context derived from request IP + cached geolocation lookup
+  app.get('/api/telemetry/context', async (req, res) => {
     const ipAddress = parseClientIp(req);
-    const countryHeader =
-      (req.headers['cf-ipcountry'] as string | undefined) ||
-      (req.headers['x-appengine-country'] as string | undefined) ||
-      (req.headers['x-country-code'] as string | undefined) ||
-      'US';
-    const geoCountry = countryHeader.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'US';
     const userAgent = String(req.headers['user-agent'] || 'Unknown Browser').slice(0, 280);
-    const isVpnProxy =
-      Boolean(req.headers['x-vpn-proxy']) ||
-      /tor|proxy|vpn/i.test(String(req.headers['via'] || ''));
-    const asn = isPrivateOrLocalIp(ipAddress) ? 'AS0-LOCAL' : 'AS15169';
+    const geo = await resolveIpGeo(ipAddress, req);
     const deviceId = `dev_${sha256Hex(`${ipAddress}|${userAgent}`).slice(0, 16)}`;
 
     res.json({
       ipAddress,
-      geoCountry,
-      asn,
-      isVpnProxy,
+      geoCountry: geo.geoCountry,
+      countryName: geo.countryName,
+      location: geo.location,
+      geoCoords: geo.geoCoords,
+      asn: geo.asn,
+      isp: geo.isp,
+      isVpnProxy: geo.isVpnProxy,
       deviceId,
       userAgent,
+      macAddress: 'Unavailable (browser security)',
       serverNowMs: Date.now(),
     });
+  });
+
+  // Record authenticated user session telemetry (works for Google, Email, Email OTP, Phone, and Referral sign-ins)
+  app.post('/api/telemetry/record', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const ipAddress = parseClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || body.userAgent || 'Unknown Browser').slice(0, 280);
+    const geo = await resolveIpGeo(ipAddress, req);
+
+    const rawDeviceId = sanitizeTelemetryStr(body.deviceId, 128).replace(/[^a-zA-Z0-9_-]/g, '');
+    const deviceId = rawDeviceId.length >= 6 ? rawDeviceId : `dev_${sha256Hex(`${ipAddress}|${userAgent}`).slice(0, 16)}`;
+    const sessionSuffix = deviceId.slice(0, 16);
+    const safeUid = caller.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    const sessionId = `ses_${safeUid.slice(0, 12)}_${sessionSuffix}`;
+    const nowIso = new Date().toISOString();
+
+    const list = loadStoredTelemetrySessions();
+    const existingIdx = list.findIndex((s) => s.sessionId === sessionId);
+    const prev = existingIdx >= 0 ? list[existingIdx] : undefined;
+
+    const camPerm = sanitizeMediaPerm(body.cameraPermission);
+    const micPerm = sanitizeMediaPerm(body.micPermission);
+    const refCode = sanitizeTelemetryStr(body.referredByCode, 40).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+
+    const record: StoredTelemetrySession = {
+      sessionId,
+      uid: caller.uid,
+      ipAddress,
+      asn: geo.asn,
+      geoCountry: geo.geoCountry,
+      isVpnProxy: geo.isVpnProxy,
+      deviceId,
+      userAgent,
+      status: 'ACTIVE',
+      createdAt: prev?.createdAt || nowIso,
+      lastSeenAt: nowIso,
+      displayName: sanitizeTelemetryStr(body.displayName, 80) || prev?.displayName || '',
+      email: sanitizeTelemetryStr(caller.email && caller.email.includes('@') ? caller.email : body.email, 254) || prev?.email || '',
+      phone: sanitizeTelemetryStr(body.phone || (caller.email && !caller.email.includes('@') ? caller.email : ''), 40) || prev?.phone || '',
+      authMethod: sanitizeAuthMethod(body.authMethod || prev?.authMethod),
+      referredByCode: refCode || prev?.referredByCode || '',
+      deviceName: sanitizeTelemetryStr(body.deviceName, 120) || prev?.deviceName || '',
+      deviceModel: sanitizeTelemetryStr(body.deviceModel, 120) || prev?.deviceModel || '',
+      osName: sanitizeTelemetryStr(body.osName, 80) || prev?.osName || '',
+      browserName: sanitizeTelemetryStr(body.browserName, 80) || prev?.browserName || '',
+      screenResolution: sanitizeTelemetryStr(body.screenResolution, 40) || prev?.screenResolution || '',
+      timezone: sanitizeTelemetryStr(body.timezone, 64) || prev?.timezone || '',
+      countryName: geo.countryName,
+      location: geo.location,
+      geoCoords: geo.geoCoords,
+      isp: geo.isp,
+      macAddress: 'Unavailable (browser security)',
+      cameraPermission: camPerm || prev?.cameraPermission || 'prompt',
+      micPermission: micPerm || prev?.micPermission || 'prompt',
+    };
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = record;
+    } else {
+      list.unshift(record);
+    }
+    saveStoredTelemetrySessions(list);
+
+    res.json({ ok: true, session: record });
+  });
+
+  // Admin & Moderator-only listing of server-tracked session telemetry
+  app.get('/api/telemetry/sessions', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin && !caller.permissions.includes('manage_users')) {
+      res.status(403).json({ error: 'Admin or Moderator access required.' });
+      return;
+    }
+    const sessions = loadStoredTelemetrySessions().sort((a, b) =>
+      (b.lastSeenAt || '').localeCompare(a.lastSeenAt || '')
+    );
+    res.json({ ok: true, sessions });
+  });
+
+  // Admin-only deletion of a server-tracked telemetry session
+  app.delete('/api/telemetry/sessions/:sessionId', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const targetId = String(req.params.sessionId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,140}$/.test(targetId)) {
+      res.status(400).json({ error: 'Invalid sessionId.' });
+      return;
+    }
+    const list = loadStoredTelemetrySessions();
+    const next = list.filter((s) => s.sessionId !== targetId);
+    if (next.length !== list.length) {
+      saveStoredTelemetrySessions(next);
+    }
+    res.json({ ok: true, deleted: list.length - next.length });
   });
 
   // Public non-secret fairness signing status (only exposes 8-char key fingerprint)
