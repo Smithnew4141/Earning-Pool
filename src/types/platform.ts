@@ -879,12 +879,43 @@ export interface P2PBalanceBucket {
   escrowLocked: number;
 }
 
+export type P2PKycDocumentType = 'NATIONAL_ID' | 'PASSPORT' | 'DRIVERS_LICENSE';
+
+export interface P2PKycDocuments {
+  idDocType: P2PKycDocumentType;
+  idDocNumber: string;
+  idFrontUrl: string;
+  idFrontName: string;
+  idBackUrl?: string;
+  idBackName?: string;
+  selfieUrl: string;
+  selfieName: string;
+  submittedAt: string;
+}
+
 export interface P2PSecurityProfile {
   uid: string;
+  profileCreated?: boolean;
+  p2pNickname?: string;
+  bio?: string;
+  country?: string;
+  defaultFiatCurrency?: string;
+  dateOfBirth?: string;
+  address?: string;
+  idDocType?: P2PKycDocumentType;
+  idDocNumberMasked?: string;
   twoFaEnabled: boolean;
   antiPhishingCode: string;
   kycFullName: string;
-  kycStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED';
+  kycStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
+  kycSubmittedAt?: string;
+  kycReviewedAt?: string;
+  kycReviewedBy?: string;
+  kycRejectionReason?: string;
+  hasKycDocuments?: boolean;
+  kycFrontUploaded?: boolean;
+  kycBackUploaded?: boolean;
+  kycSelfieUploaded?: boolean;
   linkedAccountName: string;
   nameMatched: boolean;
   verifiedMerchant: boolean;
@@ -902,7 +933,7 @@ export interface P2PAuditLog {
   actorUid: string;
   actorEmail: string;
   action: string;
-  targetType: 'ORDER' | 'AD' | 'SECURITY' | 'SETTINGS' | 'WALLET';
+  targetType: 'ORDER' | 'AD' | 'SECURITY' | 'SETTINGS' | 'WALLET' | 'KYC';
   targetId: string;
   summary: string;
   ipAddress: string;

@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { P2PProfileKyc } from './P2PProfileKyc';
 import {
   BANK_AND_CARD_METHODS,
   EWALLET_GAMING_METHODS,
@@ -136,12 +137,8 @@ export function P2PMarketplace({
     terms: 'Fast release after payment confirmation. Send from your verified account name only.',
   });
 
-  // Security / 2FA state
-  const [antiPhishingInput, setAntiPhishingInput] = useState('');
-  const [kycNameInput, setKycNameInput] = useState('');
-  const [linkedNameInput, setLinkedNameInput] = useState('');
+  // 2FA setup secret state
   const [pending2FaSecret, setPending2FaSecret] = useState('');
-  const [totpVerifyInput, setTotpVerifyInput] = useState('');
 
   const countryList = useMemo(() => {
     const seen = new Set<string>();
@@ -211,9 +208,6 @@ export function P2PMarketplace({
       setBalances(json.balances || {});
       if (json.security) {
         setSecurity(json.security);
-        setAntiPhishingInput(json.security.antiPhishingCode || '');
-        setKycNameInput(json.security.kycFullName || '');
-        setLinkedNameInput(json.security.linkedAccountName || '');
       }
       setMyAds(Array.isArray(json.myAds) ? json.myAds : []);
       setMyOrders(Array.isArray(json.myOrders) ? json.myOrders : []);
@@ -471,7 +465,6 @@ export function P2PMarketplace({
         setSecurity(json.security);
         if (payload.action === 'enable_2fa') {
           setPending2FaSecret('');
-          setTotpVerifyInput('');
         }
       }
       onNotify('ok', okMsg);
@@ -570,7 +563,7 @@ export function P2PMarketplace({
           { id: 'market', label: 'Marketplace' },
           { id: 'orders', label: `My Orders (${myOrders.length})` },
           { id: 'my_ads', label: `Post & My Ads (${myAds.length})` },
-          { id: 'security', label: 'Security & KYC' },
+          { id: 'security', label: 'P2P Profile & KYC' },
         ].map((t) => (
           <button
             key={t.id}
@@ -586,6 +579,38 @@ export function P2PMarketplace({
           </button>
         ))}
       </div>
+
+      {/* Prompt banner when signed-in user hasn't created P2P Profile or verified KYC */}
+      {uid && subTab !== 'security' && (!security?.profileCreated || security?.kycStatus !== 'VERIFIED') && (
+        <div className="rounded-2xl bg-amber-950/35 border border-amber-500/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-amber-100">
+            {!security?.profileCreated ? (
+              <span>
+                <strong>Create your P2P Profile &amp; Verify Documents</strong> — set your nickname, country, linked payment name, and upload your NID/Passport &amp; selfie to trade safely.
+              </span>
+            ) : security.kycStatus === 'PENDING' ? (
+              <span>
+                <strong>KYC Verification Pending Review</strong> — your identity documents are submitted and awaiting Admin/Moderator verification.
+              </span>
+            ) : security.kycStatus === 'REJECTED' ? (
+              <span>
+                <strong>KYC Rejected</strong> — {security.kycRejectionReason || 'Please re-submit clear identity documents.'}
+              </span>
+            ) : (
+              <span>
+                <strong>Complete Document Verification (KYC)</strong> — upload your ID front/back and liveness selfie to verify your P2P profile.
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('security')}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-extrabold whitespace-nowrap cursor-pointer"
+          >
+            {!security?.profileCreated ? 'Create P2P Profile' : 'View / Verify Docs'}
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: BINANCE-STYLE MARKETPLACE */}
       {subTab === 'market' && (
@@ -1244,151 +1269,20 @@ export function P2PMarketplace({
         </div>
       )}
 
-      {/* TAB 4: SECURITY, 2FA (TOTP) & KYC NAME MATCH */}
+      {/* TAB 4: P2P PROFILE CREATION, DOCUMENT VERIFICATION (KYC & LIVENESS) & 2FA */}
       {subTab === 'security' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="rounded-2xl bg-[#0F1014] border border-slate-800 p-5 space-y-4">
-            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-emerald-400" />
-              <span>Two-Factor Authentication (TOTP 2FA)</span>
-            </h2>
-            <p className="text-xs text-slate-400">
-              Protect escrow fund releases with a real RFC 6238 authenticator app (Google Authenticator / Authy).
-            </p>
-            {security?.twoFaEnabled ? (
-              <div className="space-y-3">
-                <div className="rounded-xl bg-emerald-950/40 border border-emerald-700 px-3.5 py-2.5 text-xs text-emerald-300 font-semibold">
-                  2FA is currently ENABLED on your P2P account.
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={totpVerifyInput}
-                    onChange={(e) => setTotpVerifyInput(e.target.value)}
-                    placeholder="6-digit code to disable"
-                    className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs font-mono text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void handleSecurityAction(
-                        { action: 'disable_2fa', totpCode: totpVerifyInput },
-                        '2FA disabled. Security cooldown applied.'
-                      )
-                    }
-                    className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                  >
-                    Disable 2FA
-                  </button>
-                </div>
-              </div>
-            ) : pending2FaSecret ? (
-              <div className="space-y-3">
-                <div className="rounded-xl bg-slate-950 border border-amber-500/40 p-3 text-xs">
-                  <div className="text-slate-400">Add this secret key to Google Authenticator:</div>
-                  <div className="font-mono font-bold text-[#FDE08D] break-all mt-1 select-all">{pending2FaSecret}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={totpVerifyInput}
-                    onChange={(e) => setTotpVerifyInput(e.target.value)}
-                    placeholder="Enter 6-digit code"
-                    className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs font-mono text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void handleSecurityAction(
-                        { action: 'enable_2fa', totpCode: totpVerifyInput },
-                        '2FA enabled successfully!'
-                      )
-                    }
-                    className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold cursor-pointer"
-                  >
-                    Verify &amp; Enable
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() =>
-                  void handleSecurityAction({ action: 'generate_2fa' }, '2FA secret generated. Scan or enter it in your app.')
-                }
-                className="px-4 py-2.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold cursor-pointer"
-              >
-                Setup TOTP 2FA
-              </button>
-            )}
-          </div>
-
-          <div className="rounded-2xl bg-[#0F1014] border border-slate-800 p-5 space-y-3.5">
-            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#FDE08D]" />
-              <span>Anti-Phishing &amp; KYC Name Matching</span>
-            </h2>
-            <div>
-              <label className="text-[11px] text-slate-400 block mb-1">Anti-Phishing Code</label>
-              <input
-                type="text"
-                value={antiPhishingInput}
-                onChange={(e) => setAntiPhishingInput(e.target.value)}
-                placeholder="e.g. SAFE-2026"
-                className="w-full h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-400 block mb-1">KYC Legal Full Name</label>
-              <input
-                type="text"
-                value={kycNameInput}
-                onChange={(e) => setKycNameInput(e.target.value)}
-                placeholder="As shown on National ID / Passport"
-                className="w-full h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-400 block mb-1">Linked Bank / Mobile Wallet Account Name</label>
-              <input
-                type="text"
-                value={linkedNameInput}
-                onChange={(e) => setLinkedNameInput(e.target.value)}
-                placeholder="Must match KYC name strictly"
-                className="w-full h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white"
-              />
-            </div>
-            <div className="flex items-center justify-between text-xs pt-1">
-              <span className="text-slate-400">
-                KYC Status: <strong className="text-amber-300">{security?.kycStatus || 'UNVERIFIED'}</strong>
-              </span>
-              <span className={security?.nameMatched ? 'text-emerald-400 font-bold' : 'text-rose-300'}>
-                {security?.nameMatched ? 'Name Matched' : 'Name Not Matched'}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() =>
-                void handleSecurityAction(
-                  {
-                    action: 'update_profile',
-                    antiPhishingCode: antiPhishingInput,
-                    kycFullName: kycNameInput,
-                    linkedAccountName: linkedNameInput,
-                  },
-                  'P2P security & KYC profile updated.'
-                )
-              }
-              className="w-full py-2.5 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-extrabold cursor-pointer"
-            >
-              Save Security Profile
-            </button>
-          </div>
-        </div>
+        <P2PProfileKyc
+          uid={uid}
+          displayName={displayName}
+          security={security}
+          pending2FaSecret={pending2FaSecret}
+          busy={busy}
+          getAuthHeader={getAuthHeader}
+          onSecurityAction={handleSecurityAction}
+          onProfileUpdated={setSecurity}
+          onRequireAuth={onRequireAuth}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Order Creation Modal */}

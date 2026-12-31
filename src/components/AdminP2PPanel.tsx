@@ -13,6 +13,7 @@ import type {
   P2PAsset,
   P2PAuditLog,
   P2PBalanceBucket,
+  P2PKycDocuments,
   P2POrder,
   P2POrderMessage,
   P2PRiskAlert,
@@ -55,6 +56,12 @@ export function AdminP2PPanel({
   const [selectedOrder, setSelectedOrder] = useState<P2POrder | null>(null);
   const [orderMsgs, setOrderMsgs] = useState<P2POrderMessage[]>([]);
   const [resolutionNote, setResolutionNote] = useState('');
+
+  // KYC Document Verification Review Modal state
+  const [kycModalUser, setKycModalUser] = useState<P2PSecurityProfile | null>(null);
+  const [kycModalDocs, setKycModalDocs] = useState<P2PKycDocuments | null>(null);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycRejectReason, setKycRejectReason] = useState('');
 
   // Admin P2P wallet credit form
   const [creditUid, setCreditUid] = useState('');
@@ -106,6 +113,60 @@ export function AdminP2PPanel({
     if (res.ok) {
       const json = (await res.json()) as { messages?: P2POrderMessage[] };
       setOrderMsgs(json.messages || []);
+    }
+  };
+
+  const openKycReview = async (userRow: AdminP2PUserRow) => {
+    setKycModalUser(userRow);
+    setKycModalDocs(null);
+    setKycRejectReason(userRow.kycRejectionReason || '');
+    setKycLoading(true);
+    try {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/p2p/admin/users/${encodeURIComponent(userRow.uid)}/kyc`, { headers });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          profile?: P2PSecurityProfile;
+          documents?: P2PKycDocuments | null;
+        };
+        if (json.profile) setKycModalUser(json.profile);
+        setKycModalDocs(json.documents || null);
+      } else {
+        onNotify('err', 'Could not load KYC verification documents.');
+      }
+    } finally {
+      setKycLoading(false);
+    }
+  };
+
+  const handleKycDecision = async (status: 'VERIFIED' | 'REJECTED') => {
+    if (!kycModalUser) return;
+    if (status === 'REJECTED' && kycRejectReason.trim().length < 4) {
+      onNotify('err', 'Please provide a clear rejection reason for the user.');
+      return;
+    }
+    setBusy(`kyc_${status}`);
+    try {
+      const headers = await getHeaders();
+      const res = await fetch(`/api/p2p/admin/users/${encodeURIComponent(kycModalUser.uid)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          kycStatus: status,
+          ...(status === 'REJECTED' ? { kycRejectionReason: kycRejectReason.trim() } : {}),
+        }),
+      });
+      if (!res.ok) {
+        onNotify('err', 'Failed to update KYC verification status.');
+        return;
+      }
+      onNotify('ok', status === 'VERIFIED' ? 'User KYC approved & verified.' : 'User KYC rejected with reason.');
+      setKycModalUser(null);
+      setKycModalDocs(null);
+      setKycRejectReason('');
+      await loadAll();
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -213,7 +274,7 @@ export function AdminP2PPanel({
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="text-xs text-slate-400">Active Ads</div>
           <div className="text-2xl font-bold font-mono text-white mt-1">{ads.filter((a) => a.status === 'ACTIVE').length}</div>
@@ -221,6 +282,12 @@ export function AdminP2PPanel({
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="text-xs text-slate-400">Total Orders</div>
           <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{orders.length}</div>
+        </div>
+        <div className="bg-slate-900 border border-sky-800/70 rounded-xl p-4">
+          <div className="text-xs text-sky-300">Pending KYC</div>
+          <div className="text-2xl font-bold font-mono text-sky-300 mt-1">
+            {users.filter((u) => u.kycStatus === 'PENDING').length}
+          </div>
         </div>
         <div className="bg-slate-900 border border-amber-800/70 rounded-xl p-4">
           <div className="text-xs text-amber-300">Open Disputes</div>
@@ -410,12 +477,39 @@ export function AdminP2PPanel({
               {users.map((u) => (
                 <div key={u.uid} className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-mono text-white font-semibold">{u.uid}</div>
-                    <div className="text-[10px] text-slate-400">
-                      KYC: {u.kycStatus} · NameMatch: {u.nameMatched ? 'YES' : 'NO'} · Trades: {u.completedOrders} ok / {u.cancelledOrders} cancel
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-white">{u.p2pNickname || u.uid}</span>
+                      <span className="font-mono text-[10px] text-slate-500">({u.uid.slice(0, 8)}…)</span>
+                      {u.country && <span className="text-[10px] text-sky-300">{u.country}</span>}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      KYC:{' '}
+                      <span className={
+                        u.kycStatus === 'VERIFIED'
+                          ? 'text-emerald-400 font-bold'
+                          : u.kycStatus === 'PENDING'
+                          ? 'text-amber-300 font-bold'
+                          : u.kycStatus === 'REJECTED'
+                          ? 'text-rose-400 font-bold'
+                          : 'text-slate-400'
+                      }>
+                        {u.kycStatus}
+                      </span>{' '}
+                      · Docs: {u.hasKycDocuments ? 'UPLOADED' : 'NONE'} · NameMatch: {u.nameMatched ? 'YES' : 'NO'} · Trades: {u.completedOrders} ok / {u.cancelledOrders} cancel
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void openKycReview(u)}
+                      className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                        u.kycStatus === 'PENDING'
+                          ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-sky-300'
+                      }`}
+                    >
+                      Review KYC
+                    </button>
                     {isAdmin && (
                       <button
                         type="button"
@@ -559,6 +653,102 @@ export function AdminP2PPanel({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* KYC Document Verification Review Modal (Top-Middle!) */}
+      {kycModalUser && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center pt-12 sm:pt-16 px-4 pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <BadgeCheck className="w-4 h-4 text-sky-400" />
+                  <span>KYC Verification Review: {kycModalUser.p2pNickname || kycModalUser.uid}</span>
+                </h3>
+                <p className="text-xs text-slate-400 font-mono mt-0.5">
+                  UID: {kycModalUser.uid} · Status: {kycModalUser.kycStatus}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setKycModalUser(null); setKycModalDocs(null); }}
+                className="text-slate-400 hover:text-white cursor-pointer text-sm"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs bg-slate-950 border border-slate-800 rounded-xl p-3.5">
+              <div><span className="text-slate-500 block">Legal Name (ID)</span><strong className="text-white">{kycModalUser.kycFullName || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Linked Account Name</span><strong className="text-white">{kycModalUser.linkedAccountName || '—'}</strong></div>
+              <div>
+                <span className="text-slate-500 block">AML Name Match</span>
+                <strong className={kycModalUser.nameMatched ? 'text-emerald-400' : 'text-rose-400'}>
+                  {kycModalUser.nameMatched ? 'MATCHED' : 'MISMATCH'}
+                </strong>
+              </div>
+              <div><span className="text-slate-500 block">Country / Fiat</span><strong className="text-slate-200">{kycModalUser.country || '—'} ({kycModalUser.defaultFiatCurrency || '—'})</strong></div>
+              <div><span className="text-slate-500 block">Date of Birth</span><strong className="text-slate-200">{kycModalUser.dateOfBirth || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Address</span><strong className="text-slate-200">{kycModalUser.address || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Document Type</span><strong className="text-amber-300 font-mono">{kycModalDocs?.idDocType || kycModalUser.idDocType || '—'}</strong></div>
+              <div className="col-span-2"><span className="text-slate-500 block">Document Number</span><strong className="text-amber-300 font-mono">{kycModalDocs?.idDocNumber || kycModalUser.idDocNumberMasked || '—'}</strong></div>
+            </div>
+
+            {kycLoading ? (
+              <div className="text-center py-6 text-xs text-slate-400">Loading submitted verification images...</div>
+            ) : !kycModalDocs ? (
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 text-xs text-slate-400 text-center">
+                No ID or selfie verification documents uploaded by this user yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">ID Front</div>
+                  <img src={kycModalDocs.idFrontUrl} alt="ID Front" className="w-full h-44 object-contain rounded-lg bg-black" />
+                </div>
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">ID Back</div>
+                  {kycModalDocs.idBackUrl ? (
+                    <img src={kycModalDocs.idBackUrl} alt="ID Back" className="w-full h-44 object-contain rounded-lg bg-black" />
+                  ) : (
+                    <div className="h-44 flex items-center justify-center text-[11px] text-slate-500 bg-black/40 rounded-lg">Not required / omitted</div>
+                  )}
+                </div>
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">Liveness Selfie</div>
+                  <img src={kycModalDocs.selfieUrl} alt="Liveness Selfie" className="w-full h-44 object-contain rounded-lg bg-black" />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-2 border-t border-slate-800">
+              <input
+                type="text"
+                value={kycRejectReason}
+                onChange={(e) => setKycRejectReason(e.target.value)}
+                placeholder="Rejection reason (required if rejecting, e.g., blurry ID photo or name mismatch)..."
+                className="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleKycDecision('VERIFIED')}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Verify KYC
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleKycDecision('REJECTED')}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" /> Reject KYC
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

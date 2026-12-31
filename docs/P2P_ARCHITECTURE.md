@@ -158,7 +158,9 @@ erDiagram
 | `GET` | `/api/merchants/by-country?country=...` | Public | N/A | Non-PII list of active/verified merchants filtered strictly by country |
 | `GET` | `/api/p2p/summary` | Public | N/A | Active P2P ads & global marketplace settings (no secrets/PII) |
 | `GET` | `/api/p2p/me` | User | N/A | Caller's P2P wallet buckets, security/KYC profile (no TOTP secret), own ads, and own orders |
-| `POST` | `/api/p2p/security` | User | No | Configure anti-phishing code, KYC full name, linked fiat payment accounts (name-matching check), and RFC 6238 TOTP 2FA setup/verify/disable |
+| `POST` | `/api/p2p/security` | User | No | Configure P2P profile draft, anti-phishing code, KYC full name, linked fiat payment accounts (name-matching check), and RFC 6238 TOTP 2FA setup/verify/disable |
+| `GET` | `/api/p2p/kyc/me` | User | N/A | Fetch caller's own P2P profile and uploaded KYC verification documents |
+| `POST` | `/api/p2p/kyc/submit` | User | No | Create P2P profile & submit magic-bytes validated ID front/back + liveness selfie (sets `PENDING`, max 2MB each) |
 | `POST` | `/api/p2p/ads` | User | Yes | Publish a BUY/SELL ad (SELL ads lock asset inventory inside atomic mutex) |
 | `PATCH` | `/api/p2p/ads/:adId` | Owner | No | Pause/resume ad status |
 | `DELETE` | `/api/p2p/ads/:adId` | Owner | No | Cancel ad and unlock remaining SELL inventory |
@@ -169,10 +171,11 @@ erDiagram
 | `POST` | `/api/p2p/orders/:orderId/cancel` | Buyer / Seller | Yes | Cancel pending order, refund escrow back to seller, increment cancellation risk counter / trigger cooldown |
 | `POST` | `/api/p2p/orders/:orderId/dispute` | Buyer / Seller | Yes | Freeze escrow and open appeal (`DISPUTED`) with reason |
 | `POST` | `/api/p2p/orders/:orderId/messages` | Participant / Staff | No | Append immutable text or validated image message to per-order chat |
-| `GET` | `/api/p2p/admin/overview` | Admin / Moderator | N/A | Full order/dispute queue, ads, risk alerts, user profiles, settings, and immutable audit log |
+| `GET` | `/api/p2p/admin/overview` | Admin / Moderator | N/A | Full order/dispute queue, ads, risk alerts, user profiles (masked doc numbers), settings, and immutable audit log |
+| `GET` | `/api/p2p/admin/users/:uid/kyc` | Admin / Moderator | N/A | Inspect user's full P2P profile & uploaded KYC verification documents (audit-logged) |
 | `POST` | `/api/p2p/admin/orders/:orderId/resolve` | Admin / Moderator | Yes | Resolve `DISPUTED` order: `RELEASE_TO_BUYER` or `REFUND_TO_SELLER` with resolution note |
 | `POST` | `/api/p2p/admin/settings` | Admin only | No | Update marketplace kill-switch, fee bps, default payment window, cooldown, and 2FA enforcement |
-| `POST` | `/api/p2p/admin/users/:uid` | Admin / Moderator* | No | Update merchant verification/KYC/freeze state (*manual escrow balance credits are strictly Admin-only) |
+| `POST` | `/api/p2p/admin/users/:uid` | Admin / Moderator* | No | Approve/reject KYC (with reason), update merchant verification/freeze state (*manual escrow balance credits are strictly Admin-only) |
 
 ---
 

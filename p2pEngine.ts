@@ -104,13 +104,39 @@ interface P2PBalanceBucket {
   escrowLocked: number;
 }
 
+type P2PKycDocumentType = 'NATIONAL_ID' | 'PASSPORT' | 'DRIVERS_LICENSE';
+
+interface P2PKycDocuments {
+  idDocType: P2PKycDocumentType;
+  idDocNumber: string;
+  idFrontUrl: string;
+  idFrontName: string;
+  idBackUrl?: string;
+  idBackName?: string;
+  selfieUrl: string;
+  selfieName: string;
+  submittedAt: string;
+}
+
 interface P2PSecurityRecord {
   uid: string;
+  profileCreated?: boolean;
+  p2pNickname?: string;
+  bio?: string;
+  country?: string;
+  defaultFiatCurrency?: string;
+  dateOfBirth?: string;
+  address?: string;
+  idDocType?: P2PKycDocumentType;
   twoFaEnabled: boolean;
   twoFaSecretBase32?: string;
   antiPhishingCode: string;
   kycFullName: string;
-  kycStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED';
+  kycStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
+  kycSubmittedAt?: string;
+  kycReviewedAt?: string;
+  kycReviewedBy?: string;
+  kycRejectionReason?: string;
   linkedAccountName: string;
   nameMatched: boolean;
   verifiedMerchant: boolean;
@@ -128,7 +154,7 @@ interface P2PAuditLog {
   actorUid: string;
   actorEmail: string;
   action: string;
-  targetType: 'ORDER' | 'AD' | 'SECURITY' | 'SETTINGS' | 'WALLET';
+  targetType: 'ORDER' | 'AD' | 'SECURITY' | 'SETTINGS' | 'WALLET' | 'KYC';
   targetId: string;
   summary: string;
   ipAddress: string;
@@ -160,6 +186,7 @@ interface P2PStore {
   settings: P2PSettings;
   balances: Record<string, Record<string, P2PBalanceBucket>>;
   security: Record<string, P2PSecurityRecord>;
+  kycDocs: Record<string, P2PKycDocuments>;
   ads: P2PAd[];
   orders: P2POrder[];
   messages: Record<string, P2POrderMessage[]>;
@@ -290,6 +317,7 @@ function defaultStore(): P2PStore {
     },
     balances: {},
     security: {},
+    kycDocs: {},
     ads: [],
     orders: [],
     messages: {},
@@ -299,9 +327,27 @@ function defaultStore(): P2PStore {
   };
 }
 
-function publicSecurityView(rec: P2PSecurityRecord) {
+function maskDocNumber(raw?: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (trimmed.length <= 4) return '•'.repeat(trimmed.length);
+  return `${'•'.repeat(Math.max(4, trimmed.length - 4))}${trimmed.slice(-4)}`;
+}
+
+function publicSecurityView(rec: P2PSecurityRecord, docs?: P2PKycDocuments) {
   const { twoFaSecretBase32: _secret, ...safe } = rec;
-  return safe;
+  return {
+    ...safe,
+    profileCreated: Boolean(
+      rec.profileCreated || (rec.p2pNickname && rec.country && rec.kycFullName)
+    ),
+    idDocType: docs?.idDocType || rec.idDocType,
+    idDocNumberMasked: docs?.idDocNumber ? maskDocNumber(docs.idDocNumber) : undefined,
+    hasKycDocuments: Boolean(docs?.idFrontUrl && docs?.selfieUrl),
+    kycFrontUploaded: Boolean(docs?.idFrontUrl),
+    kycBackUploaded: Boolean(docs?.idBackUrl),
+    kycSelfieUploaded: Boolean(docs?.selfieUrl),
+  };
 }
 
 export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
@@ -350,6 +396,7 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
         settings: { ...defaultStore().settings, ...(parsed.settings || {}) },
         balances: parsed.balances || {},
         security: parsed.security || {},
+        kycDocs: parsed.kycDocs || {},
         ads: Array.isArray(parsed.ads) ? parsed.ads : [],
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         messages: parsed.messages || {},
@@ -619,7 +666,7 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
         ok: true,
         serverNowMs: Date.now(),
         balances,
-        security: publicSecurityView(sec),
+        security: publicSecurityView(sec, store.kycDocs[caller.uid]),
         myAds: store.ads.filter((a) => a.ownerUid === caller.uid),
         myOrders: store.orders
           .filter((o) => o.buyerUid === caller.uid || o.sellerUid === caller.uid)
@@ -699,6 +746,22 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
       }
 
       if (action === 'update_profile') {
+        if (typeof body.p2pNickname === 'string') {
+          const nick = cleanStr(body.p2pNickname, 40);
+          if (nick) {
+            sec.p2pNickname = nick;
+            for (const ad of store.ads) {
+              if (ad.ownerUid === caller.uid) ad.ownerName = nick;
+            }
+          }
+        }
+        if (typeof body.bio === 'string') sec.bio = cleanStr(body.bio, 240);
+        if (typeof body.country === 'string') sec.country = cleanStr(body.country, 80);
+        if (typeof body.defaultFiatCurrency === 'string') {
+          sec.defaultFiatCurrency = cleanStr(body.defaultFiatCurrency, 8).toUpperCase();
+        }
+        if (typeof body.dateOfBirth === 'string') sec.dateOfBirth = cleanStr(body.dateOfBirth, 20);
+        if (typeof body.address === 'string') sec.address = cleanStr(body.address, 200);
         if (typeof body.antiPhishingCode === 'string') {
           sec.antiPhishingCode = cleanStr(body.antiPhishingCode, 24);
         }
@@ -706,11 +769,13 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
           const nextName = cleanStr(body.kycFullName, 80);
           if (nextName && nextName !== sec.kycFullName) {
             sec.kycFullName = nextName;
-            if (sec.kycStatus === 'UNVERIFIED') sec.kycStatus = 'PENDING';
           }
         }
         if (typeof body.linkedAccountName === 'string') {
           sec.linkedAccountName = cleanStr(body.linkedAccountName, 80);
+        }
+        if (sec.p2pNickname && sec.country && sec.kycFullName) {
+          sec.profileCreated = true;
         }
         sec.nameMatched =
           Boolean(sec.kycFullName) &&
@@ -724,16 +789,190 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
           'SECURITY_PROFILE_UPDATED',
           'SECURITY',
           caller.uid,
-          `Updated P2P security/KYC profile (nameMatched=${sec.nameMatched}).`
+          `Updated P2P profile (profileCreated=${Boolean(sec.profileCreated)}, nameMatched=${sec.nameMatched}).`
         );
         saveStore(store);
-        res.json({ ok: true, security: publicSecurityView(sec) });
+        res.json({ ok: true, security: publicSecurityView(sec, store.kycDocs[caller.uid]) });
         return;
       }
 
       res.status(400).json({ error: 'Unknown security action.' });
     });
   });
+
+  // 3b) GET OWN KYC DOCUMENTS (Owner only)
+  app.get('/api/p2p/kyc/me', async (req, res) => {
+    const caller = await deps.resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    await withLock(() => {
+      const store = loadStore();
+      const sec = getOrInitSecurity(store, caller.uid);
+      const docs = store.kycDocs[caller.uid] || null;
+      res.json({
+        ok: true,
+        security: publicSecurityView(sec, docs || undefined),
+        documents: docs,
+      });
+    });
+  });
+
+  // 3c) CREATE P2P PROFILE & SUBMIT KYC DOCUMENT VERIFICATION (ID Front/Back + Liveness Selfie)
+  app.post(
+    '/api/p2p/kyc/submit',
+    express.json({ limit: '10mb' }),
+    async (req, res) => {
+      const caller = await deps.resolveAuthCaller(req);
+      if (!caller) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!checkRateLimit(`kyc:${caller.uid}`, 8)) {
+        res.status(429).json({ error: 'Too many verification submissions. Please wait a minute.' });
+        return;
+      }
+      await withLock(() => {
+        const store = loadStore();
+        const sec = getOrInitSecurity(store, caller.uid);
+        const body = (req.body || {}) as Record<string, unknown>;
+
+        const p2pNickname = cleanStr(body.p2pNickname, 40);
+        const bio = cleanStr(body.bio, 240);
+        const country = cleanStr(body.country, 80);
+        const defaultFiatCurrency = cleanStr(body.defaultFiatCurrency, 8).toUpperCase();
+        const kycFullName = cleanStr(body.kycFullName, 80);
+        const linkedAccountName = cleanStr(body.linkedAccountName, 80);
+        const dateOfBirth = cleanStr(body.dateOfBirth, 20);
+        const address = cleanStr(body.address, 200);
+        const antiPhishingCode = cleanStr(body.antiPhishingCode, 24);
+        const idDocTypeRaw = cleanStr(body.idDocType, 24).toUpperCase();
+        const idDocNumber = cleanStr(body.idDocNumber, 40).replace(/[^a-zA-Z0-9-]/g, '');
+        const declarationAccepted = body.declarationAccepted === true;
+
+        if (!p2pNickname || p2pNickname.length < 2) {
+          res.status(400).json({ error: 'P2P Nickname must be at least 2 characters.' });
+          return;
+        }
+        if (!country || !defaultFiatCurrency) {
+          res.status(400).json({ error: 'Country and default fiat currency are required.' });
+          return;
+        }
+        if (!kycFullName || kycFullName.length < 3) {
+          res.status(400).json({ error: 'Legal full name (as shown on ID) is required.' });
+          return;
+        }
+        if (!linkedAccountName || linkedAccountName.length < 3) {
+          res.status(400).json({ error: 'Linked bank / mobile wallet account holder name is required.' });
+          return;
+        }
+        if (!dateOfBirth || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+          res.status(400).json({ error: 'Valid Date of Birth (YYYY-MM-DD) is required.' });
+          return;
+        }
+        if (!address || address.length < 5) {
+          res.status(400).json({ error: 'Residential address / city is required.' });
+          return;
+        }
+        if (
+          idDocTypeRaw !== 'NATIONAL_ID' &&
+          idDocTypeRaw !== 'PASSPORT' &&
+          idDocTypeRaw !== 'DRIVERS_LICENSE'
+        ) {
+          res.status(400).json({ error: 'Select National ID, Passport, or Driver\'s License.' });
+          return;
+        }
+        if (!idDocNumber || idDocNumber.length < 4) {
+          res.status(400).json({ error: 'Valid ID document number (at least 4 characters) is required.' });
+          return;
+        }
+        if (!declarationAccepted) {
+          res.status(400).json({ error: 'Please accept the identity & AML accuracy declaration.' });
+          return;
+        }
+
+        const frontCheck = validateReceiptDataUrl(body.idFrontUrl, body.idFrontName || 'id_front.jpg');
+        if (!frontCheck.ok) {
+          res.status(400).json({ error: `ID Front image error: ${frontCheck.error}` });
+          return;
+        }
+
+        let backUrl: string | undefined;
+        let backName: string | undefined;
+        if (typeof body.idBackUrl === 'string' && body.idBackUrl.trim()) {
+          const backCheck = validateReceiptDataUrl(body.idBackUrl, body.idBackName || 'id_back.jpg');
+          if (!backCheck.ok) {
+            res.status(400).json({ error: `ID Back image error: ${backCheck.error}` });
+            return;
+          }
+          backUrl = backCheck.url;
+          backName = backCheck.name;
+        } else if (idDocTypeRaw !== 'PASSPORT') {
+          res.status(400).json({
+            error: 'ID Back image is required for National ID and Driver\'s License.',
+          });
+          return;
+        }
+
+        const selfieCheck = validateReceiptDataUrl(body.selfieUrl, body.selfieName || 'liveness_selfie.jpg');
+        if (!selfieCheck.ok) {
+          res.status(400).json({ error: `Liveness Selfie error: ${selfieCheck.error}` });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const docs: P2PKycDocuments = {
+          idDocType: idDocTypeRaw,
+          idDocNumber,
+          idFrontUrl: frontCheck.url,
+          idFrontName: frontCheck.name,
+          ...(backUrl ? { idBackUrl: backUrl, idBackName: backName } : {}),
+          selfieUrl: selfieCheck.url,
+          selfieName: selfieCheck.name,
+          submittedAt: nowIso,
+        };
+        store.kycDocs[caller.uid] = docs;
+
+        sec.profileCreated = true;
+        sec.p2pNickname = p2pNickname;
+        sec.bio = bio;
+        sec.country = country;
+        sec.defaultFiatCurrency = defaultFiatCurrency;
+        sec.dateOfBirth = dateOfBirth;
+        sec.address = address;
+        sec.idDocType = idDocTypeRaw;
+        if (antiPhishingCode) sec.antiPhishingCode = antiPhishingCode;
+        sec.kycFullName = kycFullName;
+        sec.linkedAccountName = linkedAccountName;
+        sec.nameMatched = normalizeName(kycFullName) === normalizeName(linkedAccountName);
+        sec.kycStatus = 'PENDING';
+        sec.kycSubmittedAt = nowIso;
+        sec.kycRejectionReason = undefined;
+        sec.updatedAt = nowIso;
+
+        for (const ad of store.ads) {
+          if (ad.ownerUid === caller.uid) ad.ownerName = p2pNickname;
+        }
+
+        pushAudit(
+          store,
+          req,
+          caller,
+          'KYC_SUBMITTED',
+          'KYC',
+          caller.uid,
+          `Submitted P2P Profile (${p2pNickname}) & ${idDocTypeRaw} documents (${maskDocNumber(idDocNumber)}, nameMatched=${sec.nameMatched}).`
+        );
+        saveStore(store);
+        res.json({
+          ok: true,
+          security: publicSecurityView(sec, docs),
+          documents: docs,
+        });
+      });
+    }
+  );
 
   // 4) POST / UPDATE / DELETE ADVERTISEMENTS
   app.post('/api/p2p/ads', async (req, res) => {
@@ -779,6 +1018,7 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
       const terms = cleanStr(body.terms, 400);
       const ownerName =
         cleanStr(body.ownerName, 60) ||
+        sec.p2pNickname ||
         (caller.email ? caller.email.split('@')[0] : caller.uid.slice(0, 10));
 
       if (side !== 'BUY' && side !== 'SELL') {
@@ -1402,7 +1642,7 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
       const store = loadStore();
       if (sweepExpiredOrders(store)) saveStore(store);
       const users = Object.values(store.security).map((s) => ({
-        ...publicSecurityView(s),
+        ...publicSecurityView(s, store.kycDocs[s.uid]),
         balances: store.balances[s.uid] || {},
       }));
       res.json({
@@ -1546,9 +1786,29 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
         }
         pushAudit(store, req, caller, 'MERCHANT_BADGE_UPDATED', 'SECURITY', targetUid, `Set verifiedMerchant=${b.verifiedMerchant}`);
       }
-      if (b.kycStatus === 'VERIFIED' || b.kycStatus === 'PENDING' || b.kycStatus === 'UNVERIFIED') {
+      if (
+        b.kycStatus === 'VERIFIED' ||
+        b.kycStatus === 'REJECTED' ||
+        b.kycStatus === 'PENDING' ||
+        b.kycStatus === 'UNVERIFIED'
+      ) {
         sec.kycStatus = b.kycStatus;
-        pushAudit(store, req, caller, 'KYC_STATUS_UPDATED', 'SECURITY', targetUid, `Set kycStatus=${b.kycStatus}`);
+        sec.kycReviewedAt = new Date().toISOString();
+        sec.kycReviewedBy = caller.email || caller.uid;
+        if (b.kycStatus === 'REJECTED') {
+          sec.kycRejectionReason = cleanStr(b.kycRejectionReason, 300) || 'Documents were unclear or did not match profile details.';
+        } else if (b.kycStatus === 'VERIFIED') {
+          sec.kycRejectionReason = undefined;
+        }
+        pushAudit(
+          store,
+          req,
+          caller,
+          b.kycStatus === 'VERIFIED' ? 'KYC_VERIFIED' : b.kycStatus === 'REJECTED' ? 'KYC_REJECTED' : 'KYC_STATUS_UPDATED',
+          'KYC',
+          targetUid,
+          `Set kycStatus=${b.kycStatus}${sec.kycRejectionReason ? ` (${sec.kycRejectionReason})` : ''}`
+        );
       }
       if (Number.isFinite(Number(b.merchantDepositUsd)) && caller.isAdmin) {
         sec.merchantDepositUsd = Math.max(0, Number(b.merchantDepositUsd));
@@ -1574,7 +1834,37 @@ export function registerP2PRoutes(app: express.Express, deps: P2PDeps): void {
 
       sec.updatedAt = new Date().toISOString();
       saveStore(store);
-      res.json({ ok: true, security: publicSecurityView(sec), balances: store.balances[targetUid] || {} });
+      res.json({ ok: true, security: publicSecurityView(sec, store.kycDocs[targetUid]), balances: store.balances[targetUid] || {} });
+    });
+  });
+
+  // 15) ADMIN / MODERATOR: INSPECT FULL KYC DOCUMENTS FOR A USER
+  app.get('/api/p2p/admin/users/:uid/kyc', async (req, res) => {
+    const caller = await deps.resolveAuthCaller(req);
+    if (!caller || !isModeratorOrAdmin(caller)) {
+      res.status(403).json({ error: 'Admin or Moderator access required.' });
+      return;
+    }
+    await withLock(() => {
+      const targetUid = cleanStr(req.params.uid, 128).replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!targetUid) {
+        res.status(400).json({ error: 'Invalid uid.' });
+        return;
+      }
+      const store = loadStore();
+      const sec = store.security[targetUid];
+      if (!sec) {
+        res.status(404).json({ error: 'P2P user profile not found.' });
+        return;
+      }
+      const docs = store.kycDocs[targetUid] || null;
+      pushAudit(store, req, caller, 'KYC_DOCS_VIEWED', 'KYC', targetUid, 'Moderator opened KYC verification documents for review.');
+      saveStore(store);
+      res.json({
+        ok: true,
+        profile: publicSecurityView(sec, docs || undefined),
+        documents: docs,
+      });
     });
   });
 }
