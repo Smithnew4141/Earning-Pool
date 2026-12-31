@@ -164,7 +164,7 @@
     padding: 3px !important;
   }
   .ep-seat-btn {
-    width: 66px !important;
+    width: 82px !important;
   }
   .ep-seat-avatar {
     width: 32px !important;
@@ -202,7 +202,7 @@
   padding: 3px !important;
 }
 .mobile-landscape-force .ep-seat-btn {
-  width: 66px !important;
+  width: 82px !important;
 }
 .mobile-landscape-force .ep-seat-avatar {
   width: 32px !important;
@@ -429,4 +429,241 @@ body {
   background-color: transparent !important;
   box-shadow: none !important;
 }
+
+/* ============================================================================
+ * MOBILE BROWSER & ANDROID APK PROPORTIONAL SCALING
+ * Strictly scoped to portrait phones (<= 639px wide) and short landscape
+ * phones/APKs (<= 540px tall & <= 1023px wide). Desktop web stays untouched.
+ * ============================================================================ */
+@media (max-width: 639px), ((max-height: 540px) and (max-width: 1023px)) {
+  /* Compact top navigation header */
+  .ep-header {
+    height: 40px !important;
+    border-bottom-width: 1px !important;
+  }
+  .ep-header-inner {
+    padding-left: max(0.6rem, env(safe-area-inset-left)) !important;
+    padding-right: max(0.6rem, env(safe-area-inset-right)) !important;
+    gap: 0.35rem !important;
+  }
+  .ep-header-brand {
+    font-size: 0.8rem !important;
+    gap: 0.35rem !important;
+  }
+  .ep-logo-img {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 6px !important;
+    border-width: 1px !important;
+  }
+  .ep-header-nav {
+    gap: 0.3rem !important;
+  }
+  .ep-nav-btn {
+    min-height: 26px !important;
+    padding: 0.15rem 0.55rem !important;
+    border-radius: 8px !important;
+    font-size: 0.68rem !important;
+    gap: 0.25rem !important;
+    border-width: 1px !important;
+  }
+  .ep-nav-icon {
+    width: 12px !important;
+    height: 12px !important;
+  }
+  .ep-icon-btn {
+    min-height: 26px !important;
+    width: 26px !important;
+    border-radius: 8px !important;
+    border-width: 1px !important;
+  }
+  .ep-icon-svg {
+    width: 13px !important;
+    height: 13px !important;
+  }
+
+  /* Scrollable mobile content shell (Wallet, Profile, Referrals, Winners, P2P, Support) */
+  .ep-mobile-shell {
+    padding-top: 3rem !important;
+    padding-left: max(0.65rem, env(safe-area-inset-left)) !important;
+    padding-right: max(0.65rem, env(safe-area-inset-right)) !important;
+    padding-bottom: max(3.5rem, calc(env(safe-area-inset-bottom) + 2.75rem)) !important;
+  }
+  .ep-mobile-shell > * + *,
+  .ep-mobile-shell .space-y-5 > * + * {
+    margin-top: 0.65rem !important;
+  }
+  .ep-mobile-shell .space-y-4 > * + * {
+    margin-top: 0.5rem !important;
+  }
+  .ep-mobile-shell .space-y-3 > * + * {
+    margin-top: 0.4rem !important;
+  }
+
+  /* Balanced grid & flex gaps */
+  .ep-mobile-shell .gap-5 {
+    gap: 0.6rem !important;
+  }
+  .ep-mobile-shell .gap-4 {
+    gap: 0.5rem !important;
+  }
+  .ep-mobile-shell .gap-3 {
+    gap: 0.4rem !important;
+  }
+
+  /* Balanced card radii, padding & crisp hairline borders */
+  .ep-mobile-shell .rounded-3xl {
+    border-radius: 14px !important;
+    border-width: 1px !important;
+  }
+  .ep-mobile-shell .rounded-2xl {
+    border-radius: 11px !important;
+    border-width: 1px !important;
+  }
+  .ep-mobile-shell .rounded-xl {
+    border-radius: 8px !important;
+  }
+  .ep-mobile-shell .p-5,
+  .ep-mobile-shell .p-6,
+  .ep-mobile-shell .sm\:p-6 {
+    padding: 0.72rem 0.85rem !important;
+  }
+  .ep-mobile-shell .p-4,
+  .ep-mobile-shell .sm\:p-5 {
+    padding: 0.62rem 0.75rem !important;
+  }
+  .ep-mobile-shell .px-4,
+  .ep-mobile-shell .px-5,
+  .ep-mobile-shell .sm\:px-5 {
+    padding-left: 0.72rem !important;
+    padding-right: 0.72rem !important;
+  }
+  .ep-mobile-shell .py-3\.5,
+  .ep-mobile-shell .py-4 {
+    padding-top: 0.5rem !important;
+    padding-bottom: 0.5rem !important;
+  }
+
+  /* Proportional typography inside mobile pages */
+  .ep-mobile-shell .text-3xl {
+    font-size: 1.32rem !important;
+    line-height: 1.2 !important;
+  }
+  .ep-mobile-shell .text-2xl {
+    font-size: 1.12rem !important;
+    line-height: 1.25 !important;
+  }
+  .ep-mobile-shell .text-xl {
+    font-size: 0.98rem !important;
+    line-height: 1.28 !important;
+  }
+  .ep-mobile-shell .text-lg {
+    font-size: 0.88rem !important;
+    line-height: 1.3 !important;
+  }
+  .ep-mobile-shell .text-base,
+  .ep-mobile-shell .sm\:text-base {
+    font-size: 0.8rem !important;
+    line-height: 1.32 !important;
+  }
+  .ep-mobile-shell .text-sm,
+  .ep-mobile-shell .sm\:text-sm {
+    font-size: 0.72rem !important;
+    line-height: 1.35 !important;
+  }
+  .ep-mobile-shell .text-xs {
+    font-size: 0.66rem !important;
+    line-height: 1.3 !important;
+  }
+  .ep-mobile-shell .text-\[11px\] {
+    font-size: 0.62rem !important;
+    line-height: 1.3 !important;
+  }
+  .ep-mobile-shell .text-\[10px\] {
+    font-size: 0.58rem !important;
+    line-height: 1.25 !important;
+  }
+
+  /* Balanced button & input bar heights */
+  .ep-mobile-shell .min-h-\[44px\],
+  .ep-mobile-shell .min-h-\[42px\] {
+    min-height: 34px !important;
+  }
+  .ep-mobile-shell .min-h-\[40px\] {
+    min-height: 32px !important;
+  }
+  .ep-mobile-shell .min-h-\[38px\],
+  .ep-mobile-shell .min-h-\[34px\] {
+    min-height: 30px !important;
+  }
+  .ep-mobile-shell input,
+  .ep-mobile-shell select,
+  .ep-mobile-shell textarea {
+    font-size: 0.72rem !important;
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+  }
+
+  /* Compact icon badges inside mobile cards (e.g., Binance Live Rate, Winner Board) */
+  .ep-mobile-shell .w-9.h-9 {
+    width: 1.9rem !important;
+    height: 1.9rem !important;
+  }
+  .ep-mobile-shell .w-8.h-8 {
+    width: 1.7rem !important;
+    height: 1.7rem !important;
+  }
+
+  /* Floating Customer Service button: smaller & tucked cleanly away from page controls */
+  .ep-support-fab {
+    width: 38px !important;
+    height: 38px !important;
+    border-width: 1.5px !important;
+    bottom: max(0.65rem, env(safe-area-inset-bottom)) !important;
+    right: max(0.65rem, env(safe-area-inset-right)) !important;
+  }
+  .ep-fab-icon {
+    width: 17px !important;
+    height: 17px !important;
+  }
+  .ep-support-drawer {
+    bottom: calc(3.2rem + env(safe-area-inset-bottom)) !important;
+    right: max(0.65rem, env(safe-area-inset-right)) !important;
+    width: min(calc(100vw - 1.3rem), 360px) !important;
+    height: min(calc(100dvh - 4rem), 460px) !important;
+  }
+
+  /* Compact opening Auth Dashboard hero on mobile */
+  .ep-auth-hero {
+    margin-bottom: 0.65rem !important;
+  }
+  .ep-auth-logo {
+    width: 56px !important;
+    height: 56px !important;
+    border-radius: 14px !important;
+  }
+  .ep-modal-panel {
+    border-radius: 14px !important;
+    border-width: 1px !important;
+  }
+}
+
+/* Match compact header scaling when forced-landscape is active on portrait phones */
+.mobile-landscape-force .ep-header {
+  height: 38px !important;
+}
+.mobile-landscape-force .ep-logo-img {
+  width: 22px !important;
+  height: 22px !important;
+}
+.mobile-landscape-force .ep-nav-btn {
+  min-height: 25px !important;
+  padding: 0.1rem 0.5rem !important;
+  font-size: 0.66rem !important;
+}
+.mobile-landscape-force .ep-icon-btn {
+  min-height: 25px !important;
+  width: 25px !important;
+}
+
 

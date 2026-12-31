@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
@@ -1185,7 +1186,7 @@ async function createServer() {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Admin-Session, X-Session-Token, X-EP-Token, X-EP-Admin-Token'
+        'Content-Type, Authorization, X-Requested-With, X-Admin-Session, X-Session-Token, X-EP-Token, X-EP-Admin-Token'
       );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       if (req.method === 'OPTIONS') {
@@ -1998,10 +1999,16 @@ async function createServer() {
     const tok = extractSessionToken(req);
     const opened = tok ? openAuthToken(tok) : null;
     if (!opened) {
-      res.status(401).json({ error: 'Unauthorized' });
+      res.status(200).json({
+        authenticated: false,
+        token: null,
+        user: null,
+        expiresAtMs: null,
+      });
       return;
     }
     res.json({
+      authenticated: true,
       token: tok,
       user: {
         uid: opened.uid,
@@ -5215,11 +5222,19 @@ async function createServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const httpServer = http.createServer(app);
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -5246,8 +5261,8 @@ async function createServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Earning Pool server listening on port ${PORT}`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Earning Pool server listening on port ${PORT} (${isProd ? 'production' : 'development'})`);
   });
 }
 

@@ -4,7 +4,7 @@ import {
   sendPasswordResetEmail,
   verifyPasswordResetCode,
 } from 'firebase/auth';
-import { AlertCircle, CheckCircle2, Crown, KeyRound, Mail, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, KeyRound, Mail, RefreshCw } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { requestPasswordResetCode } from '../lib/platformApi';
 
@@ -161,9 +161,11 @@ export function ResetPasswordActionPage({
     <div className="min-h-[100dvh] w-full bg-[#060509] text-slate-100 flex items-center justify-center p-5">
       <div className="w-full max-w-md rounded-2xl bg-[#0D0B12] border border-[#C5912C]/45 shadow-2xl p-6 space-y-5">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
-            <Crown className="w-5 h-5 text-[#EAB308]" />
-          </div>
+          <img
+            src="/icons/icon-192.png?v=2"
+            alt="Earning Pool"
+            className="w-11 h-11 rounded-xl object-cover border border-amber-400/50 shrink-0"
+          />
           <div>
             <h1 className="text-lg font-extrabold text-[#FDE08D]">Earning Pool</h1>
             <p className="text-xs text-slate-400">Password Reset</p>

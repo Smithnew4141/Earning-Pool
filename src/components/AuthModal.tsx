@@ -13,7 +13,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Crown,
   Eye,
   EyeOff,
   ExternalLink,
@@ -860,14 +859,16 @@ export function AuthModal({
       )}
 
       {isDashboard && (
-        <div className="relative z-10 mb-5 text-center space-y-2 max-w-md">
-          <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#B45309] flex items-center justify-center shadow-[0_0_38px_rgba(234,179,8,0.45)]">
-            <Crown className="w-8 h-8 text-slate-950" />
-          </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-black tracking-tight text-[#FFF7DC]">
+        <div className="ep-auth-hero relative z-10 mb-4 sm:mb-5 text-center space-y-1.5 sm:space-y-2 max-w-md">
+          <img
+            src="/assets/aistudio/Gemini_Generated_Image_c10705f0909daca2_6ac694b0.jpeg"
+            alt="Earning Pool"
+            className="ep-auth-logo mx-auto w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border border-[#C5912C]/65 shadow-[0_0_38px_rgba(234,179,8,0.4)]"
+          />
+          <h1 className="font-display text-xl sm:text-3xl font-black tracking-tight text-[#FFF7DC]">
             <span className="notranslate" translate="no">Earning Pool</span>
           </h1>
-          <p className="text-xs sm:text-sm text-emerald-200/85">
+          <p className="text-[11px] sm:text-sm text-emerald-200/85">
             Create your account or sign in to enter the live game arena
           </p>
         </div>

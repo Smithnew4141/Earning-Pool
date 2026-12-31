@@ -1179,6 +1179,8 @@ export function PoolBoard({
 
   const handleSettleRef = useRef(handleSettle);
   handleSettleRef.current = handleSettle;
+  const handleNextTableRef = useRef(handleNextTable);
+  handleNextTableRef.current = handleNextTable;
 
   // Auto-claim seat escrow & winner payout for non-settling players when another client settles a live room
   useEffect(() => {
@@ -1275,7 +1277,7 @@ export function PoolBoard({
     if (activeRoom?.status === 'SETTLED' && !isSpinning && busy === null) {
       if (autoNextTimerRef.current) clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = setTimeout(() => {
-        void handleNextTable(true);
+        void handleNextTableRef.current(true);
       }, 4300);
     }
     return () => {
@@ -1348,8 +1350,8 @@ export function PoolBoard({
     <div
       className="ep-board-root relative w-full h-full min-h-0 flex flex-col items-center justify-between gap-1 overflow-hidden select-none"
       style={{
-        paddingLeft: `${appearance.boardOuterMarginPx}px`,
-        paddingRight: `${appearance.boardOuterMarginPx}px`,
+        paddingLeft: `max(${appearance.boardOuterMarginPx}px, env(safe-area-inset-left))`,
+        paddingRight: `max(${appearance.boardOuterMarginPx}px, env(safe-area-inset-right))`,
         backgroundColor: appearance.boardBackgroundHex || '#060509',
       }}
     >
@@ -1695,18 +1697,19 @@ export function PoolBoard({
               ? getBotMainWalletMinor(seatName, currency, roomIdx)
               : 0;
 
-            return (
+              const canClickOpenSeat = isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated;
+              return (
               <button
                 key={slot.label}
                 type="button"
                 onClick={() => {
-                  if (isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated) {
+                  if (canClickOpenSeat) {
                     void handleJoin();
                   }
                 }}
-                disabled={busy !== null || (!isOpen && !isMe) || (isOpen && isSeated && !usingDemoTable)}
-                className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[68px] sm:w-[96px] md:w-[112px] flex flex-col items-center transition-transform active:scale-95 ${
-                  isOpen && (!isSeated || usingDemoTable) ? 'cursor-pointer' : 'cursor-default'
+                disabled={busy !== null || !canClickOpenSeat}
+                className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[78px] sm:w-[110px] md:w-[126px] flex flex-col items-center transition-transform active:scale-95 ${
+                  canClickOpenSeat ? 'cursor-pointer' : 'cursor-default'
                 }`}
               >
                 {(isWinner || isMe) && seatUid && (
@@ -1866,7 +1869,7 @@ export function PoolBoard({
         )}
 
         <div className="ep-dock-rows max-w-full overflow-x-auto no-scrollbar py-0.5">
-          {/* Group 1: Add to Pool / Pool Balance + Next */}
+          {/* Group 1: Add to Pool / Pool Balance + Slab */}
           <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -1897,20 +1900,6 @@ export function PoolBoard({
 
             <button
               type="button"
-              onClick={() => void handleNextTable(false)}
-              title={`Next Table (#${currentTableNumber + 1})`}
-              aria-label="Next table"
-              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 to-indigo-700 hover:brightness-110 text-white font-extrabold tracking-wide flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-all active:scale-95"
-            >
-              <span>Next</span>
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
-            </button>
-          </div>
-
-          {/* Group 2: Slab + Table # + PLAY */}
-          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
               onClick={() => {
                 setShowAddToPoolModal(false);
                 setShowTablePicker((v) => (v === 'slab' ? null : 'slab'));
@@ -1921,7 +1910,10 @@ export function PoolBoard({
               <Layers className="w-3 h-3 text-violet-100 shrink-0 stroke-[2.5]" />
               <span>Slab {selectedSlab?.slabNumber ?? selectedSlabNum}</span>
             </button>
+          </div>
 
+          {/* Group 2: Table # + Next + PLAY */}
+          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1933,6 +1925,17 @@ export function PoolBoard({
             >
               <Table2 className="w-3 h-3 text-amber-100 shrink-0 stroke-[2.5]" />
               <span>Table #{currentTableNumber}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleNextTable(false)}
+              title={`Next Table (#${currentTableNumber + 1})`}
+              aria-label="Next table"
+              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 to-indigo-700 hover:brightness-110 text-white font-extrabold tracking-wide flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-all active:scale-95"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
             </button>
 
             <button

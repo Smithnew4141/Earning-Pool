@@ -9,7 +9,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { ArrowLeftRight, ChevronDown, Crown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Headphones, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   fetchGlobalAudioConfig,
   isSoundMuted,
@@ -146,7 +146,7 @@ function PlatformShell() {
       const saved = sessionStorage.getItem('ep_lang_return_tab');
       if (saved) {
         sessionStorage.removeItem('ep_lang_return_tab');
-        if (['pools', 'profile', 'wallet', 'referrals', 'winners', 'support'].includes(saved)) {
+        if (['pools', 'p2p', 'profile', 'wallet', 'referrals', 'winners', 'support'].includes(saved)) {
           return saved as UserTab;
         }
       }
@@ -479,17 +479,20 @@ function PlatformShell() {
   // Restore server-verified HttpOnly session cookie across page refreshes & browser restarts
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/session', { credentials: 'same-origin' })
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    fetch('/api/auth/session', { credentials: 'same-origin', signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) return null;
         return (await res.json()) as {
-          token?: string;
-          expiresAtMs?: number;
-          user?: EmailOtpSession['user'];
+          authenticated?: boolean;
+          token?: string | null;
+          expiresAtMs?: number | null;
+          user?: EmailOtpSession['user'] | null;
         };
       })
       .then((data) => {
-        if (!active || !data?.token || !data?.user || !data?.expiresAtMs) return;
+        if (!active || data?.authenticated === false || !data?.token || !data?.user || !data?.expiresAtMs) return;
         setEmailSession((prev) =>
           prev || {
             token: data.token!,
@@ -509,13 +512,16 @@ function PlatformShell() {
         });
       })
       .catch(() => {
-        // Ignore network errors during silent session restore
+        // Ignore network/timeout errors during silent session restore
       })
       .finally(() => {
+        clearTimeout(timer);
         if (active) setEmailSessionReady(true);
       });
     return () => {
       active = false;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, []);
 
@@ -1015,11 +1021,15 @@ function PlatformShell() {
 
   // Opening Signup Dashboard: After opening the game, unauthenticated users see the Signup dashboard first;
   // after creating an account or signing in, they enter straight into the game with opening music.
-  if (!authReady) {
+  if (!authReady || !emailSessionReady) {
     return (
       <div className="min-h-[100dvh] w-full bg-[#060509] flex flex-col items-center justify-center gap-3 text-[#FDE08D]">
-        <Crown className="w-10 h-10 animate-pulse text-[#EAB308]" />
-        <div className="text-sm font-bold tracking-wider uppercase">Loading Earning Pool...</div>
+        <img
+          src="/icons/icon-192.png?v=2"
+          alt="Earning Pool"
+          className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-[#C5912C]/55 shadow-[0_0_32px_rgba(234,179,8,0.35)] animate-pulse"
+        />
+        <div className="text-xs sm:text-sm font-bold tracking-wider uppercase">Loading Earning Pool...</div>
       </div>
     );
   }
@@ -1123,46 +1133,50 @@ function PlatformShell() {
         onMouseLeave={() => {
           if (isBoard) scheduleHeaderHide();
         }}
-        className={`fixed top-0 left-0 right-0 z-40 h-12 sm:h-14 bg-[#09080C]/92 backdrop-blur-md border-b border-[#C5912C]/35 transition-all duration-300 ${
+        className={`ep-header fixed top-0 left-0 right-0 z-40 h-12 sm:h-14 bg-[#09080C]/92 backdrop-blur-md border-b border-[#C5912C]/35 transition-all duration-300 ${
           isBoard && !headerVisible
             ? '-translate-y-full opacity-0 pointer-events-none'
             : 'translate-y-0 opacity-100'
         }`}
       >
-        <div className="w-full h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+        <div className="ep-header-inner w-full h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setUserTab('pools')}
-            className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+            className="ep-header-brand font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
           >
-            <Crown className="w-4 h-4 sm:w-5 sm:h-5 text-[#EAB308] shrink-0" />
-            <span className="notranslate hidden sm:inline" translate="no">Earning Pool</span>
+            <img
+              src="/icons/icon-192.png?v=2"
+              alt="Earning Pool"
+              className="ep-logo-img w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover border border-[#C5912C]/55 shrink-0"
+            />
+            <span className="ep-brand-text notranslate hidden sm:inline" translate="no">Earning Pool</span>
           </button>
 
-          <nav className="flex items-center gap-1.5 sm:gap-2 shrink-0" aria-label="Main navigation">
+          <nav className="ep-header-nav flex items-center gap-1.5 sm:gap-2 shrink-0" aria-label="Main navigation">
             <button
               type="button"
               onClick={() => setUserTab('pools')}
-              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 isBoard
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
+              <Play className="ep-nav-icon w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
               <span>Play</span>
             </button>
 
             <button
               type="button"
               onClick={() => setUserTab('p2p')}
-              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 userTab === 'p2p'
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <ArrowLeftRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <ArrowLeftRight className="ep-nav-icon w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>P2P</span>
             </button>
 
@@ -1175,13 +1189,13 @@ function PlatformShell() {
                   setUserTab('profile');
                 }
               }}
-              className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 !isBoard && userTab !== 'p2p'
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
             >
-              <UserCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <UserCircle2 className="ep-nav-icon w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Profile</span>
             </button>
 
@@ -1195,9 +1209,9 @@ function PlatformShell() {
               }}
               title={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
               aria-label={soundMuted ? 'Unmute Sound' : 'Mute Sound'}
-              className="min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+              className="ep-icon-btn min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
             >
-              {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+              {soundMuted ? <VolumeX className="ep-icon-svg w-4 h-4 text-slate-400" /> : <Volume2 className="ep-icon-svg w-4 h-4" />}
             </button>
 
             <button
@@ -1205,9 +1219,9 @@ function PlatformShell() {
               onClick={toggleFullscreen}
               title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
               aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-              className="min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
+              className="ep-icon-btn min-h-[32px] w-[32px] sm:min-h-[34px] sm:w-[34px] flex items-center justify-center rounded-xl bg-[#14131A] border border-[#C5912C]/35 text-[#FDE08D] hover:bg-[#1E1C26] shrink-0 cursor-pointer"
             >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isFullscreen ? <Minimize2 className="ep-icon-svg w-4 h-4" /> : <Maximize2 className="ep-icon-svg w-4 h-4" />}
             </button>
           </nav>
         </div>
@@ -1249,7 +1263,7 @@ function PlatformShell() {
         </main>
       ) : (
         <main className="flex-1 w-full min-h-0 overflow-y-auto bg-[#07060A]">
-          <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-14 sm:pt-20 pb-20 sm:pb-12 space-y-4 sm:space-y-5 overflow-x-hidden">
+          <div className="ep-mobile-shell max-w-5xl mx-auto px-3 sm:px-6 pt-14 sm:pt-20 pb-20 sm:pb-12 space-y-4 sm:space-y-5 overflow-x-hidden">
             {fbUser && !isAccountVerified && fbUser.email && (
               <div className="bg-amber-950/60 border border-amber-500/45 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
                 <div className="space-y-0.5 max-w-xl">
@@ -1418,7 +1432,7 @@ function PlatformShell() {
               <div
                 role="dialog"
                 aria-label="Customer Service Live Chat"
-                className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-1.5rem),400px)] h-[min(calc(100dvh-6.5rem),540px)]"
+                className="ep-support-drawer fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:right-6 z-50 w-[min(calc(100vw-1.5rem),400px)] h-[min(calc(100dvh-6.5rem),540px)]"
               >
                 <Suspense fallback={<div className="h-full rounded-2xl bg-[#0D0B12] border border-slate-800 flex items-center justify-center text-xs text-slate-400">Loading chat...</div>}>
                 <UserLiveChatView
@@ -1442,12 +1456,12 @@ function PlatformShell() {
             onClick={() => setSupportPopupOpen((v) => !v)}
             aria-label={supportPopupOpen ? 'Close Customer Service' : 'Open Customer Service'}
             title="Customer Service"
-            className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))] sm:right-6 z-50 w-14 h-14 rounded-full bg-gradient-to-b from-emerald-400 to-emerald-600 border-2 border-[#FDE047]/80 text-slate-950 shadow-[0_10px_30px_rgba(16,185,129,0.45)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+            className="ep-support-fab fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] sm:bottom-[max(1.5rem,env(safe-area-inset-bottom))] sm:right-6 z-50 w-14 h-14 rounded-full bg-gradient-to-b from-emerald-400 to-emerald-600 border-2 border-[#FDE047]/80 text-slate-950 shadow-[0_10px_30px_rgba(16,185,129,0.45)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
           >
             {supportPopupOpen ? (
-              <X className="w-6 h-6 stroke-[2.5]" />
+              <X className="ep-fab-icon w-6 h-6 stroke-[2.5]" />
             ) : (
-              <Headphones className="w-6 h-6 stroke-[2.4]" />
+              <Headphones className="ep-fab-icon w-6 h-6 stroke-[2.4]" />
             )}
           </button>
         </>

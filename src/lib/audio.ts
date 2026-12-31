@@ -6,6 +6,7 @@
 
 import type { AudioGlobalConfig, AudioSlotConfig, AudioSlotKey } from '../types/platform';
 import { AUDIO_SLOT_META } from '../types/platform';
+import { resolveApiUrl } from './appRuntime';
 
 const MUTE_STORAGE_KEY = 'earning_pool_sound_muted';
 const AUDIO_PREFS_STORAGE_KEY = 'earning_pool_audio_prefs_v1';
@@ -122,7 +123,7 @@ function computeSlotVolume(slot: AudioSlotKey): number {
 function getCustomSlotUrl(slot: AudioSlotKey): string {
   const cfg = getSlotAdminConfig(slot);
   if (!cfg || !cfg.url) return '';
-  return cfg.url.trim();
+  return resolveApiUrl(cfg.url.trim());
 }
 
 export function getUserAudioPrefs(): UserAudioPrefs {
@@ -218,7 +219,7 @@ export function getActivePreviewSlot(): AudioSlotKey | null {
 
 export function previewAudioSlot(slot: AudioSlotKey, customUrl?: string, volumeOverride?: number): void {
   stopPreviewAudio();
-  const url = (customUrl !== undefined ? customUrl : getCustomSlotUrl(slot)).trim();
+  const url = resolveApiUrl((customUrl !== undefined ? customUrl : getCustomSlotUrl(slot)).trim());
   const vol = clamp01(volumeOverride !== undefined ? volumeOverride : computeSlotVolume(slot) || 0.75, 0.75);
 
   if (url) {

@@ -24,6 +24,15 @@ export function isUserAppOnly(): boolean {
   return IS_USER_ONLY_BUILD || isNativeAppRuntime();
 }
 
+export function resolveApiUrl(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed || !API_BASE_URL) return trimmed;
+  if (trimmed.startsWith('/api/')) {
+    return `${API_BASE_URL}${trimmed}`;
+  }
+  return trimmed;
+}
+
 let fetchPatched = false;
 
 export function installApiBaseInterceptor(): void {
@@ -32,11 +41,15 @@ export function installApiBaseInterceptor(): void {
   const originalFetch = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {
+      const nextInit: RequestInit | undefined =
+        !init?.credentials || init.credentials === 'same-origin'
+          ? { ...(init || {}), credentials: 'include' }
+          : init;
       if (typeof input === 'string' && input.startsWith('/api/')) {
-        return originalFetch(`${API_BASE_URL}${input}`, init);
+        return originalFetch(`${API_BASE_URL}${input}`, nextInit);
       }
       if (input instanceof URL && input.origin === window.location.origin && input.pathname.startsWith('/api/')) {
-        return originalFetch(`${API_BASE_URL}${input.pathname}${input.search}`, init);
+        return originalFetch(`${API_BASE_URL}${input.pathname}${input.search}`, nextInit);
       }
     } catch {
       // fall through to native fetch
