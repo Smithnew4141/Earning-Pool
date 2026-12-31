@@ -44,6 +44,7 @@ import {
   requestPasswordResetCode,
   verifyPasswordResetCode,
 } from '../lib/platformApi';
+import vipLoungeBg from '../assets/images/vip/lounge_bg.jpg';
 
 const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${encodeURIComponent(
   firebaseConfig.projectId
@@ -827,6 +828,23 @@ export function AuthModal({
       aria-modal={isDashboard ? undefined : 'true'}
       aria-labelledby="auth-modal-title"
     >
+      {isDashboard && (
+        <div className="fixed inset-0 pointer-events-none select-none overflow-hidden -z-0" aria-hidden="true">
+          <img
+            src={vipLoungeBg}
+            alt=""
+            draggable={false}
+            className="w-full h-full object-cover opacity-35 scale-105"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(ellipse at 50% 25%, rgba(16,185,129,0.22) 0%, rgba(11,10,16,0.82) 55%, rgba(5,4,8,0.97) 100%)',
+            }}
+          />
+        </div>
+      )}
       {isDashboard && onToggleSound && (
         <button
           type="button"
@@ -842,7 +860,7 @@ export function AuthModal({
       )}
 
       {isDashboard && (
-        <div className="mb-5 text-center space-y-2 max-w-md">
+        <div className="relative z-10 mb-5 text-center space-y-2 max-w-md">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#B45309] flex items-center justify-center shadow-[0_0_38px_rgba(234,179,8,0.45)]">
             <Crown className="w-8 h-8 text-slate-950" />
           </div>

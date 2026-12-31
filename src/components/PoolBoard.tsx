@@ -31,6 +31,37 @@ import {
   RAIL_THEME_STYLES,
 } from '../lib/platformApi';
 import type { CurrencyCode, DrawRecord, PlatformAppearanceConfig, Room, SlabConfig, SystemFlags, Wallet } from '../types/platform';
+import vipAvatar1 from '../assets/images/vip/avatar_1.jpg';
+import vipAvatar2 from '../assets/images/vip/avatar_2.jpg';
+import vipAvatar3 from '../assets/images/vip/avatar_3.jpg';
+import vipAvatar4 from '../assets/images/vip/avatar_4.jpg';
+import vipAvatar5 from '../assets/images/vip/avatar_5.jpg';
+import vipAvatar6 from '../assets/images/vip/avatar_6.jpg';
+import vipLoungeBg from '../assets/images/vip/lounge_bg.jpg';
+
+const VIP_AVATAR_IMAGES = [
+  vipAvatar1,
+  vipAvatar2,
+  vipAvatar3,
+  vipAvatar4,
+  vipAvatar5,
+  vipAvatar6,
+] as const;
+
+const RAIL_STUD_POSITIONS = [
+  { left: '24%', top: '3.2%' },
+  { left: '38%', top: '1.6%' },
+  { left: '62%', top: '1.6%' },
+  { left: '76%', top: '3.2%' },
+  { left: '24%', top: '96.8%' },
+  { left: '38%', top: '98.4%' },
+  { left: '62%', top: '98.4%' },
+  { left: '76%', top: '96.8%' },
+  { left: '2.2%', top: '50%' },
+  { left: '97.8%', top: '50%' },
+] as const;
+
+const TIMER_DIAL_TICKS = Array.from({ length: 24 }, (_, i) => i * 15);
 
 // Distinct vibrant colors for each individual Slab button inside the Slab selector
 const SLAB_BUTTON_COLORS = [
@@ -96,8 +127,6 @@ const FLYING_COINS = [
 ] as const;
 
 const AVATAR_SKIN_TONES = ['#F2C9A0', '#C68642', '#E8BEAC', '#A66E4E', '#F1C27D', '#D99E76'];
-const AVATAR_HAIR_COLORS = ['#231F20', '#3B2820', '#1C1C28', '#4A2C2A', '#2B1D0E', '#1F2937'];
-const AVATAR_SHIRT_COLORS = ['#4B5563', '#5B21B6', '#1D4ED8', '#0F766E', '#991B1B', '#374151'];
 
 const ROBOT_INITIAL_DELAY_MS = 5_000;
 const ROBOT_RANDOM_MIN_MS = 1_800;
@@ -202,21 +231,56 @@ function appendLocalRobotSeats(room: Room, count: number): Room {
   };
 }
 
-function PlayerAvatarSvg({ seed }: { seed: number }) {
-  const skin = AVATAR_SKIN_TONES[seed % AVATAR_SKIN_TONES.length];
-  const hair = AVATAR_HAIR_COLORS[seed % AVATAR_HAIR_COLORS.length];
-  const shirt = AVATAR_SHIRT_COLORS[seed % AVATAR_SHIRT_COLORS.length];
+function PlayerAvatarSvg({ seed, name }: { seed: number; name?: string }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const avatarSrc = VIP_AVATAR_IMAGES[((seed % VIP_AVATAR_IMAGES.length) + VIP_AVATAR_IMAGES.length) % VIP_AVATAR_IMAGES.length];
+  const fallbackBg = AVATAR_SKIN_TONES[((seed % AVATAR_SKIN_TONES.length) + AVATAR_SKIN_TONES.length) % AVATAR_SKIN_TONES.length];
+  const initial = (name || 'P').trim().charAt(0).toUpperCase() || 'P';
+
+  if (imgFailed) {
+    return (
+      <div
+        className="w-full h-full flex items-center justify-center font-display font-black text-slate-950 text-xs sm:text-base"
+        style={{ background: `radial-gradient(circle at 35% 30%, #FEF3C7 0%, ${fallbackBg} 70%, #78350F 100%)` }}
+        aria-hidden="true"
+      >
+        {initial}
+      </div>
+    );
+  }
+
   return (
-    <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
-      <rect width="64" height="64" fill="#231D34" />
-      <path d="M13 64 C13 46 22 41 32 41 C42 41 51 46 51 64 Z" fill={shirt} />
-      <polygon points="32,42 26,47 32,57 38,47" fill="#E2E8F0" />
-      <rect x="27" y="34" width="10" height="9" rx="3" fill={skin} />
-      <circle cx="32" cy="26" r="11.5" fill={skin} />
-      <path d="M20 26 C20 14 25 11 32 11 C39 11 44 14 44 26 C42 19 38 17 32 17 C26 17 22 19 20 26 Z" fill={hair} />
-      <circle cx="27.5" cy="26" r="1.5" fill="#111827" />
-      <circle cx="36.5" cy="26" r="1.5" fill="#111827" />
-      <path d="M28 31.5 Q32 34 36 31.5" stroke="#5C2B29" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+    <div className="relative w-full h-full overflow-hidden rounded-full bg-[#12101A]">
+      <img
+        src={avatarSrc}
+        alt=""
+        loading="eager"
+        decoding="async"
+        draggable={false}
+        onError={() => setImgFailed(true)}
+        className="w-full h-full object-cover object-top scale-[1.06] select-none pointer-events-none"
+      />
+      <div
+        className="absolute inset-0 rounded-full pointer-events-none"
+        style={{
+          boxShadow: 'inset 0 2px 5px rgba(255,243,196,0.22), inset 0 -4px 8px rgba(0,0,0,0.45)',
+        }}
+        aria-hidden="true"
+      />
+    </div>
+  );
+}
+
+function PotCoinStackIcon() {
+  return (
+    <svg viewBox="0 0 20 20" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true">
+      <ellipse cx="10" cy="14.5" rx="7" ry="2.8" fill="#92400E" />
+      <ellipse cx="10" cy="13.5" rx="7" ry="2.8" fill="#D97706" />
+      <ellipse cx="10" cy="10.8" rx="7" ry="2.8" fill="#B45309" />
+      <ellipse cx="10" cy="9.8" rx="7" ry="2.8" fill="#F59E0B" />
+      <ellipse cx="10" cy="7.1" rx="7" ry="2.8" fill="#CA8A04" />
+      <ellipse cx="10" cy="6.1" rx="7" ry="2.8" fill="#FDE047" />
+      <ellipse cx="10" cy="6.1" rx="4.8" ry="1.6" fill="none" stroke="#FEF9C3" strokeWidth="0.8" opacity="0.85" />
     </svg>
   );
 }
@@ -1287,14 +1351,31 @@ export function PoolBoard({
         paddingLeft: `${appearance.boardOuterMarginPx}px`,
         paddingRight: `${appearance.boardOuterMarginPx}px`,
         backgroundColor: appearance.boardBackgroundHex || '#060509',
-        backgroundImage: `radial-gradient(ellipse at 50% 50%, ${feltStyle.ambientGlow} 0%, rgba(6,5,9,0.98) 68%), radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px)`,
-        backgroundSize: '100% 100%, 20px 20px',
       }}
     >
+      {/* Atmospheric VIP Lounge Backdrop Layer */}
+      <div
+        className="absolute inset-0 pointer-events-none select-none overflow-hidden"
+        aria-hidden="true"
+      >
+        <img
+          src={vipLoungeBg}
+          alt=""
+          draggable={false}
+          className="w-full h-full object-cover opacity-[0.38] scale-105"
+        />
+        <div
+          className="absolute inset-0"
+          style={{
+            background: `radial-gradient(ellipse 72% 62% at 50% 48%, ${feltStyle.ambientGlow} 0%, rgba(7,6,11,0.72) 55%, rgba(4,3,7,0.96) 100%)`,
+          }}
+        />
+      </div>
+
       {/* Dedicated non-overlapping top status strip for Demo Mode */}
       {!hasPlayableRealFunds && (
         <div
-          className="shrink-0 w-full flex items-center justify-center pt-0.5 pr-14 sm:pr-0 pointer-events-none select-none"
+          className="relative z-20 shrink-0 w-full flex items-center justify-center pt-0.5 pr-14 sm:pr-0 pointer-events-none select-none"
           style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95)' }}
         >
           <span className="whitespace-nowrap truncate text-[9px] sm:text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-200/90">
@@ -1304,44 +1385,67 @@ export function PoolBoard({
       )}
 
       {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — DOMINATES VIEWPORT ABOVE COMPACT DOCK */}
-      <div className="relative flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto">
-        {/* Soft Under-Table Ambient Shadow & Glow */}
+      <div className="relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto">
+        {/* Soft Under-Table Ambient Shadow & Ground Glow */}
         <div
-          className="absolute inset-x-[9%] inset-y-[11%] rounded-[999px] blur-2xl opacity-50 pointer-events-none"
+          className="absolute inset-x-[7%] inset-y-[9%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
           style={{
-            background: `radial-gradient(ellipse at 50% 55%, ${feltStyle.outerGlow}, rgba(0,0,0,0.95) 75%)`,
+            background: `radial-gradient(ellipse at 50% 58%, ${feltStyle.outerGlow}, rgba(0,0,0,0.98) 76%)`,
           }}
         />
 
-        {/* Thick Walnut & Gleaming Gold Oval Rail (Admin-adjustable thickness, auto-clamped in mobile landscape) */}
+        {/* Thick Lacquered Walnut / Obsidian / Platinum Rail with Inlaid Brass Studs */}
         <div
-          className="ep-rail-outer absolute inset-x-[6%] sm:inset-x-[8%] inset-y-[8%] sm:inset-y-[9%] rounded-[999px] shadow-[0_22px_58px_rgba(0,0,0,0.92)]"
+          className="ep-rail-outer ep-rail-sheen absolute inset-x-[6%] sm:inset-x-[8%] inset-y-[8%] sm:inset-y-[9%] rounded-[999px]"
           style={{
             padding: `${appearance.outerRailPaddingPx}px`,
             background: railStyle.railGradient,
             boxShadow:
-              '0 22px 58px rgba(0,0,0,0.94), inset 0 2px 8px rgba(255,220,140,0.48), inset 0 -6px 14px rgba(0,0,0,0.85)',
+              '0 26px 64px rgba(0,0,0,0.96), 0 8px 20px rgba(0,0,0,0.85), inset 0 2px 7px rgba(255,235,175,0.52), inset 0 -6px 14px rgba(0,0,0,0.88)',
           }}
         >
-          {/* Thick Inner Brushed Gold Bezel */}
+          {/* Inlaid Metallic Diamond Rail Sight Markers */}
+          {RAIL_STUD_POSITIONS.map((pos, idx) => (
+            <span
+              key={idx}
+              aria-hidden="true"
+              className="ep-rail-stud absolute w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full -translate-x-1/2 -translate-y-1/2 pointer-events-none opacity-85"
+              style={{ left: pos.left, top: pos.top }}
+            />
+          ))}
+
+          {/* Sculpted Inner Brushed Gold / Rose-Gold / Platinum Bezel */}
           <div
             className="ep-rail-inner w-full h-full rounded-[999px]"
             style={{
               padding: `${appearance.innerBezelPaddingPx}px`,
               background: railStyle.bezelGradient,
+              boxShadow: 'inset 0 2px 6px rgba(0,0,0,0.55), 0 1px 3px rgba(0,0,0,0.75)',
             }}
           >
-            {/* Rich Velvet Felt */}
+            {/* Rich Woven Velvet Casino Felt */}
             <div
               className="relative w-full h-full rounded-[999px] overflow-hidden flex items-center justify-center"
               style={{
                 background: feltStyle.feltGradient,
-                boxShadow: 'inset 0 10px 42px rgba(0,0,0,0.62)',
+                boxShadow: 'inset 0 14px 48px rgba(0,0,0,0.68), inset 0 0 0 1px rgba(0,0,0,0.5)',
               }}
             >
-              {/* Double Gold Betting Ring Line */}
-              <div className="absolute inset-[10px] sm:inset-[18px] rounded-[999px] border border-dashed border-[#E8C66B]/40 pointer-events-none" />
-              <div className="absolute inset-[16px] sm:inset-[28px] rounded-[999px] border border-[#E8C66B]/15 pointer-events-none" />
+              {/* Subtle Tactile Baize Weave & Overhead Spotlight Sheen */}
+              <div className="ep-felt-weave absolute inset-0 pointer-events-none" aria-hidden="true" />
+
+              {/* Double Gold Hairline Betting Rings & Symmetrical Compass Accents */}
+              <div className="absolute inset-[10px] sm:inset-[18px] rounded-[999px] border border-[#F5D377]/40 pointer-events-none" />
+              <div className="absolute inset-[14px] sm:inset-[24px] rounded-[999px] border border-dashed border-[#E8C66B]/30 pointer-events-none" />
+              <div className="absolute inset-[20px] sm:inset-[34px] rounded-[999px] border border-[#E8C66B]/12 pointer-events-none" />
+              <span
+                className="absolute left-[4.5%] top-1/2 -translate-y-1/2 w-1.5 h-1.5 sm:w-2 sm:h-2 rotate-45 border border-[#FDE68A]/50 bg-[#FDE68A]/15 pointer-events-none"
+                aria-hidden="true"
+              />
+              <span
+                className="absolute right-[4.5%] top-1/2 -translate-y-1/2 w-1.5 h-1.5 sm:w-2 sm:h-2 rotate-45 border border-[#FDE68A]/50 bg-[#FDE68A]/15 pointer-events-none"
+                aria-hidden="true"
+              />
 
               {/* Center Watermark or Live Circular Countdown Timer */}
               {(() => {
@@ -1419,21 +1523,40 @@ export function PoolBoard({
                         className="absolute inset-0 w-full h-full -rotate-90"
                         aria-hidden="true"
                       >
+                        <defs>
+                          <linearGradient id="epTimerArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stopColor={isUrgent ? '#FDA4AF' : showDrawTimer ? '#6EE7B7' : '#FEF08A'} />
+                            <stop offset="100%" stopColor={ringStroke} />
+                          </linearGradient>
+                        </defs>
+                        {TIMER_DIAL_TICKS.map((deg) => (
+                          <line
+                            key={deg}
+                            x1="50"
+                            y1="6"
+                            x2="50"
+                            y2={deg % 90 === 0 ? '11.5' : '9'}
+                            stroke="rgba(254,240,138,0.28)"
+                            strokeWidth={deg % 90 === 0 ? '1.3' : '0.8'}
+                            strokeLinecap="round"
+                            transform={`rotate(${deg} 50 50)`}
+                          />
+                        ))}
                         <circle
                           cx="50"
                           cy="50"
                           r={radius}
                           fill="none"
-                          stroke="rgba(255,255,255,0.1)"
-                          strokeWidth="5"
+                          stroke="rgba(255,255,255,0.09)"
+                          strokeWidth="4.8"
                         />
                         <circle
                           cx="50"
                           cy="50"
                           r={radius}
                           fill="none"
-                          stroke={ringStroke}
-                          strokeWidth="5"
+                          stroke="url(#epTimerArc)"
+                          strokeWidth="4.8"
                           strokeLinecap="round"
                           strokeDasharray={circumference}
                           strokeDashoffset={dashOffset}
@@ -1464,15 +1587,11 @@ export function PoolBoard({
           </div>
         </div>
 
-        {/* TOP-CENTER TOTAL POT PLACARD — STRADDLING THE UPPER RAIL CLEANLY */}
+        {/* TOP-CENTER TOTAL POT PLACARD — LUXURY BRASS & ENAMEL CASINO PLAQUE */}
         <div className="absolute top-[8.5%] sm:top-[9.5%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none">
-          <div
-            className="ep-pot-badge px-3.5 sm:px-5 py-0.5 sm:py-1 rounded-full border-2 border-[#E6B84C] flex items-center gap-2 shadow-[0_6px_18px_rgba(0,0,0,0.85)]"
-            style={{
-              background: 'linear-gradient(180deg, #1F2620 0%, #0C100E 100%)',
-            }}
-          >
-            <span className="ep-pot-text text-[11px] sm:text-base font-mono font-extrabold tabular-nums text-[#FFF7DC] whitespace-nowrap">
+          <div className="ep-plaque-gold ep-pot-badge px-3 sm:px-4.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1.5 sm:gap-2">
+            <PotCoinStackIcon />
+            <span className="ep-pot-text text-[11px] sm:text-base font-mono font-extrabold tabular-nums text-[#FFF7DC] whitespace-nowrap drop-shadow-sm">
               {formatMinor(livePotMinor, currency, false)}
             </span>
           </div>
@@ -1518,22 +1637,23 @@ export function PoolBoard({
             {FLYING_COINS.map((coin, idx) => (
               <div
                 key={idx}
-                className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full ${coin.sizeClass} flex items-center justify-center font-black text-[9px] sm:text-[10px] text-amber-950 border border-[#FEF9C3] shadow-[0_0_16px_rgba(250,204,21,0.85)]`}
+                className={`ep-coin-3d absolute -translate-x-1/2 -translate-y-1/2 rounded-full ${coin.sizeClass} flex items-center justify-center font-black text-[8px] sm:text-[9px] text-amber-950/90`}
                 style={{
                   left: coinsLaunched ? `${winnerTargetSlot.xPct}%` : `${50 + coin.ox}%`,
                   top: coinsLaunched ? `${winnerTargetSlot.yPct}%` : `${50 + coin.oy}%`,
-                  opacity: coinsLaunched ? 0.92 : 0.98,
+                  opacity: coinsLaunched ? 0.94 : 1,
                   transform: coinsLaunched
-                    ? 'translate(-50%, -50%) scale(0.88)'
-                    : 'translate(-50%, -50%) scale(1.12)',
-                  background: 'radial-gradient(circle at 32% 30%, #FEF08A 0%, #FACC15 48%, #B45309 100%)',
+                    ? 'translate(-50%, -50%) scale(0.9)'
+                    : 'translate(-50%, -50%) scale(1.14)',
                   transitionProperty: 'left, top, transform, opacity',
                   transitionDuration: `${coin.durMs}ms`,
                   transitionDelay: `${coin.delayMs}ms`,
                   transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
               >
-                $
+                <span className="w-[72%] h-[72%] rounded-full border border-amber-900/45 flex items-center justify-center leading-none">
+                  ★
+                </span>
               </div>
             ))}
             <div
@@ -1630,24 +1750,28 @@ export function PoolBoard({
                       )}
                     </>
                   )}
-                  <div className="w-full h-full rounded-full overflow-hidden bg-[#1D1C26] flex items-center justify-center">
+                  <div
+                    className={`w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
+                      seatUid ? 'bg-[#12101A]' : 'ep-seat-empty'
+                    }`}
+                  >
                     {seatUid ? (
-                      <PlayerAvatarSvg seed={roomIdx} />
+                      <PlayerAvatarSvg seed={roomIdx} name={seatName} />
                     ) : (
-                      <Plus className="w-4 h-4 sm:w-5 sm:h-5 text-[#E5C15E]" />
+                      <Plus className="w-4 h-4 sm:w-5 sm:h-5 text-[#FDE08D] drop-shadow" />
                     )}
                   </div>
                 </div>
 
               <div
-                className={`relative z-20 -mt-1.5 w-full px-1.5 sm:px-2 py-[2px] sm:py-0.5 rounded-lg border text-center shadow-lg ${
+                className={`relative z-20 -mt-1.5 w-full px-1.5 sm:px-2 py-[2px] sm:py-0.5 rounded-lg border text-center ${
                   isWinner || isLit
-                    ? 'bg-[#1D1708]/95 border-[#FACC15]'
+                    ? 'ep-seat-plate-win border-[#FACC15]'
                     : isMe
-                    ? 'bg-[#092117]/95 border-emerald-400'
+                    ? 'ep-seat-plate-me border-emerald-400/90'
                     : seatUid
-                    ? 'bg-[#111216]/95 border-[#C5912C]/80'
-                    : 'bg-[#111216]/85 border-[#4B5563]/70'
+                    ? 'ep-seat-plate border-[#C5912C]/80'
+                    : 'ep-seat-plate border-[#4B5563]/65'
                 }`}
               >
                 <div className="text-[8.5px] sm:text-[11px] font-bold text-white leading-tight truncate">
@@ -1753,10 +1877,10 @@ export function PoolBoard({
                 setShowAddToPoolModal(true);
               }}
               aria-label={effectivePoolBalanceMinor > 0 ? 'Pool Balance' : 'Add to Pool'}
-              className={`ep-dock-btn shrink-0 rounded-full border-0 outline-none font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95 hover:brightness-110 ${
+              className={`ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95 hover:brightness-110 ${
                 effectivePoolBalanceMinor > 0
-                  ? 'bg-gradient-to-b from-emerald-500 to-teal-700 text-white font-mono tabular-nums shadow-[0_3px_10px_rgba(16,185,129,0.35)]'
-                  : 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-[0_3px_10px_rgba(234,179,8,0.35)]'
+                  ? 'bg-gradient-to-b from-emerald-500 to-teal-700 text-white font-mono tabular-nums'
+                  : 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
               }`}
             >
               {effectivePoolBalanceMinor > 0 ? (
@@ -1776,7 +1900,7 @@ export function PoolBoard({
               onClick={() => void handleNextTable(false)}
               title={`Next Table (#${currentTableNumber + 1})`}
               aria-label="Next table"
-              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 to-indigo-700 hover:brightness-110 text-white font-extrabold tracking-wide flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(56,189,248,0.3)] active:scale-95"
+              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-sky-500 to-indigo-700 hover:brightness-110 text-white font-extrabold tracking-wide flex items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap transition-all active:scale-95"
             >
               <span>Next</span>
               <ChevronRight className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
@@ -1792,7 +1916,7 @@ export function PoolBoard({
                 setShowTablePicker((v) => (v === 'slab' ? null : 'slab'));
               }}
               aria-label="Select slab"
-              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 to-indigo-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(139,92,246,0.3)] active:scale-95"
+              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 to-indigo-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95"
             >
               <Layers className="w-3 h-3 text-violet-100 shrink-0 stroke-[2.5]" />
               <span>Slab {selectedSlab?.slabNumber ?? selectedSlabNum}</span>
@@ -1805,7 +1929,7 @@ export function PoolBoard({
                 setShowTablePicker((v) => (v === 'table' ? null : 'table'));
               }}
               aria-label="Table number"
-              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-amber-500 to-red-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all shadow-[0_3px_10px_rgba(249,115,22,0.3)] active:scale-95"
+              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-amber-500 to-red-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95"
             >
               <Table2 className="w-3 h-3 text-amber-100 shrink-0 stroke-[2.5]" />
               <span>Table #{currentTableNumber}</span>
@@ -1846,7 +1970,7 @@ export function PoolBoard({
                 void handleJoin();
               }}
               disabled={busy === 'join' || (isSeated && isLockedOrSpinning) || (!isLockedOrSpinning && !canJoin && !isSeated && hasPlayableRealFunds)}
-              className="ep-dock-btn shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 shadow-[0_3px_12px_rgba(234,179,8,0.38)] flex items-center justify-center gap-1 whitespace-nowrap"
+              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <Play className="w-3 h-3 fill-slate-950 shrink-0" />
               <span>Play</span>

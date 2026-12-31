@@ -46,33 +46,33 @@ export const FELT_THEME_STYLES: Record<
 > = {
   emerald: {
     label: 'Classic Emerald',
-    feltGradient: 'radial-gradient(ellipse at 50% 42%, #168259 0%, #0B5B3C 52%, #042D1D 100%)',
-    ambientGlow: 'rgba(16,92,62,0.36)',
-    outerGlow: 'rgba(16,185,129,0.28)',
+    feltGradient: 'radial-gradient(ellipse 75% 65% at 50% 38%, #1E9E6E 0%, #0F6E48 44%, #07422A 78%, #032114 100%)',
+    ambientGlow: 'rgba(16,130,86,0.42)',
+    outerGlow: 'rgba(16,185,129,0.34)',
   },
   royal_blue: {
     label: 'Royal Sapphire',
-    feltGradient: 'radial-gradient(ellipse at 50% 42%, #1D5B9E 0%, #103A6E 52%, #071E3B 100%)',
-    ambientGlow: 'rgba(37,99,235,0.34)',
-    outerGlow: 'rgba(56,189,248,0.28)',
+    feltGradient: 'radial-gradient(ellipse 75% 65% at 50% 38%, #2670C2 0%, #144987 44%, #0A294E 78%, #05152A 100%)',
+    ambientGlow: 'rgba(37,99,235,0.4)',
+    outerGlow: 'rgba(56,189,248,0.32)',
   },
   crimson: {
     label: 'Imperial Crimson',
-    feltGradient: 'radial-gradient(ellipse at 50% 42%, #9B2335 0%, #681421 52%, #330810 100%)',
-    ambientGlow: 'rgba(185,28,28,0.34)',
-    outerGlow: 'rgba(244,63,94,0.26)',
+    feltGradient: 'radial-gradient(ellipse 75% 65% at 50% 38%, #B52A40 0%, #7C1829 44%, #450C17 78%, #24050B 100%)',
+    ambientGlow: 'rgba(185,28,28,0.4)',
+    outerGlow: 'rgba(244,63,94,0.3)',
   },
   imperial_purple: {
     label: 'Velvet Amethyst',
-    feltGradient: 'radial-gradient(ellipse at 50% 42%, #6D28D9 0%, #4C1D95 52%, #230D47 100%)',
-    ambientGlow: 'rgba(124,58,237,0.35)',
-    outerGlow: 'rgba(168,85,247,0.28)',
+    feltGradient: 'radial-gradient(ellipse 75% 65% at 50% 38%, #8338EC 0%, #5821AB 44%, #2F115E 78%, #180833 100%)',
+    ambientGlow: 'rgba(124,58,237,0.4)',
+    outerGlow: 'rgba(168,85,247,0.32)',
   },
   obsidian: {
     label: 'Obsidian Slate',
-    feltGradient: 'radial-gradient(ellipse at 50% 42%, #2E3846 0%, #18202B 52%, #090C11 100%)',
-    ambientGlow: 'rgba(71,85,105,0.32)',
-    outerGlow: 'rgba(148,163,184,0.22)',
+    feltGradient: 'radial-gradient(ellipse 75% 65% at 50% 38%, #3A475A 0%, #1F2836 44%, #10161F 78%, #070A0F 100%)',
+    ambientGlow: 'rgba(71,85,105,0.38)',
+    outerGlow: 'rgba(148,163,184,0.26)',
   },
 };
 
@@ -82,23 +82,23 @@ export const RAIL_THEME_STYLES: Record<
 > = {
   walnut_gold: {
     label: 'Walnut & Gold',
-    railGradient: 'linear-gradient(155deg, #8B5A2B 0%, #3B210C 28%, #9A6430 54%, #281506 82%, #663E1B 100%)',
-    bezelGradient: 'linear-gradient(180deg, #FEF08A 0%, #C5912C 45%, #845911 76%, #F2CF6B 100%)',
+    railGradient: 'linear-gradient(155deg, #A46D35 0%, #573114 22%, #B67D40 46%, #3A1F0B 72%, #7D4D20 100%)',
+    bezelGradient: 'linear-gradient(180deg, #FFF3B0 0%, #D4A135 38%, #7F5510 72%, #F6D87B 100%)',
   },
   obsidian_gold: {
     label: 'Obsidian & Gold',
-    railGradient: 'linear-gradient(155deg, #2C303A 0%, #111318 35%, #3A3F4B 60%, #090B0E 100%)',
-    bezelGradient: 'linear-gradient(180deg, #FDE68A 0%, #D97706 48%, #78350F 80%, #FACC15 100%)',
+    railGradient: 'linear-gradient(155deg, #3D4352 0%, #151820 28%, #4A5161 54%, #0C0E13 82%, #2B303B 100%)',
+    bezelGradient: 'linear-gradient(180deg, #FEF08A 0%, #D97706 44%, #713209 78%, #FACC15 100%)',
   },
   rose_gold: {
     label: 'Mahogany & Rose Gold',
-    railGradient: 'linear-gradient(155deg, #6E2C2E 0%, #331114 35%, #873A3C 58%, #21090B 100%)',
-    bezelGradient: 'linear-gradient(180deg, #FECDD3 0%, #E19885 45%, #9A554A 78%, #FBCFE8 100%)',
+    railGradient: 'linear-gradient(155deg, #8A393B 0%, #41161A 28%, #A34749 54%, #280B0E 82%, #6B2A2C 100%)',
+    bezelGradient: 'linear-gradient(180deg, #FFE4E6 0%, #E7A18E 42%, #8F4E44 76%, #FECDD3 100%)',
   },
   platinum: {
     label: 'Brushed Platinum',
-    railGradient: 'linear-gradient(155deg, #525B69 0%, #1F242C 34%, #6A7585 58%, #12151B 100%)',
-    bezelGradient: 'linear-gradient(180deg, #F8FAFC 0%, #94A3B8 48%, #475569 80%, #E2E8F0 100%)',
+    railGradient: 'linear-gradient(155deg, #6E798A 0%, #272D38 28%, #8591A3 54%, #151920 82%, #4C5563 100%)',
+    bezelGradient: 'linear-gradient(180deg, #FFFFFF 0%, #A8B5C7 42%, #475569 78%, #E2E8F0 100%)',
   },
 };
 

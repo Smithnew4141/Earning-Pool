@@ -145,7 +145,7 @@ export function AdminThemesPanel({
         style={{ backgroundColor: cfg.boardBackgroundHex }}
       >
         <div
-          className="w-full max-w-md h-36 rounded-[999px] shadow-2xl"
+          className="ep-rail-sheen w-full max-w-md h-36 rounded-[999px] shadow-2xl"
           style={{
             padding: `${Math.min(cfg.outerRailPaddingPx, 24)}px`,
             background: RAIL_THEME_STYLES[cfg.railTheme].railGradient,
@@ -159,9 +159,10 @@ export function AdminThemesPanel({
             }}
           >
             <div
-              className="w-full h-full rounded-[999px] flex items-center justify-center"
+              className="ep-felt-weave relative w-full h-full rounded-[999px] flex items-center justify-center overflow-hidden"
               style={{ background: FELT_THEME_STYLES[cfg.feltTheme].feltGradient }}
             >
+              <div className="absolute inset-2 rounded-[999px] border border-dashed border-[#F5D377]/35 pointer-events-none" />
               <span className="font-serif font-extrabold uppercase tracking-[0.2em] text-[#FDE68A]/35 text-lg notranslate" translate="no">
                 Earning Pool
               </span>
