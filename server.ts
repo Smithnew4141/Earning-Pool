@@ -1017,6 +1017,39 @@ function saveStoredTelemetrySessions(list: StoredTelemetrySession[]): void {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Allow cross-origin requests from packaged mobile app runtimes (Capacitor Android/iOS)
+  // plus any explicitly configured origin in ALLOWED_APP_ORIGINS.
+  const extraAllowedOrigins = new Set(
+    String(process.env.ALLOWED_APP_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin || '');
+    const isCapacitorOrigin =
+      origin === 'https://localhost' ||
+      origin === 'http://localhost' ||
+      origin === 'capacitor://localhost' ||
+      origin === 'ionic://localhost';
+    if (origin && (isCapacitorOrigin || extraAllowedOrigins.has(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Admin-Session, X-Session-Token, X-EP-Token, X-EP-Admin-Token'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(
     express.json({
       limit: '100kb',

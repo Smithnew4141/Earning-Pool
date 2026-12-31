@@ -23,6 +23,7 @@ import { ResetPasswordActionPage } from './components/ResetPasswordActionPage';
 import { UserLiveChatView } from './components/SupportChatView';
 import { WalletView } from './components/WalletView';
 import { WinnersView } from './components/WinnersView';
+import { isUserAppOnly } from './lib/appRuntime';
 import { recordClientTelemetry } from './lib/deviceTelemetry';
 import {
   buildAdminHash,
@@ -119,7 +120,10 @@ function PlatformShell() {
   });
 
   const initialRouteRef = useRef(parseAppRoute());
-  const [mode, setMode] = useState<'user' | 'admin'>(() => initialRouteRef.current.mode);
+  const userAppOnly = isUserAppOnly();
+  const [mode, setMode] = useState<'user' | 'admin'>(() =>
+    userAppOnly ? 'user' : initialRouteRef.current.mode
+  );
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(
     () => initialRouteRef.current.adminTab
   );
@@ -219,13 +223,17 @@ function PlatformShell() {
   useEffect(() => {
     const syncFromLocation = () => {
       const route = parseAppRoute();
-      if (route.mode === 'admin') {
+      if (route.mode === 'admin' && !userAppOnly) {
         setMode((prev) => (prev === 'admin' ? prev : 'admin'));
         if (route.adminTab) {
           setAdminInitialTab((prev) => (prev === route.adminTab ? prev : route.adminTab));
         }
       } else {
         setMode((prev) => (prev === 'user' ? prev : 'user'));
+        if (route.mode === 'admin' && userAppOnly) {
+          navigateHash(buildUserHash('pools'), true);
+          return;
+        }
         setUserTabState((prev) => (prev === route.userTab ? prev : route.userTab));
         setWalletFocusState((prev) => (prev === route.walletFocus ? prev : route.walletFocus));
         if (route.authMode) {
@@ -912,8 +920,8 @@ function PlatformShell() {
     );
   }
 
-  // Admin Console: unlocked in BOTH Portrait and Landscape
-  if (mode === 'admin') {
+  // Admin Console: unlocked in BOTH Portrait and Landscape (web only; disabled inside Android User App)
+  if (mode === 'admin' && !userAppOnly) {
     if (!authReady || !emailSessionReady) {
       return (
         <div className="min-h-screen bg-[#060509] text-slate-200 flex items-center justify-center">

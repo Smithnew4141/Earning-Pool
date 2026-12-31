@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "Earning Pool",
+  "short_name": "EarningPool",
+  "description": "Currency-isolated 6-seat royal pool platform with P2P marketplace, escrow ledger, and referrals.",
+  "start_url": "/#/play",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#070E16",
+  "background_color": "#070E16",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

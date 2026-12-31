@@ -1,0 +1,86 @@
+name: Build Earning Pool Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Live HTTPS URL of your Earning Pool VPS (e.g. https://yourdomain.com). Leave blank for bundled mode.'
+        required: false
+        default: ''
+      api_base_url:
+        description: 'API base URL for bundled mode (same as your VPS HTTPS URL). Leave blank if using server_url above.'
+        required: false
+        default: ''
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Java 21 (for Gradle / Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build User App web bundle
+        env:
+          VITE_APP_MODE: user
+          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        env:
+          CAPACITOR_SERVER_URL: ${{ inputs.server_url || vars.CAPACITOR_SERVER_URL || '' }}
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Ensure Android runtime permissions (Internet, Camera, Microphone)
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          for PERM in \
+            "android.permission.INTERNET" \
+            "android.permission.CAMERA" \
+            "android.permission.RECORD_AUDIO" \
+            "android.permission.MODIFY_AUDIO_SETTINGS"; do
+            if ! grep -q "$PERM" "$MANIFEST"; then
+              sed -i "s|<application|<uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
+            fi
+          done
+
+      - name: Copy app launcher icons
+        run: |
+          if [ -f "public/icons/icon-512.png" ]; then
+            for DIR in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+              mkdir -p "android/app/src/main/res/$DIR"
+              cp public/icons/icon-512.png "android/app/src/main/res/$DIR/ic_launcher.png"
+              cp public/icons/icon-512.png "android/app/src/main/res/$DIR/ic_launcher_round.png"
+            done
+          fi
+
+      - name: Build installable Android APK (Debug)
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload EarningPool-Android.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EarningPool-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

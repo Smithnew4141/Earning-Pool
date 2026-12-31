@@ -32,6 +32,7 @@ import {
   type UserAudioPrefs,
 } from '../lib/audio';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
+import { isUserAppOnly } from '../lib/appRuntime';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatMinor, isHighUnitCurrency } from '../lib/config';
 import {
@@ -477,7 +478,8 @@ export function ProfileView({
       (wallet?.escrowLockedMinor ?? 0) +
       (wallet?.lockedRefBonusMinor ?? 0)
     : demoCreditsMinor;
-  const showStaffAccess = isAdmin || adminEmailSessionActive || userPermissions.length > 0;
+  const showStaffAccess =
+    !isUserAppOnly() && (isAdmin || adminEmailSessionActive || userPermissions.length > 0);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [policies, setPolicies] = useState<PlatformPoliciesConfig>(DEFAULT_POLICIES);
   const [refRates, setRefRates] = useState<ReferralTierRates>(DEFAULT_REFERRAL_RATES);
