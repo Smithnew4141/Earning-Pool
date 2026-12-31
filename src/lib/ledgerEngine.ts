@@ -1542,11 +1542,22 @@ export async function claimSettledRoomSeat(
 
 export async function settleLockedRoom(
   room: Room,
-  callerUid: string
-): Promise<{ draw: DrawRecord; autoRejoined: boolean; settledByCaller: boolean; callerSeatSettled: boolean }> {
+  callerUid: string,
+  lockedBallNumbers?: number[]
+): Promise<{
+  draw: DrawRecord;
+  autoRejoined: boolean;
+  settledByCaller: boolean;
+  callerSeatSettled: boolean;
+  winningBallNumber: number;
+}> {
   if (room.status !== 'LOCKED_20S' || (room.seatCount !== POOL_SEATS && room.seatCount !== 4)) {
     throw new Error(`Room must be LOCKED_20S with ${POOL_SEATS}/${POOL_SEATS} seats to settle.`);
   }
+
+  const validLockedSet = Array.from(
+    new Set((lockedBallNumbers ?? []).filter((n) => Number.isInteger(n) && n >= 1 && n <= 15))
+  ).sort((a, b) => a - b);
 
   // Ask backend CSPRNG reveal endpoint for deterministic verifiable winner
   const revealRes = await fetch('/api/fairness/reveal', {
@@ -1557,6 +1568,7 @@ export async function settleLockedRoom(
       cycle: room.cycle,
       commitEnvelope: room.commitEnvelope,
       seatUids: room.seatUids,
+      ...(validLockedSet.length > 0 ? { lockedBallNumbers: validLockedSet } : {}),
     }),
   });
   if (!revealRes.ok) {
@@ -1568,6 +1580,14 @@ export async function settleLockedRoom(
   }
   const reveal = await revealRes.json();
   const winnerIndex = Number(reveal.winnerIndex);
+  const rawBall = Number(reveal.winningBallNumber);
+  const fallbackBallSlice = parseInt(String(reveal.proofDigest || '0').slice(8, 16) || '0', 16);
+  const winningBallNumber =
+    Number.isInteger(rawBall) && rawBall >= 1 && rawBall <= 15
+      ? rawBall
+      : validLockedSet.length > 0
+      ? validLockedSet[fallbackBallSlice % validLockedSet.length]
+      : (fallbackBallSlice % 15) + 1;
   const winnerUid = room.seatUids[winnerIndex];
   const winnerName = room.seatNames[winnerIndex] || 'Winner';
   const math = computePoolMath(room.stakeMinor, room.rakeBps, room.seatCount);
@@ -1712,7 +1732,7 @@ export async function settleLockedRoom(
     autoRejoined = claimRes.autoRejoined;
   }
 
-  return { draw, autoRejoined, settledByCaller, callerSeatSettled };
+  return { draw, autoRejoined, settledByCaller, callerSeatSettled, winningBallNumber };
 }
 
 // ---- Admin Control Operations ----

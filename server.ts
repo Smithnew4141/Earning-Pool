@@ -1503,10 +1503,24 @@ async function createServer() {
       return;
     }
 
-    const clientSeedDigest = sha256Hex(`${roomId}:${cycle}:${seatUids.join('|')}`);
+    const rawLockedBalls: number[] = Array.isArray(req.body?.lockedBallNumbers)
+      ? req.body.lockedBallNumbers
+          .map((n: unknown) => Number(n))
+          .filter((n: number): n is number => Number.isInteger(n) && n >= 1 && n <= 15)
+      : [];
+    const lockedBallSet = Array.from(new Set(rawLockedBalls)).sort((a, b) => a - b);
+
+    const clientSeedDigest = sha256Hex(
+      `${roomId}:${cycle}:${seatUids.join('|')}${lockedBallSet.length ? `:${lockedBallSet.join(',')}` : ''}`
+    );
     const proofDigest = hmacHex(serverSeed, `${roomId}:${cycle}:${clientSeedDigest}`);
     const slice = parseInt(proofDigest.slice(0, 8), 16);
     const winnerIndex = slice % seatUids.length;
+    const ballSlice = parseInt(proofDigest.slice(8, 16), 16);
+    const winningBallNumber =
+      lockedBallSet.length > 0
+        ? lockedBallSet[ballSlice % lockedBallSet.length]
+        : (ballSlice % 15) + 1;
 
     res.json({
       roomId,
@@ -1517,6 +1531,7 @@ async function createServer() {
       proofDigest,
       winnerIndex,
       winnerUid: seatUids[winnerIndex],
+      winningBallNumber,
       revealedAtMs: Date.now(),
     });
   });

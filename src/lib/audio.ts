@@ -1033,3 +1033,44 @@ export function resetOpeningMusicFlag(): void {
   openingPlayedInSession = false;
 }
 
+// ---- Billiard / Pool Ball SFX ----
+
+export function sfxBallDeal(): void {
+  try {
+    if (muted || !prefs.sfxEnabled) return;
+    const s = slotGainScale('joinSeat');
+    playFilteredNoise({ duration: 0.09, volume: 0.028, centerFreq: 1400, q: 1.2, filterType: 'bandpass', gainScale: s });
+    playVoice({ freq: 1950, endFreq: 860, duration: 0.032, type: 'triangle', volume: 0.055, delay: 0.045, attack: 0.001, filterFreq: 4200, gainScale: s });
+  } catch {
+    // ignore SFX errors
+  }
+}
+
+export function sfxBallClack(step = 0): void {
+  try {
+    if (muted || !prefs.sfxEnabled) return;
+    const s = slotGainScale('uiClick');
+    const pitch = 1 + ((step % 5) - 2) * 0.045;
+    playFilteredNoise({ duration: 0.016, volume: 0.06, centerFreq: 3600 * pitch, q: 3.8, gainScale: s });
+    playVoice({ freq: 2100 * pitch, endFreq: 980 * pitch, duration: 0.036, type: 'triangle', volume: 0.085, attack: 0.001, filterFreq: 5200, gainScale: s });
+    playVoice({ freq: 620 * pitch, endFreq: 410 * pitch, duration: 0.028, type: 'sine', volume: 0.045, attack: 0.001, gainScale: s });
+  } catch {
+    // ignore SFX errors
+  }
+}
+
+export function sfxBallLock(): void {
+  try {
+    if (muted || !prefs.sfxEnabled) return;
+    const s = slotGainScale('roundLock');
+    // Solid wooden pocket thud + crisp lock confirmation chime
+    playTimpaniHit(145, 0.095, 0, 0.55, s);
+    playVoice({ freq: 1800, endFreq: 720, duration: 0.035, type: 'triangle', volume: 0.06, attack: 0.001, gainScale: s });
+    playBellNote(659.25, 0.55, 0.065, 0.05, 'sfx', s);
+    playBellNote(987.77, 0.72, 0.072, 0.12, 'sfx', s);
+  } catch {
+    // ignore SFX errors
+  }
+}
+
+
