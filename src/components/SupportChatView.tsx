@@ -13,6 +13,7 @@ import {
 import { ArrowLeft, CheckCircle2, MessageCircle, Search, Send, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { safeId } from '../lib/config';
 import { auth, db } from '../lib/firebase';
+import { reportNotificationEvent } from '../lib/platformApi';
 import type {
   ChatSenderRole,
   SupportChatMessage,
@@ -171,8 +172,15 @@ export function UserLiveChatView({
         createdAt: ts,
       };
       batch.set(msgRef, msg);
+      const isNewThread = !snap.exists();
       await batch.commit();
       setDraft('');
+      reportNotificationEvent({
+        eventKey: isNewThread ? 'live_chat_request' : 'live_chat_message',
+        severity: 'info',
+        title: isNewThread ? 'New Live Chat Request' : 'New Live Chat Message',
+        message: `${(profile.displayName || 'Player').slice(0, 60)} (${TOPIC_LABELS[topic]}): ${summary.slice(0, 140)}`,
+      });
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Failed to send message.');
     } finally {

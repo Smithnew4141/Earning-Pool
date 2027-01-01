@@ -159,6 +159,7 @@ export function AnimatedGirlHost({
               src={currentSrc}
               alt={boardCharacter?.label || 'Pool Table Host'}
               draggable={false}
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover object-top scale-[1.06] transition-opacity duration-300"
@@ -267,16 +268,6 @@ export function PoolBallMotionOverlay({
   showRobotOrbit,
   onUserBallReturnComplete,
 }: PoolBallMotionOverlayProps) {
-  const [orbitPos, setOrbitPos] = useState<{ x: number; y: number; rot: number }>({
-    x: 50,
-    y: 72,
-    rot: 0,
-  });
-  const [robotOrbitPos, setRobotOrbitPos] = useState<{ x: number; y: number; rot: number }>({
-    x: 23,
-    y: 33,
-    rot: 0,
-  });
   const [returnLaunched, setReturnLaunched] = useState(false);
   const [returnStartPos, setReturnStartPos] = useState<{ x: number; y: number; rot: number }>({
     x: 50,
@@ -291,9 +282,21 @@ export function PoolBallMotionOverlay({
   const lastFrameRef = useRef<number | null>(null);
   const livePosRef = useRef<{ x: number; y: number; rot: number }>({ x: 50, y: 72, rot: 0 });
 
+  // Direct DOM refs so 60fps ball orbits run with zero React re-renders per frame
+  const userBallWrapRef = useRef<HTMLDivElement | null>(null);
+  const userInnerDesktopRef = useRef<HTMLDivElement | null>(null);
+  const userInnerMobileRef = useRef<HTMLDivElement | null>(null);
+  const oppBallWrapRef = useRef<HTMLDivElement | null>(null);
+  const oppInnerRef = useRef<HTMLDivElement | null>(null);
+
+  const robotBallWrapRef = useRef<HTMLDivElement | null>(null);
+  const robotInnerDesktopRef = useRef<HTMLDivElement | null>(null);
+  const robotInnerMobileRef = useRef<HTMLDivElement | null>(null);
+
   // Slow fair-distance orbit for the large Robotic Ball touring around all 6 players (~17.5s per full lap)
   const robotAngleRef = useRef<number>(-Math.PI * 0.75);
   const robotRotRef = useRef<number>(0);
+  const robotLivePosRef = useRef<{ x: number; y: number; rot: number }>({ x: 23, y: 33, rot: 0 });
   const robotLastFrameRef = useRef<number | null>(null);
 
   const returnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -329,9 +332,25 @@ export function PoolBallMotionOverlay({
       // Inner elliptical track staying clearly inside the robotic ball's fair-distance orbit
       const x = 50 + Math.cos(angleRef.current) * 15;
       const y = 56.5 + Math.sin(angleRef.current) * 11;
-      const next = { x, y, rot: rotRef.current };
-      livePosRef.current = next;
-      setOrbitPos(next);
+      const rot = rotRef.current;
+      livePosRef.current = { x, y, rot };
+
+      const userEl = userBallWrapRef.current;
+      if (userEl) {
+        userEl.style.left = `${x}%`;
+        userEl.style.top = `${y}%`;
+      }
+      const rotStr = `rotate(${rot}deg)`;
+      if (userInnerDesktopRef.current) userInnerDesktopRef.current.style.transform = rotStr;
+      if (userInnerMobileRef.current) userInnerMobileRef.current.style.transform = rotStr;
+
+      const oppEl = oppBallWrapRef.current;
+      if (oppEl) {
+        oppEl.style.left = `${50 + Math.cos(angleRef.current + Math.PI) * 16.5}%`;
+        oppEl.style.top = `${56.5 + Math.sin(angleRef.current + Math.PI) * 12}%`;
+      }
+      if (oppInnerRef.current) oppInnerRef.current.style.transform = `rotate(${-rot}deg)`;
+
       rafId = requestAnimationFrame(tick);
     };
 
@@ -371,7 +390,18 @@ export function PoolBallMotionOverlay({
 
       const x = 50 + Math.cos(robotAngleRef.current) * 26.5;
       const y = 56.5 + Math.sin(robotAngleRef.current) * 18.5;
-      setRobotOrbitPos({ x, y, rot: robotRotRef.current });
+      const rot = robotRotRef.current;
+      robotLivePosRef.current = { x, y, rot };
+
+      const robotEl = robotBallWrapRef.current;
+      if (robotEl) {
+        robotEl.style.left = `${x}%`;
+        robotEl.style.top = `${y}%`;
+      }
+      const rotStr = `rotate(${rot}deg)`;
+      if (robotInnerDesktopRef.current) robotInnerDesktopRef.current.style.transform = rotStr;
+      if (robotInnerMobileRef.current) robotInnerMobileRef.current.style.transform = rotStr;
+
       rafId = requestAnimationFrame(tick);
     };
 
@@ -423,10 +453,12 @@ export function PoolBallMotionOverlay({
       {showRobotOrbit && (
         <div
           key="robot-orbit-ball"
+          ref={robotBallWrapRef}
           className="absolute -translate-x-1/2 -translate-y-1/2 z-30"
           style={{
-            left: `${robotOrbitPos.x}%`,
-            top: `${robotOrbitPos.y}%`,
+            left: `${robotLivePosRef.current.x}%`,
+            top: `${robotLivePosRef.current.y}%`,
+            willChange: 'left, top',
           }}
         >
           {/* Ambient cyan/gold glow around the roving robotic ball */}
@@ -445,10 +477,10 @@ export function PoolBallMotionOverlay({
             }}
           />
           <div className="hidden sm:block">
-            <PoolBall number={robotDisplayNum} size={58} robotic rotationDeg={robotOrbitPos.rot} />
+            <PoolBall number={robotDisplayNum} size={58} robotic innerRef={robotInnerDesktopRef} />
           </div>
           <div className="sm:hidden">
-            <PoolBall number={robotDisplayNum} size={42} robotic rotationDeg={robotOrbitPos.rot} />
+            <PoolBall number={robotDisplayNum} size={42} robotic innerRef={robotInnerMobileRef} />
           </div>
         </div>
       )}
@@ -497,16 +529,18 @@ export function PoolBallMotionOverlay({
       {/* 2) Subtle opponent rolling preview ball during selection phase — ALWAYS concealed (?) */}
       {opponentRollingBall && userBallPhase === 'selecting' && (
         <div
+          ref={oppBallWrapRef}
           className="absolute -translate-x-1/2 -translate-y-1/2 opacity-80"
           style={{
             left: `${50 + Math.cos(angleRef.current + Math.PI) * 16.5}%`,
             top: `${56.5 + Math.sin(angleRef.current + Math.PI) * 12}%`,
+            willChange: 'left, top',
           }}
         >
           <PoolBall
             size={34}
             concealed
-            rotationDeg={-orbitPos.rot}
+            innerRef={oppInnerRef}
           />
         </div>
       )}
@@ -515,10 +549,12 @@ export function PoolBallMotionOverlay({
       {userBallPhase === 'selecting' && userBallRunning && (
         <div
           key="user-running-ball"
+          ref={userBallWrapRef}
           className="absolute -translate-x-1/2 -translate-y-1/2 z-30"
           style={{
-            left: `${orbitPos.x}%`,
-            top: `${orbitPos.y}%`,
+            left: `${livePosRef.current.x}%`,
+            top: `${livePosRef.current.y}%`,
+            willChange: 'left, top',
           }}
         >
           <div
@@ -527,10 +563,10 @@ export function PoolBallMotionOverlay({
           />
           <div key={userBallPopKey} className="ep-ball-pop">
             <div className="hidden sm:block">
-              <PoolBall number={userBallNumber} size={60} rotationDeg={orbitPos.rot} />
+              <PoolBall number={userBallNumber} size={60} innerRef={userInnerDesktopRef} />
             </div>
             <div className="sm:hidden">
-              <PoolBall number={userBallNumber} size={44} rotationDeg={orbitPos.rot} />
+              <PoolBall number={userBallNumber} size={44} innerRef={userInnerMobileRef} />
             </div>
           </div>
         </div>

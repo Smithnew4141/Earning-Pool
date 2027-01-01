@@ -974,3 +974,154 @@ export interface P2PSettings {
   updatedAt: string;
 }
 
+// ---------- Notification Settings & Dispatch System ----------
+export type NotificationEventKey =
+  | 'user_registration'
+  | 'referral'
+  | 'deposit_request'
+  | 'deposit_complete'
+  | 'withdrawal_request'
+  | 'withdraw_complete'
+  | 'live_chat_request'
+  | 'live_chat_message'
+  | 'system_error_warning';
+
+export type StaffNotificationRole = 'ADMIN' | 'MODERATOR' | 'EDITOR';
+export type NotificationRecipientRole = StaffNotificationRole | 'USER';
+export type NotificationSeverity = 'info' | 'success' | 'warning' | 'error';
+export type NotificationTargetMode = 'USERNAME' | 'USER_ID' | 'REFERRAL_CODE' | 'ROLE';
+export type NotificationBroadcastGroup =
+  | 'ALL_USERS'
+  | 'ALL_MODERATORS'
+  | 'ALL_EDITORS'
+  | 'ALL_STAFF'
+  | 'EVERYONE';
+
+export const NOTIFICATION_EVENTS_META: ReadonlyArray<{
+  key: NotificationEventKey;
+  label: string;
+  description: string;
+  defaultSeverity: NotificationSeverity;
+  group: 'Users' | 'Finance' | 'Support' | 'System';
+}> = [
+  {
+    key: 'user_registration',
+    label: 'User Registration',
+    description: 'Triggered when a new user signs up or creates an account.',
+    defaultSeverity: 'info',
+    group: 'Users',
+  },
+  {
+    key: 'referral',
+    label: 'Referral',
+    description: 'Triggered when a referral code is linked or a referral signup occurs.',
+    defaultSeverity: 'success',
+    group: 'Users',
+  },
+  {
+    key: 'deposit_request',
+    label: 'Deposit Request',
+    description: 'Triggered when a user submits a new deposit request for verification.',
+    defaultSeverity: 'warning',
+    group: 'Finance',
+  },
+  {
+    key: 'deposit_complete',
+    label: 'Deposit Complete',
+    description: 'Triggered when a deposit is verified, approved, and credited.',
+    defaultSeverity: 'success',
+    group: 'Finance',
+  },
+  {
+    key: 'withdrawal_request',
+    label: 'Withdrawal Request',
+    description: 'Triggered when a user requests a new withdrawal payout.',
+    defaultSeverity: 'warning',
+    group: 'Finance',
+  },
+  {
+    key: 'withdraw_complete',
+    label: 'Withdraw Complete',
+    description: 'Triggered when a withdrawal payout is approved or settled.',
+    defaultSeverity: 'success',
+    group: 'Finance',
+  },
+  {
+    key: 'live_chat_request',
+    label: 'Live Chat Request',
+    description: 'Triggered when a user opens a new live support chat thread.',
+    defaultSeverity: 'info',
+    group: 'Support',
+  },
+  {
+    key: 'live_chat_message',
+    label: 'Live Chat Message',
+    description: 'Triggered when a user sends a new message in live support chat.',
+    defaultSeverity: 'info',
+    group: 'Support',
+  },
+  {
+    key: 'system_error_warning',
+    label: 'System Error / Warning',
+    description: 'Triggered on system errors, security warnings, or failed critical actions.',
+    defaultSeverity: 'error',
+    group: 'System',
+  },
+];
+
+export interface RoleNotificationPrefs {
+  events: Record<NotificationEventKey, boolean>;
+  toastEnabled: boolean;
+  soundEnabled: boolean;
+}
+
+export interface NotificationSettingsConfig {
+  roles: Record<StaffNotificationRole, RoleNotificationPrefs>;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  kind: 'SYSTEM_EVENT' | 'ADMIN_MESSAGE';
+  eventKey?: NotificationEventKey;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  targetRoles: NotificationRecipientRole[];
+  targetUserIds: string[];
+  targetSummary: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: NotificationRecipientRole | 'SYSTEM';
+  isRead?: boolean;
+  createdAt: string;
+}
+
+export interface NotificationTargetUser {
+  uid: string;
+  displayName: string;
+  email: string;
+  role: NotificationRecipientRole;
+  referralCode: string;
+  parentCode: string;
+  chainCodes: string[];
+}
+
+export interface NotificationReferralCodeTarget {
+  code: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerRole: NotificationRecipientRole;
+  downlineCount: number;
+}
+
+export interface NotificationInboxResponse {
+  items: NotificationRecord[];
+  unreadCount: number;
+  callerRole: NotificationRecipientRole;
+  rolePrefs: {
+    toastEnabled: boolean;
+    soundEnabled: boolean;
+  };
+}

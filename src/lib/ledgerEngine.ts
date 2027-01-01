@@ -14,7 +14,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { recordClientTelemetry } from './deviceTelemetry';
-import { requestPasswordResetCode } from './platformApi';
+import {
+  fetchReferralPayoutMap,
+  reportNotificationEvent,
+  requestPasswordResetCode,
+  resolveReferrerForUser,
+  type ResolvedReferrerInfo,
+} from './platformApi';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   buildDefaultCurrencies,
@@ -174,6 +180,20 @@ export async function syncUserAccountAndTelemetry(
         updatedAt: ts,
       };
       await setDoc(userRef, profile);
+      reportNotificationEvent({
+        eventKey: 'user_registration',
+        severity: 'info',
+        title: 'New User Registered',
+        message: `${profile.displayName} (${profile.referralCode}) created an account.`,
+      });
+      if (referredByUid) {
+        reportNotificationEvent({
+          eventKey: 'referral',
+          severity: 'success',
+          title: 'New Referral Signup',
+          message: `${profile.displayName} joined via referral ${referredByUid.replace(/^refcode_/, '')}.`,
+        });
+      }
     } else {
       profile = snap.data() as UserProfile;
     }
@@ -537,10 +557,338 @@ export async function submitAndVerifyDeposit(params: {
       };
     }
 
+    // Best-effort auto-credit of first-deposit referral bonus (non-fatal if caller lacks cross-user write scope)
+    try {
+      await creditFirstDepositReferralBonus({
+        depositorUid: params.uid,
+        currency: params.currency,
+        depositAmountMinor: params.amountMinor,
+        sourceRefId: depositOut.depositId,
+        sourceType: 'DEPOSIT',
+      });
+    } catch {
+      // Admin sync button or deposit approval will reconcile if caller is non-admin
+    }
+
+    reportNotificationEvent({
+      eventKey: 'deposit_complete',
+      severity: 'success',
+      title: 'Deposit Complete',
+      message: `Deposit settled for ${params.uid.slice(0, 12)} (${params.currency} minor: ${params.amountMinor}).`,
+    });
     return { deposit: depositOut, replayed: false };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'deposits');
   }
+}
+
+export interface ReferralBonusCreditResult {
+  credited: boolean;
+  reason?: string;
+  referralId?: string;
+  referrerUid?: string;
+  bonusMinor?: number;
+  ratePct?: number;
+}
+
+/**
+ * Atomically credits the referrer's locked referral bonus for a user's first settled deposit.
+ * Uses deterministic referral doc id `ref_first_<uid>` so a user can NEVER trigger double rewards.
+ */
+export async function creditFirstDepositReferralBonus(params: {
+  depositorUid: string;
+  currency: CurrencyCode;
+  depositAmountMinor: number;
+  sourceRefId: string;
+  sourceType: 'DEPOSIT' | 'DEPOSIT_REQUEST';
+  bonusBpsFallback?: number;
+  fallbackRefCode?: string;
+  depositorName?: string;
+  preloadedInfo?: Omit<ResolvedReferrerInfo, 'found'> | null;
+  adminToken?: string | null;
+}): Promise<ReferralBonusCreditResult> {
+  if (!params.depositorUid || !Number.isFinite(params.depositAmountMinor) || params.depositAmountMinor <= 0) {
+    return { credited: false, reason: 'invalid_deposit' };
+  }
+
+  const cleanUid = params.depositorUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  const referralId = `ref_first_${cleanUid}`;
+  const referralRef = doc(db, 'referrals', referralId);
+
+  // Fast idempotency check before resolving hierarchy
+  try {
+    const existingRef = await getDoc(referralRef);
+    if (existingRef.exists()) {
+      return { credited: false, reason: 'already_credited', referralId };
+    }
+    const existingQ = await getDocs(
+      query(
+        collection(db, 'referrals'),
+        where('referredUid', '==', params.depositorUid),
+        where('firstDepositConfirmed', '==', true),
+        limit(1)
+      )
+    );
+    if (!existingQ.empty) {
+      return { credited: false, reason: 'already_credited_query', referralId: existingQ.docs[0].id };
+    }
+  } catch {
+    // Non-admin callers may not be able to query other users' referrals; proceed to fail safely inside tx
+  }
+
+  let resolved: ResolvedReferrerInfo | null = null;
+  if (params.preloadedInfo && params.preloadedInfo.referrerUid) {
+    resolved = { found: true, ...params.preloadedInfo };
+  } else {
+    resolved = await resolveReferrerForUser(params.depositorUid, params.fallbackRefCode, params.adminToken);
+  }
+
+  let referrerUid = resolved?.referrerUid || '';
+  let ratePct = resolved?.ratePct ?? 0;
+  let depositorName = params.depositorName || resolved?.depositorName || 'Player';
+  let refCodeUsed = resolved?.referrerCode || '';
+
+  // Fallback directly to Firestore user documents if server referral graph has no edge yet
+  if (!referrerUid) {
+    try {
+      const depUserSnap = await getDoc(doc(db, 'users', params.depositorUid));
+      if (depUserSnap.exists()) {
+        const depData = depUserSnap.data() as UserProfile;
+        if (!params.depositorName && depData.displayName) depositorName = depData.displayName;
+        const rawParent = (depData.referredByUid || '').trim();
+        if (rawParent.startsWith('refcode_')) {
+          refCodeUsed = rawParent.slice('refcode_'.length).trim().toUpperCase();
+        } else if (rawParent && rawParent !== params.depositorUid) {
+          const parentSnap = await getDoc(doc(db, 'users', rawParent));
+          if (parentSnap.exists()) {
+            referrerUid = rawParent;
+            refCodeUsed = (parentSnap.data() as UserProfile).referralCode || '';
+          }
+        }
+      }
+      if (!referrerUid) {
+        const codeCandidate = (refCodeUsed || params.fallbackRefCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (codeCandidate.length >= 3) {
+          const matchQ = await getDocs(
+            query(collection(db, 'users'), where('referralCode', '==', codeCandidate), limit(1))
+          );
+          if (!matchQ.empty) {
+            referrerUid = matchQ.docs[0].id;
+            refCodeUsed = codeCandidate;
+          }
+        }
+      }
+    } catch {
+      return { credited: false, reason: 'lookup_failed' };
+    }
+  }
+
+  if (!referrerUid || referrerUid === params.depositorUid) {
+    return { credited: false, reason: 'no_referrer' };
+  }
+
+  // Determine bonus bps from MLM tier rate or platform systemFlags fallback (default 500 bps = 5%)
+  let bonusBps = ratePct > 0 ? Math.round(ratePct * 100) : 0;
+  if (bonusBps <= 0) {
+    if (typeof params.bonusBpsFallback === 'number' && params.bonusBpsFallback > 0) {
+      bonusBps = Math.round(params.bonusBpsFallback);
+    } else {
+      try {
+        const flagsSnap = await getDoc(doc(db, 'systemConfig', 'flags'));
+        const flagsBps = flagsSnap.exists() ? (flagsSnap.data() as SystemFlags).referralBonusBps : undefined;
+        bonusBps = typeof flagsBps === 'number' && flagsBps > 0 ? Math.round(flagsBps) : 500;
+      } catch {
+        bonusBps = 500;
+      }
+    }
+    ratePct = Number((bonusBps / 100).toFixed(2));
+  }
+
+  const bonusMinor = Math.floor((params.depositAmountMinor * bonusBps) / 10000);
+  if (bonusMinor <= 0) {
+    return { credited: false, reason: 'bonus_zero' };
+  }
+
+  const ts = nowIso();
+  const idempotencyKey = `reflock_${referralId}`;
+  const wRef = doc(db, 'wallets', walletDocId(referrerUid, params.currency));
+
+  const referralDoc: ReferralRecord = {
+    referralId,
+    referrerUid,
+    referredUid: params.depositorUid,
+    referredDisplayName: depositorName.slice(0, 80),
+    currency: params.currency,
+    firstDepositConfirmed: true,
+    bonusAmountMinor: bonusMinor,
+    status: 'LOCKED',
+    deviceRiskFlag: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  let didCredit = false;
+  await runTransaction(db, async (tx) => {
+    const [refSnap, wSnap] = await Promise.all([tx.get(referralRef), tx.get(wRef)]);
+    if (refSnap.exists()) return;
+    const current = wSnap.exists()
+      ? (wSnap.data() as Wallet)
+      : makeEmptyWallet(referrerUid, params.currency, ts);
+    const updated: Wallet = {
+      ...current,
+      lockedRefBonusMinor: (current.lockedRefBonusMinor || 0) + bonusMinor,
+      updatedAt: ts,
+    };
+    const entry = makeLedgerEntry({
+      idempotencyKey,
+      uid: referrerUid,
+      currency: params.currency,
+      entryType: 'REF_BONUS_LOCK',
+      availableDeltaMinor: 0,
+      escrowDeltaMinor: 0,
+      bonusDeltaMinor: bonusMinor,
+      walletAfter: updated,
+      refType: 'REFERRAL',
+      refId: referralId,
+      memo: `${ratePct}% referral bonus from ${depositorName} (${params.sourceType} ${params.sourceRefId}${refCodeUsed ? ` · ${refCodeUsed}` : ''})`.slice(0, 240),
+      createdAt: ts,
+    });
+    tx.set(wRef, updated);
+    tx.set(referralRef, referralDoc);
+    tx.set(doc(db, 'ledgerEntries', entry.entryId), entry);
+    didCredit = true;
+  });
+
+  if (!didCredit) {
+    return { credited: false, reason: 'already_credited_tx', referralId };
+  }
+
+  reportNotificationEvent({
+    eventKey: 'referral',
+    severity: 'success',
+    title: 'Referral Bonus Credited',
+    message: `${ratePct}% locked reward credited to ${referrerUid.slice(0, 12)} from ${depositorName}'s first deposit (${params.currency}).`,
+  });
+
+  return {
+    credited: true,
+    referralId,
+    referrerUid,
+    bonusMinor,
+    ratePct,
+  };
+}
+
+/**
+ * Admin backfill utility: scans approved depositRequests and settled deposits (oldest first per user)
+ * and credits any missing first-deposit referral bonus without ever double-crediting.
+ */
+export async function adminSyncMissingReferralBonuses(params?: {
+  bonusBpsFallback?: number;
+  adminToken?: string | null;
+}): Promise<{
+  checked: number;
+  creditedCount: number;
+  skippedCount: number;
+  summary: string;
+}> {
+  const actor = auth.currentUser;
+  if (!actor) throw new Error('Admin Firebase Auth sign-in required.');
+
+  const token = params?.adminToken ?? (await actor.getIdToken().catch(() => null));
+  let payoutMap: Record<string, Omit<ResolvedReferrerInfo, 'found'>> = {};
+  try {
+    const resp = await fetchReferralPayoutMap(token);
+    payoutMap = resp.map || {};
+  } catch {
+    payoutMap = {};
+  }
+
+  interface CandidateDeposit {
+    uid: string;
+    currency: CurrencyCode;
+    amountMinor: number;
+    sourceRefId: string;
+    sourceType: 'DEPOSIT' | 'DEPOSIT_REQUEST';
+    createdAt: string;
+  }
+
+  const byUser = new Map<string, CandidateDeposit>();
+  const consider = (cand: CandidateDeposit) => {
+    if (!cand.uid || cand.amountMinor <= 0) return;
+    const prev = byUser.get(cand.uid);
+    if (!prev || (cand.createdAt && (!prev.createdAt || cand.createdAt < prev.createdAt))) {
+      byUser.set(cand.uid, cand);
+    }
+  };
+
+  try {
+    const reqSnap = await getDocs(
+      query(collection(db, 'depositRequests'), where('status', '==', 'APPROVED'), limit(500))
+    );
+    reqSnap.docs.forEach((d) => {
+      const r = d.data() as DepositRequestRecord;
+      consider({
+        uid: r.userId,
+        currency: r.ledgerCurrency,
+        amountMinor: r.expectedCreditMinor,
+        sourceRefId: r.orderId || d.id,
+        sourceType: 'DEPOSIT_REQUEST',
+        createdAt: r.createdAt || r.updatedAt || '',
+      });
+    });
+  } catch {
+    // ignore if collection empty or inaccessible
+  }
+
+  try {
+    const depSnap = await getDocs(
+      query(collection(db, 'deposits'), where('status', '==', 'SETTLED'), limit(500))
+    );
+    depSnap.docs.forEach((d) => {
+      const r = d.data() as DepositRecord;
+      consider({
+        uid: r.uid,
+        currency: r.currency,
+        amountMinor: r.amountMinor,
+        sourceRefId: r.depositId || d.id,
+        sourceType: 'DEPOSIT',
+        createdAt: r.createdAt || r.updatedAt || '',
+      });
+    });
+  } catch {
+    // ignore if collection empty or inaccessible
+  }
+
+  let creditedCount = 0;
+  let skippedCount = 0;
+  const checked = byUser.size;
+
+  for (const cand of byUser.values()) {
+    try {
+      const res = await creditFirstDepositReferralBonus({
+        depositorUid: cand.uid,
+        currency: cand.currency,
+        depositAmountMinor: cand.amountMinor,
+        sourceRefId: cand.sourceRefId,
+        sourceType: cand.sourceType,
+        bonusBpsFallback: params?.bonusBpsFallback,
+        preloadedInfo: payoutMap[cand.uid] || null,
+        adminToken: token,
+      });
+      if (res.credited) creditedCount += 1;
+      else skippedCount += 1;
+    } catch {
+      skippedCount += 1;
+    }
+  }
+
+  const summary =
+    creditedCount > 0
+      ? `Checked ${checked} depositing user(s): credited ${creditedCount} missing referral reward(s), skipped ${skippedCount}.`
+      : `Checked ${checked} depositing user(s): no missing referral rewards found (${skippedCount} skipped/already credited).`;
+
+  return { checked, creditedCount, skippedCount, summary };
 }
 
 export async function creditReferralBonusLockDemo(params: {
@@ -777,6 +1125,12 @@ export async function requestWithdrawal(params: {
       tx.set(wRef, updated);
       tx.set(wdrRef, withdrawal);
       tx.set(doc(db, 'ledgerEntries', holdEntry.entryId), holdEntry);
+    });
+    reportNotificationEvent({
+      eventKey: 'withdrawal_request',
+      severity: 'warning',
+      title: 'New Withdrawal Request',
+      message: `${params.uid.slice(0, 12)} requested ${params.currencyConfig.code} withdrawal via ${params.payoutMethod}.`,
     });
     return withdrawal;
   } catch (err) {
@@ -2293,6 +2647,14 @@ export async function adminProcessWithdrawal(
       withdrawal.withdrawalId,
       `Processed withdrawal ${withdrawal.withdrawalId} (${withdrawal.currency} ${withdrawal.grossAmountMinor}) -> ${action}`
     );
+    if (action === 'APPROVE' || action === 'SETTLE') {
+      reportNotificationEvent({
+        eventKey: 'withdraw_complete',
+        severity: 'success',
+        title: action === 'SETTLE' ? 'Withdrawal Completed' : 'Withdrawal Approved',
+        message: `Withdrawal ${withdrawal.withdrawalId} (${withdrawal.currency}) marked ${action}.`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `withdrawals/${withdrawal.withdrawalId}`);
   }
@@ -2983,6 +3345,12 @@ export async function createSemiAutoDepositRequest(params: {
       });
       tx.set(reqRef, record);
     });
+    reportNotificationEvent({
+      eventKey: 'deposit_request',
+      severity: 'warning',
+      title: 'New Deposit Request',
+      message: `Order ${orderId}: ${params.amountLocal} ${params.paymentCurrency} (Trx ${normalizedTrx}).`,
+    });
     return record;
   } catch (err) {
     if (err instanceof Error && err.message.includes('already been submitted')) {
@@ -3111,6 +3479,30 @@ export async function adminApproveDepositRequestAtomic(params: {
         }).catch(() => {});
       }
     }
+
+    // Automatically credit first-deposit referral bonus to referrer's Rewards balance (non-fatal)
+    if (approvedReq) {
+      try {
+        const idTok = await actor.getIdToken().catch(() => null);
+        await creditFirstDepositReferralBonus({
+          depositorUid: approvedReq.userId,
+          currency: approvedReq.ledgerCurrency,
+          depositAmountMinor: approvedReq.expectedCreditMinor,
+          sourceRefId: approvedReq.orderId,
+          sourceType: 'DEPOSIT_REQUEST',
+          adminToken: idTok,
+        });
+      } catch (refErr) {
+        console.warn('[referral] auto-credit skipped:', refErr);
+      }
+    }
+
+    reportNotificationEvent({
+      eventKey: 'deposit_complete',
+      severity: 'success',
+      title: 'Deposit Approved & Credited',
+      message: `Order ${approvedReq?.orderId || params.orderId} (${approvedReq?.amountLocal ?? ''} ${approvedReq?.paymentCurrency ?? ''}) approved via ${params.source}.`,
+    });
 
     return { balanceAfterMinor, txId };
   } catch (err) {

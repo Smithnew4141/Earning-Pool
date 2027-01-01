@@ -1095,7 +1095,8 @@ async function createServer() {
     const isBinaryPath =
       /\.(png|jpe?g|webp|gif|ico|mp3|wav|ogg|m4a|mp4|webm|woff2?|zip|apk)$/.test(lowerUrl) ||
       lowerUrl.startsWith('/api/audio/file') ||
-      lowerUrl.startsWith('/api/audio/stream');
+      lowerUrl.startsWith('/api/audio/stream') ||
+      lowerUrl.startsWith('/api/realtime/stream');
     if (req.method === 'HEAD' || !acceptEnc.includes('gzip') || isBinaryPath) {
       next();
       return;
@@ -1108,6 +1109,7 @@ async function createServer() {
     const shouldCompress = () => {
       if (res.getHeader('Content-Encoding')) return false;
       const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+      if (ct.includes('event-stream')) return false;
       return (
         ct.includes('text/') ||
         ct.includes('javascript') ||
@@ -1222,6 +1224,7 @@ async function createServer() {
     | 'referrals'
     | 'admin_layout'
     | 'merchants'
+    | 'notifications'
     | 'config';
   const sseClients = new Set<express.Response>();
   let realtimeVersion = 1;
@@ -1232,6 +1235,7 @@ async function createServer() {
     referrals: 1,
     admin_layout: 1,
     merchants: 1,
+    notifications: 1,
   };
 
   function broadcastRealtimeEvent(topic: RealtimeTopic): void {
@@ -3850,6 +3854,7 @@ async function createServer() {
   const REFERRAL_MLM_FILE = path.join(PLATFORM_DATA_DIR, 'referral-mlm.json');
   const MERCHANTS_FILE = path.join(PLATFORM_DATA_DIR, 'merchants.json');
   const AUTH_ACCOUNTS_FILE = path.join(PLATFORM_DATA_DIR, 'auth-accounts.json');
+  const NOTIFICATIONS_FILE = path.join(PLATFORM_DATA_DIR, 'notifications-store.json');
 
   function ensurePlatformDataDir(): void {
     try {
@@ -3879,6 +3884,7 @@ async function createServer() {
     else if (filePath === APK_CONFIG_FILE) broadcastRealtimeEvent('config');
     else if (filePath === REFERRAL_MLM_FILE) broadcastRealtimeEvent('referrals');
     else if (filePath === MERCHANTS_FILE) broadcastRealtimeEvent('merchants');
+    else if (filePath === NOTIFICATIONS_FILE) broadcastRealtimeEvent('notifications');
   }
 
   // ---------------- CUSTOM THEMES, MARGINS, ROLE TOGGLES & BOARD CHARACTER ----------------
@@ -4830,7 +4836,127 @@ async function createServer() {
       role: callerRole,
     });
     writeJsonFile(REFERRAL_MLM_FILE, store);
+    if (node.parentCode) {
+      emitSystemNotification({
+        eventKey: 'referral',
+        severity: 'success',
+        title: 'New Referral Linked',
+        message: `${node.displayName} (${node.referralCode}) joined under referral code ${node.parentCode}.`,
+      });
+    }
     res.json({ node });
+  });
+
+  function resolveReferrerPayoutInfo(
+    store: MlmStore,
+    depositorUid: string,
+    fallbackRefCode?: string
+  ): {
+    found: boolean;
+    referrerUid: string;
+    referrerCode: string;
+    referrerName: string;
+    referrerRole: MlmRole;
+    ratePct: number;
+    depositorName: string;
+  } | null {
+    const cleanUid = String(depositorUid || '').trim();
+    const cleanFallback = String(fallbackRefCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const depositorNode = store.nodes.find((n) => n.uid === cleanUid);
+
+    let parent: MlmNode | undefined;
+    if (depositorNode?.parentUid) {
+      parent = store.nodes.find((n) => n.uid === depositorNode.parentUid);
+    }
+    if (!parent && depositorNode?.parentCode) {
+      const pCode = depositorNode.parentCode.toUpperCase();
+      parent = store.nodes.find((n) => n.referralCode.toUpperCase() === pCode);
+    }
+    if (!parent && cleanFallback) {
+      parent = store.nodes.find((n) => n.referralCode.toUpperCase() === cleanFallback);
+    }
+    if (!parent || parent.uid === cleanUid) return null;
+
+    const depRole: MlmRole = depositorNode?.role || 'USER';
+    let ratePct = Number(store.rates.userToUserPct) || 5;
+    if (parent.role === 'ADMIN' && depRole === 'MODERATOR') {
+      ratePct = Number(store.rates.adminToModeratorPct) || ratePct;
+    } else if (parent.role === 'MODERATOR' && depRole === 'EDITOR') {
+      ratePct = Number(store.rates.moderatorToEditorPct) || ratePct;
+    } else if (parent.role === 'EDITOR' && depRole === 'USER') {
+      ratePct = Number(store.rates.editorToUserPct) || ratePct;
+    } else {
+      ratePct = Number(store.rates.userToUserPct) || ratePct;
+    }
+
+    return {
+      found: true,
+      referrerUid: parent.uid,
+      referrerCode: parent.referralCode,
+      referrerName: parent.displayName,
+      referrerRole: parent.role,
+      ratePct: Math.max(0, Math.min(20, ratePct)),
+      depositorName: depositorNode?.displayName || 'Player',
+    };
+  }
+
+  app.get('/api/referral/resolve-referrer/:uid', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_deposits') && !callerHasPermission(caller, 'manage_users')) {
+      res.status(403).json({ error: 'Staff permission required.' });
+      return;
+    }
+    const targetUid = String(req.params.uid || '').trim();
+    const refCode = String(req.query.refCode || '').trim();
+    const store = loadMlmStore();
+    const info = resolveReferrerPayoutInfo(store, targetUid, refCode);
+    if (!info) {
+      res.json({ ok: true, found: false });
+      return;
+    }
+    res.json({ ok: true, ...info });
+  });
+
+  app.get('/api/referral/payout-map', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_deposits') && !callerHasPermission(caller, 'manage_users')) {
+      res.status(403).json({ error: 'Staff permission required.' });
+      return;
+    }
+    const store = loadMlmStore();
+    const map: Record<
+      string,
+      {
+        referrerUid: string;
+        referrerCode: string;
+        referrerName: string;
+        referrerRole: MlmRole;
+        ratePct: number;
+        depositorName: string;
+      }
+    > = {};
+    for (const node of store.nodes) {
+      const info = resolveReferrerPayoutInfo(store, node.uid);
+      if (info) {
+        map[node.uid] = {
+          referrerUid: info.referrerUid,
+          referrerCode: info.referrerCode,
+          referrerName: info.referrerName,
+          referrerRole: info.referrerRole,
+          ratePct: info.ratePct,
+          depositorName: info.depositorName,
+        };
+      }
+    }
+    res.json({ ok: true, rates: store.rates, map });
   });
 
   function rebuildMlmChains(store: MlmStore): void {
@@ -5386,6 +5512,23 @@ async function createServer() {
     }
     saveAccounts(accounts);
 
+    if (!existing) {
+      emitSystemNotification({
+        eventKey: 'user_registration',
+        severity: 'info',
+        title: 'New User Registered',
+        message: `${acct.displayName} (${acct.email}) registered as ${acct.role}${acct.parentCode ? ` via ${acct.parentCode}` : ''}.`,
+      });
+      if (acct.parentCode) {
+        emitSystemNotification({
+          eventKey: 'referral',
+          severity: 'success',
+          title: 'New Referral Signup',
+          message: `${acct.displayName} signed up using referral code ${acct.parentCode} (own code: ${acct.referralCode}).`,
+        });
+      }
+    }
+
     const sealed = sealAuthToken({
       uid: acct.uid,
       email: acct.email,
@@ -5702,6 +5845,719 @@ async function createServer() {
     onAdminActivity: appendAdminActivityLog,
   });
 
+  // ---------------- NOTIFICATION SETTINGS, INBOX & ADMIN SENDER ----------------
+  type NotifEventKey =
+    | 'user_registration'
+    | 'referral'
+    | 'deposit_request'
+    | 'deposit_complete'
+    | 'withdrawal_request'
+    | 'withdraw_complete'
+    | 'live_chat_request'
+    | 'live_chat_message'
+    | 'system_error_warning';
+  type NotifStaffRole = 'ADMIN' | 'MODERATOR' | 'EDITOR';
+  type NotifRecipientRole = NotifStaffRole | 'USER';
+  type NotifSeverity = 'info' | 'success' | 'warning' | 'error';
+
+  interface NotifRolePrefs {
+    events: Record<NotifEventKey, boolean>;
+    toastEnabled: boolean;
+    soundEnabled: boolean;
+  }
+  interface NotifSettings {
+    roles: Record<NotifStaffRole, NotifRolePrefs>;
+    updatedAt: string;
+    updatedBy: string;
+  }
+  interface StoredNotificationItem {
+    id: string;
+    kind: 'SYSTEM_EVENT' | 'ADMIN_MESSAGE';
+    eventKey?: NotifEventKey;
+    severity: NotifSeverity;
+    title: string;
+    message: string;
+    targetRoles: NotifRecipientRole[];
+    targetUserIds: string[];
+    targetSummary: string;
+    senderUid: string;
+    senderName: string;
+    senderRole: NotifRecipientRole | 'SYSTEM';
+    readBy: string[];
+    createdAt: string;
+  }
+  interface NotifStore {
+    settings: NotifSettings;
+    items: StoredNotificationItem[];
+  }
+
+  const NOTIF_EVENT_KEYS: NotifEventKey[] = [
+    'user_registration',
+    'referral',
+    'deposit_request',
+    'deposit_complete',
+    'withdrawal_request',
+    'withdraw_complete',
+    'live_chat_request',
+    'live_chat_message',
+    'system_error_warning',
+  ];
+  const NOTIF_STAFF_ROLES: NotifStaffRole[] = ['ADMIN', 'MODERATOR', 'EDITOR'];
+  const MAX_STORED_NOTIFICATIONS = 400;
+
+  function makeDefaultNotifEvents(allTrue = true): Record<NotifEventKey, boolean> {
+    return {
+      user_registration: allTrue,
+      referral: allTrue,
+      deposit_request: allTrue,
+      deposit_complete: allTrue,
+      withdrawal_request: allTrue,
+      withdraw_complete: allTrue,
+      live_chat_request: allTrue,
+      live_chat_message: allTrue,
+      system_error_warning: allTrue,
+    };
+  }
+
+  function makeDefaultNotifSettings(): NotifSettings {
+    return {
+      roles: {
+        ADMIN: { events: makeDefaultNotifEvents(true), toastEnabled: true, soundEnabled: true },
+        MODERATOR: {
+          events: { ...makeDefaultNotifEvents(true), system_error_warning: false },
+          toastEnabled: true,
+          soundEnabled: true,
+        },
+        EDITOR: {
+          events: {
+            user_registration: false,
+            referral: true,
+            deposit_request: false,
+            deposit_complete: false,
+            withdrawal_request: false,
+            withdraw_complete: false,
+            live_chat_request: true,
+            live_chat_message: true,
+            system_error_warning: false,
+          },
+          toastEnabled: true,
+          soundEnabled: false,
+        },
+      },
+      updatedAt: '',
+      updatedBy: 'SYSTEM',
+    };
+  }
+
+  function normalizeRolePrefs(raw: Partial<NotifRolePrefs> | undefined, fallback: NotifRolePrefs): NotifRolePrefs {
+    const ev = makeDefaultNotifEvents(false);
+    for (const k of NOTIF_EVENT_KEYS) {
+      ev[k] = typeof raw?.events?.[k] === 'boolean' ? raw.events[k] : fallback.events[k];
+    }
+    return {
+      events: ev,
+      toastEnabled: typeof raw?.toastEnabled === 'boolean' ? raw.toastEnabled : fallback.toastEnabled,
+      soundEnabled: typeof raw?.soundEnabled === 'boolean' ? raw.soundEnabled : fallback.soundEnabled,
+    };
+  }
+
+  function loadNotifStore(): NotifStore {
+    const defSettings = makeDefaultNotifSettings();
+    const raw = readJsonFile<Partial<NotifStore>>(NOTIFICATIONS_FILE, {
+      settings: defSettings,
+      items: [],
+    });
+    const settings: NotifSettings = {
+      roles: {
+        ADMIN: normalizeRolePrefs(raw.settings?.roles?.ADMIN, defSettings.roles.ADMIN),
+        MODERATOR: normalizeRolePrefs(raw.settings?.roles?.MODERATOR, defSettings.roles.MODERATOR),
+        EDITOR: normalizeRolePrefs(raw.settings?.roles?.EDITOR, defSettings.roles.EDITOR),
+      },
+      updatedAt: typeof raw.settings?.updatedAt === 'string' ? raw.settings.updatedAt : '',
+      updatedBy: typeof raw.settings?.updatedBy === 'string' ? raw.settings.updatedBy : 'SYSTEM',
+    };
+    const items = Array.isArray(raw.items) ? raw.items.slice(0, MAX_STORED_NOTIFICATIONS) : [];
+    return { settings, items };
+  }
+
+  function saveNotifStore(store: NotifStore): void {
+    const trimmed: NotifStore = {
+      settings: store.settings,
+      items: store.items.slice(0, MAX_STORED_NOTIFICATIONS),
+    };
+    writeJsonFile(NOTIFICATIONS_FILE, trimmed);
+  }
+
+  function resolveCallerNotifRole(caller: VerifiedCaller): NotifRecipientRole {
+    if (caller.isAdmin) return 'ADMIN';
+    const mlmStore = loadMlmStore();
+    const foundRole = findCallerMlmRole(caller, mlmStore);
+    if (foundRole === 'ADMIN' || foundRole === 'MODERATOR' || foundRole === 'EDITOR') {
+      return foundRole;
+    }
+    const accounts = loadAccounts();
+    const acct = accounts.find(
+      (a) => a.uid === caller.uid || (caller.email && a.email === caller.email.toLowerCase())
+    );
+    if (acct && (acct.role === 'ADMIN' || acct.role === 'MODERATOR' || acct.role === 'EDITOR')) {
+      return acct.role;
+    }
+    if (caller.permissions.includes('manage_users') || caller.permissions.includes('manage_deposits')) {
+      return 'MODERATOR';
+    }
+    if (caller.permissions.includes('manage_support') || caller.permissions.includes('manage_referrals')) {
+      return 'EDITOR';
+    }
+    return 'USER';
+  }
+
+  function buildNotifDirectory() {
+    const accounts = loadAccounts();
+    const mlmStore = loadMlmStore();
+    const byUid = new Map<
+      string,
+      {
+        uid: string;
+        displayName: string;
+        email: string;
+        role: NotifRecipientRole;
+        referralCode: string;
+        parentCode: string;
+        chainCodes: string[];
+      }
+    >();
+
+    for (const a of accounts) {
+      byUid.set(a.uid, {
+        uid: a.uid,
+        displayName: a.displayName || a.email.split('@')[0] || a.uid,
+        email: a.email || '',
+        role: a.role || 'USER',
+        referralCode: (a.referralCode || '').toUpperCase(),
+        parentCode: (a.parentCode || '').toUpperCase(),
+        chainCodes: [a.parentCode, a.referralCode].filter(Boolean).map((x) => String(x).toUpperCase()),
+      });
+    }
+
+    for (const n of mlmStore.nodes) {
+      const existing = byUid.get(n.uid);
+      const chainSet = new Set<string>([
+        ...(existing?.chainCodes || []),
+        ...(Array.isArray(n.chainCodes) ? n.chainCodes.map((x) => String(x).toUpperCase()) : []),
+        ...(n.parentCode ? [n.parentCode.toUpperCase()] : []),
+        ...(n.referralCode ? [n.referralCode.toUpperCase()] : []),
+      ]);
+      byUid.set(n.uid, {
+        uid: n.uid,
+        displayName: n.displayName || existing?.displayName || n.uid,
+        email: n.email || existing?.email || '',
+        role: (n.role || existing?.role || 'USER') as NotifRecipientRole,
+        referralCode: (n.referralCode || existing?.referralCode || '').toUpperCase(),
+        parentCode: (n.parentCode || existing?.parentCode || '').toUpperCase(),
+        chainCodes: Array.from(chainSet),
+      });
+    }
+
+    const users = Array.from(byUid.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+    const codeMap = new Map<
+      string,
+      { code: string; ownerUid: string; ownerName: string; ownerRole: NotifRecipientRole; downlineCount: number }
+    >();
+    for (const u of users) {
+      if (!u.referralCode) continue;
+      if (!codeMap.has(u.referralCode)) {
+        codeMap.set(u.referralCode, {
+          code: u.referralCode,
+          ownerUid: u.uid,
+          ownerName: u.displayName,
+          ownerRole: u.role,
+          downlineCount: 0,
+        });
+      }
+    }
+    for (const u of users) {
+      for (const c of u.chainCodes) {
+        const entry = codeMap.get(c);
+        if (entry && entry.ownerUid !== u.uid) {
+          entry.downlineCount += 1;
+        }
+      }
+    }
+    return {
+      users,
+      referralCodes: Array.from(codeMap.values()).sort((a, b) => b.downlineCount - a.downlineCount || a.code.localeCompare(b.code)),
+    };
+  }
+
+  function emitSystemNotification(input: {
+    eventKey: NotifEventKey;
+    title: string;
+    message: string;
+    severity?: NotifSeverity;
+    senderUid?: string;
+    senderName?: string;
+  }): StoredNotificationItem | null {
+    const store = loadNotifStore();
+    const targetRoles = NOTIF_STAFF_ROLES.filter((role) => Boolean(store.settings.roles[role]?.events?.[input.eventKey]));
+    if (targetRoles.length === 0) return null;
+
+    const item: StoredNotificationItem = {
+      id: `ntf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      kind: 'SYSTEM_EVENT',
+      eventKey: input.eventKey,
+      severity:
+        input.severity ||
+        (input.eventKey === 'system_error_warning'
+          ? 'error'
+          : input.eventKey === 'deposit_request' || input.eventKey === 'withdrawal_request'
+            ? 'warning'
+            : input.eventKey === 'referral' || input.eventKey === 'deposit_complete' || input.eventKey === 'withdraw_complete'
+              ? 'success'
+              : 'info'),
+      title: String(input.title || '').trim().slice(0, 120) || 'Platform Alert',
+      message: String(input.message || '').trim().slice(0, 500),
+      targetRoles,
+      targetUserIds: [],
+      targetSummary: targetRoles.join(', '),
+      senderUid: String(input.senderUid || 'SYSTEM').slice(0, 140),
+      senderName: String(input.senderName || 'System').slice(0, 80),
+      senderRole: 'SYSTEM',
+      readBy: [],
+      createdAt: new Date().toISOString(),
+    };
+    store.items.unshift(item);
+    saveNotifStore(store);
+    return item;
+  }
+
+  const notifEventsShape = z.object({
+    user_registration: z.boolean(),
+    referral: z.boolean(),
+    deposit_request: z.boolean(),
+    deposit_complete: z.boolean(),
+    withdrawal_request: z.boolean(),
+    withdraw_complete: z.boolean(),
+    live_chat_request: z.boolean(),
+    live_chat_message: z.boolean(),
+    system_error_warning: z.boolean(),
+  });
+  const notifRolePrefsSchema = z.object({
+    events: notifEventsShape,
+    toastEnabled: z.boolean(),
+    soundEnabled: z.boolean(),
+  });
+  const notifSettingsPatchSchema = z.object({
+    roles: z.object({
+      ADMIN: notifRolePrefsSchema,
+      MODERATOR: notifRolePrefsSchema,
+      EDITOR: notifRolePrefsSchema,
+    }),
+  });
+
+  app.get('/api/notifications/settings', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const callerRole = resolveCallerNotifRole(caller);
+    if (callerRole === 'USER' && !caller.isAdmin) {
+      res.status(403).json({ error: 'Staff access required to view notification settings.' });
+      return;
+    }
+    const store = loadNotifStore();
+    res.json({ settings: store.settings, callerRole });
+  });
+
+  app.post('/api/notifications/settings', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_config')) {
+      res.status(403).json({ error: 'Only Admin can modify role notification settings.' });
+      return;
+    }
+    const parsed = notifSettingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid notification settings payload.' });
+      return;
+    }
+    const store = loadNotifStore();
+    store.settings = {
+      roles: parsed.data.roles,
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email || caller.uid,
+    };
+    saveNotifStore(store);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'NOTIFICATION_SETTINGS_UPDATED',
+      targetType: 'CONFIG',
+      targetId: 'notifications',
+      summary: 'Updated Admin, Moderator, and Editor notification settings.',
+    });
+    res.json({ ok: true, settings: store.settings });
+  });
+
+  app.get('/api/notifications/targets', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can query notification recipient targets.' });
+      return;
+    }
+    res.json(buildNotifDirectory());
+  });
+
+  app.get('/api/notifications/inbox', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const callerRole = resolveCallerNotifRole(caller);
+    const scope = req.query.scope === 'all' && caller.isAdmin ? 'all' : 'mine';
+    const rawLimit = Number(req.query.limit || 60);
+    const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(200, Math.round(rawLimit))) : 60;
+    const store = loadNotifStore();
+
+    const filtered = store.items.filter((item) => {
+      if (scope === 'all') return true;
+      const directHit = item.targetUserIds.includes(caller.uid);
+      if (directHit) return true;
+      const roleHit = item.targetRoles.includes(callerRole);
+      if (!roleHit) return false;
+      if (item.kind === 'SYSTEM_EVENT' && item.eventKey && callerRole !== 'USER') {
+        return Boolean(store.settings.roles[callerRole]?.events?.[item.eventKey]);
+      }
+      return true;
+    });
+
+    const mapped = filtered.slice(0, limit).map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      eventKey: item.eventKey,
+      severity: item.severity,
+      title: item.title,
+      message: item.message,
+      targetRoles: item.targetRoles,
+      targetUserIds: item.targetUserIds,
+      targetSummary: item.targetSummary,
+      senderUid: item.senderUid,
+      senderName: item.senderName,
+      senderRole: item.senderRole,
+      isRead: item.readBy.includes(caller.uid),
+      createdAt: item.createdAt,
+    }));
+
+    const unreadCount = filtered.reduce((acc, item) => acc + (item.readBy.includes(caller.uid) ? 0 : 1), 0);
+    const rolePrefs =
+      callerRole === 'USER'
+        ? { toastEnabled: true, soundEnabled: true }
+        : {
+            toastEnabled: store.settings.roles[callerRole].toastEnabled,
+            soundEnabled: store.settings.roles[callerRole].soundEnabled,
+          };
+
+    res.json({
+      items: mapped,
+      unreadCount,
+      callerRole,
+      rolePrefs,
+    });
+  });
+
+  const sendAdminNotifSchema = z.object({
+    targetMode: z.enum(['USERNAME', 'USER_ID', 'REFERRAL_CODE', 'ROLE']),
+    targetValue: z.string().trim().max(160).optional().default(''),
+    broadcastGroup: z.enum(['ALL_USERS', 'ALL_MODERATORS', 'ALL_EDITORS', 'ALL_STAFF', 'EVERYONE']).optional(),
+    includeDownline: z.boolean().optional().default(true),
+    fallbackTargetUids: z.array(z.string().trim().min(1).max(140)).max(100).optional(),
+    fallbackTargetLabel: z.string().trim().max(120).optional(),
+    severity: z.enum(['info', 'success', 'warning', 'error']).default('info'),
+    title: z.string().trim().min(1, 'Notification title is required.').max(120),
+    message: z.string().trim().min(1, 'Notification message is required.').max(600),
+  });
+
+  app.post('/api/notifications/send', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can send manual notifications.' });
+      return;
+    }
+    const parsed = sendAdminNotifSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid notification payload.' });
+      return;
+    }
+    const {
+      targetMode,
+      targetValue,
+      broadcastGroup,
+      includeDownline,
+      fallbackTargetUids,
+      fallbackTargetLabel,
+      severity,
+      title,
+      message,
+    } = parsed.data;
+
+    const dir = buildNotifDirectory();
+    let targetRoles: NotifRecipientRole[] = [];
+    let targetUserIds: string[] = [];
+    let targetSummary = '';
+    let matchedCount = 0;
+
+    if (targetMode === 'ROLE') {
+      switch (broadcastGroup) {
+        case 'ALL_MODERATORS':
+          targetRoles = ['MODERATOR'];
+          targetSummary = 'All Moderators';
+          matchedCount = dir.users.filter((u) => u.role === 'MODERATOR').length;
+          break;
+        case 'ALL_EDITORS':
+          targetRoles = ['EDITOR'];
+          targetSummary = 'All Editors';
+          matchedCount = dir.users.filter((u) => u.role === 'EDITOR').length;
+          break;
+        case 'ALL_STAFF':
+          targetRoles = ['ADMIN', 'MODERATOR', 'EDITOR'];
+          targetSummary = 'All Staff (Admin, Moderator, Editor)';
+          matchedCount = dir.users.filter((u) => u.role !== 'USER').length;
+          break;
+        case 'EVERYONE':
+          targetRoles = ['ADMIN', 'MODERATOR', 'EDITOR', 'USER'];
+          targetSummary = 'Everyone (Users & Staff)';
+          matchedCount = dir.users.length;
+          break;
+        default:
+          targetRoles = ['USER'];
+          targetSummary = 'All Users';
+          matchedCount = dir.users.filter((u) => u.role === 'USER').length;
+          break;
+      }
+    } else if (targetMode === 'USER_ID') {
+      const cleanId = targetValue.trim();
+      if (!cleanId) {
+        res.status(400).json({ error: 'Please enter or select a User ID.' });
+        return;
+      }
+      const matched = dir.users.find((u) => u.uid === cleanId);
+      if (matched) {
+        targetUserIds = [matched.uid];
+        targetSummary = `User ID: ${matched.displayName} (${matched.uid})`;
+        matchedCount = 1;
+      } else if (fallbackTargetUids && fallbackTargetUids.length > 0) {
+        targetUserIds = Array.from(new Set(fallbackTargetUids));
+        targetSummary = fallbackTargetLabel ? `User ID: ${fallbackTargetLabel}` : `User ID: ${cleanId}`;
+        matchedCount = targetUserIds.length;
+      } else {
+        targetUserIds = [cleanId];
+        targetSummary = `User ID: ${cleanId}`;
+        matchedCount = 1;
+      }
+    } else if (targetMode === 'USERNAME') {
+      const needle = targetValue.trim().toLowerCase();
+      if (!needle) {
+        res.status(400).json({ error: 'Please enter or select a username.' });
+        return;
+      }
+      const matches = dir.users.filter(
+        (u) =>
+          u.displayName.toLowerCase() === needle ||
+          u.email.toLowerCase() === needle ||
+          u.displayName.toLowerCase().includes(needle)
+      );
+      const idSet = new Set<string>(matches.map((m) => m.uid));
+      if (fallbackTargetUids) {
+        for (const fid of fallbackTargetUids) idSet.add(fid);
+      }
+      if (idSet.size === 0) {
+        res.status(404).json({ error: `No user, moderator, or editor found matching "${targetValue}".` });
+        return;
+      }
+      targetUserIds = Array.from(idSet);
+      targetSummary =
+        fallbackTargetLabel ||
+        (matches.length === 1
+          ? `${matches[0].displayName} (${matches[0].role})`
+          : `Username "${targetValue}" (${targetUserIds.length} recipient${targetUserIds.length === 1 ? '' : 's'})`);
+      matchedCount = targetUserIds.length;
+    } else if (targetMode === 'REFERRAL_CODE') {
+      const cleanCode = targetValue.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (!cleanCode) {
+        res.status(400).json({ error: 'Please enter or select a Referral Hierarchy code.' });
+        return;
+      }
+      const matchedUsers = dir.users.filter((u) => {
+        if (u.referralCode === cleanCode) return true;
+        if (includeDownline && (u.parentCode === cleanCode || u.chainCodes.includes(cleanCode))) return true;
+        return false;
+      });
+      const idSet = new Set<string>(matchedUsers.map((u) => u.uid));
+      if (fallbackTargetUids) {
+        for (const fid of fallbackTargetUids) idSet.add(fid);
+      }
+      if (idSet.size === 0) {
+        res.status(404).json({ error: `No users found for referral hierarchy code "${cleanCode}".` });
+        return;
+      }
+      targetUserIds = Array.from(idSet);
+      targetSummary = `Referral ${cleanCode}${includeDownline ? ' + Downline' : ''} (${targetUserIds.length} recipient${targetUserIds.length === 1 ? '' : 's'})`;
+      matchedCount = targetUserIds.length;
+    }
+
+    const store = loadNotifStore();
+    const record: StoredNotificationItem = {
+      id: `ntf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      kind: 'ADMIN_MESSAGE',
+      severity,
+      title,
+      message,
+      targetRoles,
+      targetUserIds,
+      targetSummary,
+      senderUid: caller.uid,
+      senderName: caller.email ? caller.email.split('@')[0] : 'Admin',
+      senderRole: 'ADMIN',
+      readBy: [],
+      createdAt: new Date().toISOString(),
+    };
+    store.items.unshift(record);
+    saveNotifStore(store);
+
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'NOTIFICATION_SENT',
+      targetType: 'NOTIFICATION',
+      targetId: record.id,
+      summary: `Sent "${title}" to ${targetSummary}.`,
+    });
+
+    res.status(201).json({
+      ok: true,
+      notification: { ...record, isRead: false },
+      matchedCount,
+    });
+  });
+
+  const reportNotifEventSchema = z.object({
+    eventKey: z.enum([
+      'user_registration',
+      'referral',
+      'deposit_request',
+      'deposit_complete',
+      'withdrawal_request',
+      'withdraw_complete',
+      'live_chat_request',
+      'live_chat_message',
+      'system_error_warning',
+    ]),
+    title: z.string().trim().min(1).max(120),
+    message: z.string().trim().min(1).max(500),
+    severity: z.enum(['info', 'success', 'warning', 'error']).optional(),
+  });
+
+  app.post('/api/notifications/event', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (hitRateLimit(`ntf_evt:${caller.uid}`, 40, 60_000)) {
+      res.status(429).json({ error: 'Too many notification events.' });
+      return;
+    }
+    const parsed = reportNotifEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid notification event.' });
+      return;
+    }
+    const { eventKey, title, message, severity } = parsed.data;
+    // Gate staff-only financial completion alerts to verified staff/admin callers
+    if (eventKey === 'deposit_complete' && !caller.isAdmin && !callerHasPermission(caller, 'manage_deposits')) {
+      res.status(403).json({ error: 'Insufficient permission to emit deposit completion alert.' });
+      return;
+    }
+    if (eventKey === 'withdraw_complete' && !caller.isAdmin && !callerHasPermission(caller, 'manage_withdrawals')) {
+      res.status(403).json({ error: 'Insufficient permission to emit withdrawal completion alert.' });
+      return;
+    }
+
+    const created = emitSystemNotification({
+      eventKey,
+      title,
+      message,
+      severity,
+      senderUid: caller.uid,
+      senderName: caller.email ? caller.email.split('@')[0] : caller.uid.slice(0, 12),
+    });
+    res.json({ ok: true, delivered: Boolean(created), id: created?.id });
+  });
+
+  const markReadSchema = z.object({
+    id: z.string().trim().max(120).optional(),
+    all: z.boolean().optional(),
+  });
+
+  app.post('/api/notifications/mark-read', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const parsed = markReadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid request.' });
+      return;
+    }
+    const store = loadNotifStore();
+    const callerRole = resolveCallerNotifRole(caller);
+    let changed = false;
+    for (const item of store.items) {
+      const relevant =
+        parsed.data.all &&
+        (item.targetUserIds.includes(caller.uid) || item.targetRoles.includes(callerRole) || caller.isAdmin);
+      const exact = parsed.data.id && item.id === parsed.data.id;
+      if ((relevant || exact) && !item.readBy.includes(caller.uid)) {
+        item.readBy.push(caller.uid);
+        changed = true;
+      }
+    }
+    if (changed) saveNotifStore(store);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/notifications/:id', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Only Admin can delete notifications.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const store = loadNotifStore();
+    const next = store.items.filter((item) => item.id !== id);
+    if (next.length !== store.items.length) {
+      store.items = next;
+      saveNotifStore(store);
+    }
+    res.json({ ok: true });
+  });
+
   // Report whether the Android APK file, admin URL, or external APK_DOWNLOAD_URL is currently available
   app.get('/api/apk/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -5713,6 +6569,204 @@ async function createServer() {
       fileSizeBytes: info.fileSizeBytes,
       versionLabel: info.versionLabel,
       updatedAt: info.updatedAt,
+    });
+  });
+
+  // ---------------- ADMIN CACHE & JUNK FILE CLEANER ----------------
+  function scanServerJunkFiles(): Array<{ fullPath: string; relName: string; sizeBytes: number }> {
+    const found: Array<{ fullPath: string; relName: string; sizeBytes: number }> = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 2 || !fs.existsSync(dir)) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+          continue;
+        }
+        const lower = entry.name.toLowerCase();
+        const isJunkExt =
+          lower.endsWith('.tmp') ||
+          lower.endsWith('.bak') ||
+          lower.endsWith('.old') ||
+          lower.endsWith('.cache') ||
+          lower.endsWith('.log') ||
+          lower === '.ds_store' ||
+          lower === 'thumbs.db';
+        if (!isJunkExt) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile()) {
+            found.push({
+              fullPath: full,
+              relName: path.relative(PLATFORM_DATA_DIR, full),
+              sizeBytes: st.size,
+            });
+          }
+        } catch {
+          // ignore unreadable file
+        }
+      }
+    };
+    walk(PLATFORM_DATA_DIR, 0);
+    return found;
+  }
+
+  function countExpiredCacheState() {
+    const now = Date.now();
+    let expiredOtps = 0;
+    for (const ch of otpStore.values()) {
+      if (now > ch.expiresAtMs) expiredOtps += 1;
+    }
+    let expiredRateBuckets = 0;
+    for (const bucket of genericRateBuckets.values()) {
+      const alive = bucket.stamps.filter((t) => now - t < bucket.windowMs);
+      if (alive.length === 0) expiredRateBuckets += 1;
+    }
+    let expiredOtpSendBuckets = 0;
+    for (const stamps of otpSendHistory.values()) {
+      const alive = stamps.filter((t) => now - t < 15 * 60_000);
+      if (alive.length === 0) expiredOtpSendBuckets += 1;
+    }
+    const junkFiles = scanServerJunkFiles();
+    const junkBytes = junkFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+    const notifStore = loadNotifStore();
+    const thirtyDaysAgoMs = now - 30 * 24 * 60 * 60_000;
+    const oldNotifications = notifStore.items.filter((item) => {
+      const ts = Date.parse(item.createdAt || '');
+      return Number.isFinite(ts) && ts < thirtyDaysAgoMs;
+    }).length;
+    return {
+      expiredOtps,
+      expiredRateBuckets: expiredRateBuckets + expiredOtpSendBuckets,
+      junkFileCount: junkFiles.length,
+      junkBytes,
+      oldNotifications,
+      junkFiles,
+      totalItems: expiredOtps + expiredRateBuckets + expiredOtpSendBuckets + junkFiles.length + oldNotifications,
+    };
+  }
+
+  app.get('/api/admin/cache/stats', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_config')) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const stats = countExpiredCacheState();
+    res.json({
+      expiredOtps: stats.expiredOtps,
+      expiredRateBuckets: stats.expiredRateBuckets,
+      junkFileCount: stats.junkFileCount,
+      junkBytes: stats.junkBytes,
+      oldNotifications: stats.oldNotifications,
+      totalItems: stats.totalItems,
+      sseClients: sseClients.size,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/admin/cache/clean', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_config')) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const cleanOldNotifications = req.body?.cleanOldNotifications !== false;
+    const now = Date.now();
+
+    let clearedOtps = 0;
+    for (const [key, ch] of otpStore.entries()) {
+      if (now > ch.expiresAtMs) {
+        otpStore.delete(key);
+        clearedOtps += 1;
+      }
+    }
+
+    let clearedRateBuckets = 0;
+    for (const [key, bucket] of genericRateBuckets.entries()) {
+      const alive = bucket.stamps.filter((t) => now - t < bucket.windowMs);
+      if (alive.length === 0) {
+        genericRateBuckets.delete(key);
+        clearedRateBuckets += 1;
+      } else if (alive.length !== bucket.stamps.length) {
+        genericRateBuckets.set(key, { stamps: alive, windowMs: bucket.windowMs });
+      }
+    }
+    for (const [key, stamps] of otpSendHistory.entries()) {
+      const alive = stamps.filter((t) => now - t < 15 * 60_000);
+      if (alive.length === 0) {
+        otpSendHistory.delete(key);
+        clearedRateBuckets += 1;
+      } else if (alive.length !== stamps.length) {
+        otpSendHistory.set(key, alive);
+      }
+    }
+
+    const junkFiles = scanServerJunkFiles();
+    let deletedJunkFiles = 0;
+    let freedBytes = 0;
+    const baseResolved = path.resolve(PLATFORM_DATA_DIR);
+    for (const f of junkFiles) {
+      const resolvedTarget = path.resolve(f.fullPath);
+      if (!resolvedTarget.startsWith(baseResolved + path.sep)) continue;
+      try {
+        fs.unlinkSync(resolvedTarget);
+        deletedJunkFiles += 1;
+        freedBytes += f.sizeBytes;
+      } catch {
+        // ignore locked file
+      }
+    }
+
+    let clearedNotifications = 0;
+    if (cleanOldNotifications) {
+      const notifStore = loadNotifStore();
+      const thirtyDaysAgoMs = now - 30 * 24 * 60 * 60_000;
+      const kept = notifStore.items.filter((item) => {
+        const ts = Date.parse(item.createdAt || '');
+        return !Number.isFinite(ts) || ts >= thirtyDaysAgoMs;
+      });
+      clearedNotifications = notifStore.items.length - kept.length;
+      if (clearedNotifications > 0) {
+        notifStore.items = kept;
+        saveNotifStore(notifStore);
+      }
+    }
+
+    const totalCleaned = clearedOtps + clearedRateBuckets + deletedJunkFiles + clearedNotifications;
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'CACHE_CLEANED',
+      targetType: 'SYSTEM',
+      targetId: 'cache-cleaner',
+      summary: `Cleaned ${totalCleaned} stale cache/junk items (${freedBytes} bytes freed).`,
+    });
+
+    res.json({
+      ok: true,
+      clearedOtps,
+      clearedRateBuckets,
+      deletedJunkFiles,
+      clearedNotifications,
+      freedBytes,
+      totalCleaned,
+      remaining: countExpiredCacheState(),
     });
   });
 

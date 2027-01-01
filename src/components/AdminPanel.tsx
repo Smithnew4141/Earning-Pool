@@ -20,7 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, CheckCircle2, ClipboardList, Coins, KeyRound, Music, Palette, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Bell, Check, CheckCircle2, ClipboardList, Coins, KeyRound, Music, Palette, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import {
   AdminCustomizerDrawer,
   AdminLayoutProvider,
@@ -29,14 +29,17 @@ import {
   useAdminLayout,
 } from './AdminLayoutCustomizer';
 import { AdminActivityLogPanel } from './AdminActivityLogPanel';
+import { AdminCacheCleanerCard } from './AdminCacheCleanerCard';
 import { AdminGlobalSearch, type AdminSearchTarget, type UserContactInfo } from './AdminGlobalSearch';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminMerchantPanel } from './AdminMerchantPanel';
 import { AdminMusicPanel } from './AdminMusicPanel';
+import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminP2PPanel } from './AdminP2PPanel';
 import { AdminPoliciesPanel } from './AdminPoliciesPanel';
 import { AdminReferralsPanel } from './AdminReferralsPanel';
 import { AdminThemesPanel } from './AdminThemesPanel';
+import { NotificationBell } from './NotificationBell';
 import { ConfigurationBarsPanel } from './ConfigurationBarsPanel';
 import { DepositAutomationAdminPanel } from './DepositAutomationAdminPanel';
 import { WithdrawalMaintenancePanel } from './WithdrawalMaintenancePanel';
@@ -69,6 +72,7 @@ import {
   adminSetUserWalletBalance,
   adminSetUserWithdrawalEnabled,
   adminSyncBackendAccountsToFirestore,
+  adminSyncMissingReferralBonuses,
   adminUpdateManagedUser,
   initializePlatformConfigAsAdmin,
   logAdminAudit,
@@ -108,6 +112,7 @@ export type AdminTab =
   | 'support'
   | 'customize'
   | 'config'
+  | 'notifications'
   | 'activity_log'
   | 'qa';
 
@@ -201,6 +206,16 @@ export function AdminPanel({
           userPermissions.includes('manage_themes'),
       },
       { id: 'config', label: 'Configuration', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      {
+        id: 'notifications',
+        label: 'Notifications',
+        allowed:
+          isAdmin ||
+          adminEmailSessionActive ||
+          userRole === 'MODERATOR' ||
+          userRole === 'EDITOR' ||
+          userPermissions.length > 0,
+      },
       // Activity Log is EXCLUSIVELY Admin-only
       { id: 'activity_log', label: 'Activity Log', allowed: isAdmin || adminEmailSessionActive },
       { id: 'qa', label: 'QA Suite', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
@@ -349,6 +364,7 @@ export function AdminPanel({
   const [fakeAmountMajor, setFakeAmountMajor] = useState('1000');
   const [fakeNameInput, setFakeNameInput] = useState('');
   const [fakeBusy, setFakeBusy] = useState<string | null>(null);
+  const [syncingRefRewards, setSyncingRefRewards] = useState(false);
 
   // Inline balance editing & delete confirmation state
   const [editingBalance, setEditingBalance] = useState<{
@@ -911,6 +927,14 @@ export function AdminPanel({
               }}
             />
           ) : null
+        }
+        notificationSlot={
+          <NotificationBell
+            enabled={Boolean(hasAnyStaffAccess || adminEmailSessionActive)}
+            adminToken={adminSessionToken}
+            onOpenFullCenter={() => setTab('notifications')}
+            onLiveToast={onNotify}
+          />
         }
       >
         {/* Read-only admin password session notice */}
@@ -1523,6 +1547,29 @@ export function AdminPanel({
                       <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                       Refresh
                     </button>
+                    <button
+                      type="button"
+                      disabled={syncingRefRewards || loading}
+                      onClick={async () => {
+                        setSyncingRefRewards(true);
+                        try {
+                          const res = await adminSyncMissingReferralBonuses({
+                            bonusBpsFallback: flags.referralBonusBps,
+                          });
+                          await loadAdminData();
+                          onNotify('ok', res.summary);
+                        } catch (err) {
+                          onNotify('err', err instanceof Error ? err.message : 'Failed to sync referral rewards.');
+                        } finally {
+                          setSyncingRefRewards(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/40 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
+                      title="Backfill missing first-deposit referral rewards into Registered Accounts"
+                    >
+                      <Sparkles className={`w-3 h-3 ${syncingRefRewards ? 'animate-pulse' : ''}`} />
+                      {syncingRefRewards ? 'Syncing...' : 'Sync Ref Rewards'}
+                    </button>
                     <div className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700/80 p-0.5 ml-1">
                       <button
                         type="button"
@@ -1665,6 +1712,9 @@ export function AdminPanel({
                       const divisor = Math.pow(10, curCfg.minorUnit);
                       const mainMinor = userWallet?.availableCashMinor ?? 0;
                       const rewardsMinor = userWallet?.lockedRefBonusMinor ?? 0;
+                      const otherRewardWallets = wallets.filter(
+                        (w) => w.uid === u.uid && w.currency !== fakeCurrency && (w.lockedRefBonusMinor || 0) > 0
+                      );
                       const withdrawalsOn = u.withdrawalsEnabled !== false;
                       const isSelf = auth.currentUser?.uid === u.uid;
                       const editingMain =
@@ -2026,25 +2076,34 @@ export function AdminPanel({
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-amber-300">
-                                  {formatMinor(rewardsMinor, fakeCurrency)}
-                                </span>
-                                {u.status !== 'ERASED' && (
-                                  <button
-                                    type="button"
-                                    title="Edit Rewards balance"
-                                    onClick={() =>
-                                      setEditingBalance({
-                                        uid: u.uid,
-                                        bucket: 'LOCKED_REF_BONUS',
-                                        value: (rewardsMinor / divisor).toFixed(curCfg.minorUnit),
-                                      })
-                                    }
-                                    className="p-1 rounded text-slate-400 hover:text-amber-300 hover:bg-slate-800 cursor-pointer"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
+                              <div className="flex flex-col items-start gap-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-semibold text-amber-300">
+                                    {formatMinor(rewardsMinor, fakeCurrency)}
+                                  </span>
+                                  {u.status !== 'ERASED' && (
+                                    <button
+                                      type="button"
+                                      title="Edit Rewards balance"
+                                      onClick={() =>
+                                        setEditingBalance({
+                                          uid: u.uid,
+                                          bucket: 'LOCKED_REF_BONUS',
+                                          value: (rewardsMinor / divisor).toFixed(curCfg.minorUnit),
+                                        })
+                                      }
+                                      className="p-1 rounded text-slate-400 hover:text-amber-300 hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                                {otherRewardWallets.length > 0 && (
+                                  <div className="text-[10px] font-mono text-amber-400/85 leading-tight">
+                                    {otherRewardWallets
+                                      .map((ow) => `+${formatMinor(ow.lockedRefBonusMinor, ow.currency)} ${ow.currency}`)
+                                      .join(' · ')}
+                                  </div>
                                 )}
                               </div>
                             )}
@@ -2735,6 +2794,11 @@ export function AdminPanel({
         {tab === 'config' && (
           <CustomAdminElement id="tab-config" label="Configuration Panel">
           <div className="space-y-6">
+            <AdminCacheCleanerCard
+              canClean={isAdmin || adminEmailSessionActive || hasPerm('manage_config')}
+              adminSessionToken={adminSessionToken}
+              onNotify={onNotify}
+            />
             <AdminPoliciesPanel
               isAdmin={isAdmin || adminEmailSessionActive}
               canEditConfig={hasPerm('manage_config')}
@@ -2763,6 +2827,18 @@ export function AdminPanel({
               onNotify={onNotify}
             />
           </div>
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: NOTIFICATIONS (ROLE SETTINGS + MANUAL SENDER + INBOX) */}
+        {tab === 'notifications' && (
+          <CustomAdminElement id="tab-notifications" label="Notifications Panel">
+            <AdminNotificationsPanel
+              isAdmin={isAdmin || adminEmailSessionActive}
+              adminSessionToken={adminSessionToken}
+              firestoreUsers={users}
+              onNotify={onNotify}
+            />
           </CustomAdminElement>
         )}
 
@@ -2956,6 +3032,7 @@ function AdminLayoutShell({
   setTab,
   onExitAdmin,
   searchSlot,
+  notificationSlot,
   children,
 }: {
   isAdmin: boolean;
@@ -2966,6 +3043,7 @@ function AdminLayoutShell({
   setTab: (next: AdminTab) => void;
   onExitAdmin: () => void;
   searchSlot?: React.ReactNode;
+  notificationSlot?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const ctx = useAdminLayout();
@@ -3043,6 +3121,9 @@ function AdminLayoutShell({
                   {label === 'Activity Log' && (
                     <ClipboardList className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
                   )}
+                  {label === 'Notifications' && (
+                    <Bell className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                  )}
                   {label}
                 </button>
               );
@@ -3051,6 +3132,7 @@ function AdminLayoutShell({
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap justify-end">
             {searchSlot}
+            {notificationSlot}
             <button
               type="button"
               onClick={() => ctx?.setEditMode(!editMode)}

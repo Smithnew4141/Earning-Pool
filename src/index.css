@@ -149,26 +149,54 @@
   }
 }
 
+/* Default proportional oval board framing across all screen ratios */
+.ep-board-stage {
+  flex: 0 1 auto;
+  width: min(96vw, calc((100dvh - 150px) * 1.88));
+  height: auto;
+  aspect-ratio: 1.88 / 1;
+  max-height: calc(100dvh - 150px);
+  margin: auto;
+}
+
+/* Tablet portrait & compact desktop (640px-1023px wide, taller than 540px) */
+@media (min-width: 640px) and (max-width: 1023px) and (min-height: 541px) {
+  .ep-board-root {
+    justify-content: center !important;
+    gap: 0.6rem !important;
+    padding-top: max(0.6rem, env(safe-area-inset-top)) !important;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom)) !important;
+  }
+  .ep-board-stage {
+    flex: 0 1 auto !important;
+    width: min(95vw, calc((100dvh - 175px) * 1.88)) !important;
+    height: auto !important;
+    aspect-ratio: 1.88 / 1 !important;
+    max-height: calc(100dvh - 175px) !important;
+    margin: auto !important;
+  }
+}
+
 /* Desktop web: larger oval board, single-row larger dock buttons positioned closer under the board */
 @media (min-width: 1024px) and (min-height: 541px) {
   .ep-board-root {
     justify-content: center !important;
     gap: 0.5rem !important;
     padding-top: 0.75rem !important;
-    padding-bottom: 1.75rem !important;
+    padding-bottom: 1.5rem !important;
   }
   .ep-board-stage {
     flex: 0 1 auto !important;
-    width: min(94vw, calc((100dvh - 155px) * 1.98), 1480px) !important;
+    width: min(94vw, calc((100dvh - 165px) * 1.98), 1440px) !important;
     height: auto !important;
-    aspect-ratio: 2 / 1;
-    max-width: 1480px !important;
-    max-height: calc(100dvh - 155px) !important;
+    aspect-ratio: 1.98 / 1 !important;
+    max-width: 1440px !important;
+    max-height: calc(100dvh - 165px) !important;
     margin-top: 0 !important;
     margin-bottom: 0 !important;
   }
   .ep-dock-wrap {
-    margin-top: -0.5rem !important;
+    margin-top: -0.35rem !important;
     padding-top: 0 !important;
     padding-bottom: 0.35rem !important;
   }
@@ -193,6 +221,20 @@
 }
 
 @media (max-height: 540px) and (orientation: landscape) {
+  .ep-board-root {
+    justify-content: center !important;
+    gap: 0.25rem !important;
+    padding-top: max(0.25rem, env(safe-area-inset-top)) !important;
+    padding-bottom: max(0.3rem, env(safe-area-inset-bottom)) !important;
+  }
+  .ep-board-stage {
+    flex: 0 1 auto !important;
+    width: min(calc(100dvw - 24px), calc((100dvh - 76px) * 1.95)) !important;
+    max-height: calc(100dvh - 76px) !important;
+    height: auto !important;
+    aspect-ratio: 1.95 / 1 !important;
+    margin: auto !important;
+  }
   .ep-dock-rows {
     flex-direction: row !important;
     flex-wrap: nowrap !important;
@@ -231,6 +273,21 @@
   }
 }
 
+.mobile-landscape-force .ep-board-root {
+  justify-content: center !important;
+  gap: 0.25rem !important;
+  padding-top: max(0.25rem, env(safe-area-inset-right)) !important;
+  padding-bottom: max(0.3rem, env(safe-area-inset-left)) !important;
+}
+/* Inside .mobile-landscape-force (rotated 90deg), 100dvh is horizontal width and 100dvw is vertical height */
+.mobile-landscape-force .ep-board-stage {
+  flex: 0 1 auto !important;
+  width: min(calc(100dvh - 28px), calc((100dvw - 76px) * 1.95)) !important;
+  max-height: calc(100dvw - 76px) !important;
+  height: auto !important;
+  aspect-ratio: 1.95 / 1 !important;
+  margin: auto !important;
+}
 .mobile-landscape-force .ep-dock-rows {
   flex-direction: row !important;
   flex-wrap: nowrap !important;
@@ -776,12 +833,12 @@
 
 @media (max-height: 540px) and (orientation: landscape) {
   .ep-host-anchor {
-    bottom: 80.5% !important;
+    bottom: 79.2% !important;
     gap: 2px !important;
   }
   .ep-host-wrap {
-    width: 44px !important;
-    height: 46px !important;
+    width: 42px !important;
+    height: 44px !important;
     padding: 2px !important;
   }
   .ep-host-caption {
@@ -790,7 +847,7 @@
     margin-top: 0 !important;
   }
   .ep-pot-anchor {
-    top: 28% !important;
+    top: 31% !important;
   }
   .ep-swipe-bar {
     padding: 3px 6px !important;
@@ -804,12 +861,12 @@
 }
 
 .mobile-landscape-force .ep-host-anchor {
-  bottom: 80.5% !important;
+  bottom: 79.2% !important;
   gap: 2px !important;
 }
 .mobile-landscape-force .ep-host-wrap {
-  width: 44px !important;
-  height: 46px !important;
+  width: 42px !important;
+  height: 44px !important;
   padding: 2px !important;
 }
 .mobile-landscape-force .ep-host-caption {
@@ -818,7 +875,7 @@
   margin-top: 0 !important;
 }
 .mobile-landscape-force .ep-pot-anchor {
-  top: 28% !important;
+  top: 31% !important;
 }
 .mobile-landscape-force .ep-swipe-bar {
   padding: 3px 6px !important;

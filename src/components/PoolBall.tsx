@@ -1,3 +1,5 @@
+import { memo, type Ref } from 'react';
+
 // Authentic glossy 3D Aramith-style billiard / pool balls (1–15 solid & striped)
 
 export interface PoolBallMeta {
@@ -48,9 +50,10 @@ interface PoolBallProps {
   concealed?: boolean;
   robotic?: boolean;
   className?: string;
+  innerRef?: Ref<HTMLDivElement>;
 }
 
-export function PoolBall({
+export const PoolBall = memo(function PoolBall({
   number = 1,
   size = 34,
   rolling = false,
@@ -59,6 +62,7 @@ export function PoolBall({
   concealed = false,
   robotic = false,
   className = '',
+  innerRef,
 }: PoolBallProps) {
   const isHidden = concealed;
   const meta = getPoolBallMeta(number);
@@ -127,6 +131,7 @@ export function PoolBall({
       >
         {/* Rotating painted layer (stripe + number medallion) */}
         <div
+          ref={innerRef}
           className={`absolute inset-0 flex items-center justify-center ${
             rolling && rotationDeg === undefined ? 'ep-ball-spin' : ''
           }`}
@@ -233,7 +238,7 @@ export function PoolBall({
       </div>
     </div>
   );
-}
+});
 
 interface DollarBillNoteProps {
   width?: number;
@@ -244,7 +249,7 @@ interface DollarBillNoteProps {
  * Authentic original US $1 Federal Reserve Note image (cropped precisely from its
  * source canvas so zero white padding appears) used for Host prize payouts.
  */
-export function DollarBillNote({ width = 58, className = '' }: DollarBillNoteProps) {
+export const DollarBillNote = memo(function DollarBillNote({ width = 58, className = '' }: DollarBillNoteProps) {
   // Source image /assets/aistudio/image_0b55ab1f.png is 720x720 with the bill at 707x302+6+209
   const height = Math.round(width * (302 / 707));
   return (
@@ -261,6 +266,7 @@ export function DollarBillNote({ width = 58, className = '' }: DollarBillNotePro
         src="/assets/aistudio/image_0b55ab1f.png"
         alt="One Dollar Bill"
         draggable={false}
+        decoding="async"
         className="absolute max-w-none pointer-events-none select-none"
         style={{
           width: `${(720 / 707) * 100}%`,
@@ -271,4 +277,4 @@ export function DollarBillNote({ width = 58, className = '' }: DollarBillNotePro
       />
     </div>
   );
-}
+});

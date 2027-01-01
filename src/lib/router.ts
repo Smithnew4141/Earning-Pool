@@ -22,6 +22,7 @@ const ADMIN_TAB_TO_SLUG: Record<AdminTab, string> = {
   support: 'support',
   customize: 'customize',
   config: 'config',
+  notifications: 'notifications',
   activity_log: 'activity-log',
   qa: 'qa',
 };
@@ -50,6 +51,9 @@ const SLUG_TO_ADMIN_TAB: Record<string, AdminTab> = {
   config: 'config',
   configuration: 'config',
   settings: 'config',
+  notifications: 'notifications',
+  notification: 'notifications',
+  alerts: 'notifications',
   'activity-log': 'activity_log',
   activity_log: 'activity_log',
   activity: 'activity_log',

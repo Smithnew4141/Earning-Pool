@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownUp, Check, ChevronRight, Crown, Layers, Lock, Plus, Table2, X } from 'lucide-react';
 import {
   sfxAnnouncement,
@@ -28,7 +28,10 @@ import {
   type UserBallPhase,
   type WinnerSeatInfo,
 } from './BoardHostAndBalls';
-import { WinnerVfxExplosionOverlay } from './WinnerVfxCanvas';
+const loadWinnerVfxCanvas = () => import('./WinnerVfxCanvas');
+const WinnerVfxExplosionOverlay = lazy(() =>
+  loadWinnerVfxCanvas().then((m) => ({ default: m.WinnerVfxExplosionOverlay }))
+);
 import { GameplayCoachStrip, type TutorialStepId } from './GameplayTutorial';
 import { PoolBall } from './PoolBall';
 import {
@@ -127,12 +130,12 @@ interface PoolBoardProps {
 
 // Symmetrical elliptically anchored seat positions keeping all avatars & balls cleanly visible inside mobile & desktop screens
 const SEAT_SLOTS = [
-  { label: 'Seat 1', xPct: 21, yPct: 27, posClass: 'top-[27%] left-[21%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 2', xPct: 79, yPct: 27, posClass: 'top-[27%] left-[79%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 3', xPct: 10.5, yPct: 56.5, posClass: 'top-[56.5%] left-[10.5%] sm:left-[9.5%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 4', xPct: 89.5, yPct: 56.5, posClass: 'top-[56.5%] left-[89.5%] sm:left-[90.5%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 5', xPct: 25, yPct: 87, posClass: 'top-[87%] left-[25%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 6', xPct: 75, yPct: 87, posClass: 'top-[87%] left-[75%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 1', xPct: 21, yPct: 30, posClass: 'top-[30%] left-[21%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 2', xPct: 79, yPct: 30, posClass: 'top-[30%] left-[79%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 3', xPct: 10.5, yPct: 58.5, posClass: 'top-[58.5%] left-[10.5%] sm:left-[9.5%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 4', xPct: 89.5, yPct: 58.5, posClass: 'top-[58.5%] left-[89.5%] sm:left-[90.5%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 5', xPct: 25, yPct: 87.5, posClass: 'top-[87.5%] left-[25%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 6', xPct: 75, yPct: 87.5, posClass: 'top-[87.5%] left-[75%] -translate-x-1/2 -translate-y-1/2' },
 ] as const;
 
 const AVATAR_SKIN_TONES = ['#F2C9A0', '#C68642', '#E8BEAC', '#A66E4E', '#F1C27D', '#D99E76'];
@@ -352,6 +355,20 @@ export function PoolBoard({
   const [dismissedLiveRoomIds, setDismissedLiveRoomIds] = useState<string[]>([]);
   const [settleRetryTick, setSettleRetryTick] = useState<number>(0);
   const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
+
+  // Idle-prefetch celebration VFX module so the first win bursts with zero lag
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => void loadWinnerVfxCanvas(), { timeout: 3500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => void loadWinnerVfxCanvas(), 2200);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Live practical first-time user walkthrough state (zero dimmed popup — runs directly on the real board)
   const [tutStep, setTutStep] = useState<TutorialStepId>('welcome');
@@ -2031,8 +2048,6 @@ export function PoolBoard({
     <div
       className="ep-board-root relative w-full h-full min-h-0 flex flex-col items-center justify-between gap-2 sm:gap-3 pt-1.5 sm:pt-2.5 pb-1.5 sm:pb-2.5 overflow-hidden select-none"
       style={{
-        paddingLeft: `max(${Math.max(appearance.boardOuterMarginPx, 10)}px, env(safe-area-inset-left))`,
-        paddingRight: `max(${Math.max(appearance.boardOuterMarginPx, 10)}px, env(safe-area-inset-right))`,
         backgroundColor: appearance.boardBackgroundHex || '#060509',
       }}
     >
@@ -2058,13 +2073,13 @@ export function PoolBoard({
       {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — DOMINATES VIEWPORT ABOVE COMPACT DOCK */}
       <div
         data-tutorial="table"
-        className={`ep-board-stage relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto ${
+        className={`ep-board-stage relative z-10 min-h-0 w-full max-w-[1440px] mx-auto my-auto ${
           boardShakeActive ? 'ep-board-shake' : ''
         }`}
       >
         {/* Soft Under-Table Ambient Shadow & Ground Glow */}
         <div
-          className="absolute inset-x-[8%] top-[19%] bottom-[5%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
+          className="absolute inset-x-[8%] top-[21.5%] bottom-[4.5%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
           style={{
             background: `radial-gradient(ellipse at 50% 58%, ${feltStyle.outerGlow}, rgba(0,0,0,0.98) 76%)`,
           }}
@@ -2081,7 +2096,7 @@ export function PoolBoard({
 
         {/* Thick Lacquered Walnut / Obsidian / Platinum Rail with Inlaid Brass Studs & clean host/seat clearance */}
         <div
-          className="ep-rail-outer ep-rail-sheen absolute inset-x-[8.5%] sm:inset-x-[10%] top-[19.5%] sm:top-[20.5%] bottom-[5.5%] sm:bottom-[6.5%] rounded-[999px]"
+          className="ep-rail-outer ep-rail-sheen absolute inset-x-[8.5%] sm:inset-x-[10%] top-[22.5%] sm:top-[22%] bottom-[5%] sm:bottom-[6%] rounded-[999px]"
           style={{
             padding: `${appearance.outerRailPaddingPx}px`,
             background: railStyle.railGradient,
@@ -2275,7 +2290,7 @@ export function PoolBoard({
         {/* TOP-CENTER TOTAL POT PLACARD — LUXURY BRASS & ENAMEL CASINO PLAQUE */}
         <div
           data-tutorial="pot"
-          className="ep-pot-anchor absolute top-[26.5%] sm:top-[26%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none"
+          className="ep-pot-anchor absolute top-[30.5%] sm:top-[30%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none"
         >
           <div className="ep-plaque-gold ep-pot-badge px-3 sm:px-4.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1.5 sm:gap-2">
             <PotCoinStackIcon />
@@ -2872,11 +2887,13 @@ export function PoolBoard({
 
       {/* FULL-SCREEN VFX EXPLOSION, FRAGMENTS & EDGE-ENTERING CELEBRATION GIRLS WITH CONFETTI */}
       {shatterActive && (
-        <WinnerVfxExplosionOverlay
-          burstKey={shatterKey}
-          ballNumber={winnerBanner?.winningBallNumber ?? robotRevealBall ?? 1}
-          showCelebrationGirls={Boolean(winnerBanner && winnerBanner.winners.length > 0)}
-        />
+        <Suspense fallback={null}>
+          <WinnerVfxExplosionOverlay
+            burstKey={shatterKey}
+            ballNumber={winnerBanner?.winningBallNumber ?? robotRevealBall ?? 1}
+            showCelebrationGirls={Boolean(winnerBanner && winnerBanner.winners.length > 0)}
+          />
+        </Suspense>
       )}
 
       {/* COMPACT FLOATING WINNER POPUP — KEEPS FULL CELEBRATION PAGE & BOARD VISIBLE */}
@@ -2892,7 +2909,7 @@ export function PoolBoard({
           : winnerBanner.name;
         return (
           <div
-            className="fixed top-[52px] sm:top-[64px] left-1/2 -translate-x-1/2 z-[60] w-[min(86vw,268px)] sm:w-[290px] pointer-events-auto"
+            className="absolute top-2.5 sm:top-4 left-1/2 -translate-x-1/2 z-[60] w-[min(86%,280px)] sm:w-[292px] pointer-events-auto"
             role="dialog"
             aria-modal="false"
             aria-label="Match Winning Result"
@@ -2998,7 +3015,7 @@ export function PoolBoard({
       {/* ADD TO POOL TRANSFER POPUP MODAL — VIEWPORT-SAFE FOR PORTRAIT, LANDSCAPE & APK */}
       {showAddToPoolModal && (
         <div
-          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+          className="ep-modal-backdrop absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-label="Add to Pool Transfer"

@@ -24,6 +24,7 @@ import type { AuthModalTab, EmailOtpSession } from './components/AuthModal';
 import type { AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingSupportButton } from './components/FloatingSupportButton';
+import { NotificationBell } from './components/NotificationBell';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 
 // Lazy-load secondary screens and the entire Admin Console (+ recharts) so the
@@ -1247,6 +1248,13 @@ function PlatformShell() {
               <UserCircle2 className="ep-nav-icon w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Profile</span>
             </button>
+
+            <NotificationBell
+              compact
+              enabled={Boolean(fbUser || emailSession)}
+              adminToken={emailSession?.token || null}
+              onLiveToast={notify}
+            />
 
             <button
               type="button"

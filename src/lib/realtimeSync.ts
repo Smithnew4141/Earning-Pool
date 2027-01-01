@@ -13,6 +13,7 @@ import {
   fetchPlatformPolicies,
   fetchReferralRates,
   MERCHANTS_UPDATED_EVENT,
+  NOTIFICATIONS_UPDATED_EVENT,
 } from './platformApi';
 
 type RealtimeTopic =
@@ -22,6 +23,7 @@ type RealtimeTopic =
   | 'referrals'
   | 'admin_layout'
   | 'merchants'
+  | 'notifications'
   | 'config';
 
 interface RealtimePayload {
@@ -42,6 +44,7 @@ const TOPICS: RealtimeTopic[] = [
   'referrals',
   'admin_layout',
   'merchants',
+  'notifications',
   'config',
 ];
 
@@ -70,6 +73,11 @@ async function refreshTopic(topic: RealtimeTopic): Promise<void> {
       case 'merchants':
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent(MERCHANTS_UPDATED_EVENT));
+        }
+        break;
+      case 'notifications':
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
         }
         break;
       case 'config':

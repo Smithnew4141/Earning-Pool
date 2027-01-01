@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportNotificationEvent } from '../lib/platformApi';
 
 interface State {
   hasError: boolean;
@@ -14,6 +15,12 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error) {
     console.error('UI ErrorBoundary caught:', error);
+    reportNotificationEvent({
+      eventKey: 'system_error_warning',
+      severity: 'error',
+      title: 'System Error Warning',
+      message: (error.message || 'Unexpected UI runtime error occurred.').slice(0, 300),
+    });
   }
 
   render() {

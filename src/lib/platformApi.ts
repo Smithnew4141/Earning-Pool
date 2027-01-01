@@ -9,11 +9,21 @@ import type {
   MerchantKycStatus,
   MerchantRecord,
   MerchantRewardConfig,
+  NotificationBroadcastGroup,
+  NotificationEventKey,
+  NotificationInboxResponse,
+  NotificationRecord,
+  NotificationReferralCodeTarget,
+  NotificationSettingsConfig,
+  NotificationSeverity,
+  NotificationTargetMode,
+  NotificationTargetUser,
   PlatformAppearanceConfig,
   PlatformPoliciesConfig,
   ReferralAuditLogEntry,
   ReferralHierarchyNode,
   ReferralTierRates,
+  StaffNotificationRole,
 } from '../types/platform';
 
 const APPEARANCE_CACHE_KEY = 'ep_platform_appearance_v1';
@@ -23,6 +33,7 @@ export const APK_CONFIG_UPDATED_EVENT = 'ep-apk-config-updated';
 export const REFERRAL_RATES_UPDATED_EVENT = 'ep-referral-rates-updated';
 export const ADMIN_LAYOUT_UPDATED_EVENT = 'ep-admin-layout-updated';
 export const MERCHANTS_UPDATED_EVENT = 'ep-merchants-updated';
+export const NOTIFICATIONS_UPDATED_EVENT = 'ep-notifications-updated';
 
 export const DEFAULT_BOARD_CHARACTER_CONFIG: BoardCharacterConfig = {
   enabled: true,
@@ -534,6 +545,53 @@ export async function linkReferralNode(
   return parseJsonOrThrow(res);
 }
 
+export interface ResolvedReferrerInfo {
+  found: boolean;
+  referrerUid: string;
+  referrerCode: string;
+  referrerName: string;
+  referrerRole: 'ADMIN' | 'MODERATOR' | 'EDITOR' | 'USER';
+  ratePct: number;
+  depositorName: string;
+}
+
+export async function resolveReferrerForUser(
+  uid: string,
+  refCode?: string,
+  adminToken?: string | null
+): Promise<ResolvedReferrerInfo | null> {
+  try {
+    const qs = refCode ? `?refCode=${encodeURIComponent(refCode)}` : '';
+    const res = await fetchWithAdminAuth(
+      `/api/referral/resolve-referrer/${encodeURIComponent(uid)}${qs}`,
+      { cache: 'no-store' },
+      adminToken
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<ResolvedReferrerInfo> & { ok?: boolean };
+    if (!data.found || !data.referrerUid) return null;
+    return {
+      found: true,
+      referrerUid: data.referrerUid,
+      referrerCode: data.referrerCode || '',
+      referrerName: data.referrerName || '',
+      referrerRole: data.referrerRole || 'USER',
+      ratePct: typeof data.ratePct === 'number' ? data.ratePct : 5,
+      depositorName: data.depositorName || 'Player',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchReferralPayoutMap(adminToken?: string | null): Promise<{
+  rates: ReferralTierRates;
+  map: Record<string, Omit<ResolvedReferrerInfo, 'found'>>;
+}> {
+  const res = await fetchWithAdminAuth('/api/referral/payout-map', { cache: 'no-store' }, adminToken);
+  return parseJsonOrThrow(res);
+}
+
 export async function fetchReferralAuditLogs(token?: string | null): Promise<ReferralAuditLogEntry[]> {
   const res = await fetchWithAdminAuth('/api/referral/audit-logs', {}, token);
   const data = await parseJsonOrThrow<{ logs: ReferralAuditLogEntry[] }>(res);
@@ -936,3 +994,233 @@ export async function saveAdminLayout(
   return saved;
 }
 
+// ---------- Notifications: Role Settings, Real-Time Inbox & Admin Sender ----------
+export const DEFAULT_NOTIFICATION_EVENTS: Record<NotificationEventKey, boolean> = {
+  user_registration: true,
+  referral: true,
+  deposit_request: true,
+  deposit_complete: true,
+  withdrawal_request: true,
+  withdraw_complete: true,
+  live_chat_request: true,
+  live_chat_message: true,
+  system_error_warning: true,
+};
+
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettingsConfig = {
+  roles: {
+    ADMIN: { events: { ...DEFAULT_NOTIFICATION_EVENTS }, toastEnabled: true, soundEnabled: true },
+    MODERATOR: {
+      events: {
+        ...DEFAULT_NOTIFICATION_EVENTS,
+        system_error_warning: false,
+      },
+      toastEnabled: true,
+      soundEnabled: true,
+    },
+    EDITOR: {
+      events: {
+        user_registration: false,
+        referral: true,
+        deposit_request: false,
+        deposit_complete: false,
+        withdrawal_request: false,
+        withdraw_complete: false,
+        live_chat_request: true,
+        live_chat_message: true,
+        system_error_warning: false,
+      },
+      toastEnabled: true,
+      soundEnabled: false,
+    },
+  },
+  updatedAt: '',
+  updatedBy: 'SYSTEM',
+};
+
+export async function fetchNotificationSettings(
+  adminToken?: string | null
+): Promise<{ settings: NotificationSettingsConfig; callerRole: StaffNotificationRole | 'USER' }> {
+  const res = await fetchWithAdminAuth('/api/notifications/settings', { cache: 'no-store' }, adminToken);
+  return parseJsonOrThrow(res);
+}
+
+export async function saveNotificationSettings(
+  settings: NotificationSettingsConfig,
+  adminToken?: string | null
+): Promise<NotificationSettingsConfig> {
+  const res = await fetchWithAdminAuth(
+    '/api/notifications/settings',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ ok: boolean; settings: NotificationSettingsConfig }>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
+  }
+  return data.settings;
+}
+
+export async function fetchNotificationInbox(
+  options?: { scope?: 'mine' | 'all'; limit?: number },
+  adminToken?: string | null
+): Promise<NotificationInboxResponse> {
+  const params = new URLSearchParams();
+  if (options?.scope) params.set('scope', options.scope);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  const res = await fetchWithAdminAuth(
+    `/api/notifications/inbox${qs ? `?${qs}` : ''}`,
+    { cache: 'no-store' },
+    adminToken
+  );
+  return parseJsonOrThrow<NotificationInboxResponse>(res);
+}
+
+export async function fetchNotificationTargets(adminToken?: string | null): Promise<{
+  users: NotificationTargetUser[];
+  referralCodes: NotificationReferralCodeTarget[];
+}> {
+  const res = await fetchWithAdminAuth('/api/notifications/targets', { cache: 'no-store' }, adminToken);
+  return parseJsonOrThrow(res);
+}
+
+export async function sendAdminNotification(
+  payload: {
+    targetMode: NotificationTargetMode;
+    targetValue: string;
+    broadcastGroup?: NotificationBroadcastGroup;
+    includeDownline?: boolean;
+    fallbackTargetUids?: string[];
+    fallbackTargetLabel?: string;
+    severity: NotificationSeverity;
+    title: string;
+    message: string;
+  },
+  adminToken?: string | null
+): Promise<{ ok: boolean; notification: NotificationRecord; matchedCount: number }> {
+  const res = await fetchWithAdminAuth(
+    '/api/notifications/send',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ ok: boolean; notification: NotificationRecord; matchedCount: number }>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
+  }
+  return data;
+}
+
+export async function markNotificationRead(
+  payload: { id?: string; all?: boolean },
+  adminToken?: string | null
+): Promise<void> {
+  const res = await fetchWithAdminAuth(
+    '/api/notifications/mark-read',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
+  }
+}
+
+export async function deleteAdminNotification(id: string, adminToken?: string | null): Promise<void> {
+  const res = await fetchWithAdminAuth(
+    `/api/notifications/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
+  }
+}
+
+/**
+ * Best-effort event emitter used by client-side Firestore mutations (deposits,
+ * withdrawals, live chat, registration, referrals, and system warnings) so
+ * Admin, Moderator, and Editor receive live real-time notifications.
+ */
+export function reportNotificationEvent(payload: {
+  eventKey: NotificationEventKey;
+  title: string;
+  message: string;
+  severity?: NotificationSeverity;
+}): void {
+  void (async () => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const tok = await auth.currentUser?.getIdToken().catch(() => null);
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      await fetch('/api/notifications/event', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // non-fatal; never block financial/chat actions
+    }
+  })();
+}
+
+// ---------- Admin Cache & Junk File Cleaner ----------
+export interface AdminCacheStats {
+  ok: boolean;
+  expiredOtps: number;
+  expiredRateBuckets: number;
+  junkFileCount: number;
+  junkBytes: number;
+  oldNotifications: number;
+  totalItems: number;
+  sseClients: number;
+  scannedAt: string;
+}
+
+export interface AdminCacheCleanResult {
+  ok: boolean;
+  removedOtps: number;
+  removedRateBuckets: number;
+  removedJunkFiles: number;
+  freedBytes: number;
+  removedOldNotifications: number;
+  totalRemoved: number;
+  remaining: AdminCacheStats;
+}
+
+export async function fetchAdminCacheStats(adminToken?: string | null): Promise<AdminCacheStats> {
+  const res = await fetchWithAdminAuth('/api/admin/cache/stats', { cache: 'no-store' }, adminToken);
+  return parseJsonOrThrow<AdminCacheStats>(res);
+}
+
+export async function cleanAdminCache(
+  options: { includeOldNotifications?: boolean },
+  adminToken?: string | null
+): Promise<AdminCacheCleanResult> {
+  const res = await fetchWithAdminAuth(
+    '/api/admin/cache/clean',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        includeOldNotifications: Boolean(options.includeOldNotifications),
+      }),
+    },
+    adminToken
+  );
+  return parseJsonOrThrow<AdminCacheCleanResult>(res);
+}

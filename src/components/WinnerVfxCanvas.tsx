@@ -251,7 +251,9 @@ export function WinnerVfxExplosionOverlay({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = window.innerWidth <= 900
+      ? Math.min(window.devicePixelRatio || 1, 1.5)
+      : Math.min(window.devicePixelRatio || 1, 2);
     let width = window.innerWidth;
     let height = window.innerHeight;
 
@@ -1025,6 +1027,7 @@ export function WinnerVfxExplosionOverlay({
               src={celebrationGirlLeftImg}
               alt=""
               draggable={false}
+              decoding="async"
               className="w-full h-full object-contain object-bottom"
             />
           </div>
@@ -1040,6 +1043,7 @@ export function WinnerVfxExplosionOverlay({
               src={celebrationGirlRightImg}
               alt=""
               draggable={false}
+              decoding="async"
               className="w-full h-full object-contain object-bottom"
             />
           </div>
