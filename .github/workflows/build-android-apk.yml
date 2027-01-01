@@ -70,33 +70,78 @@ jobs:
             fi
           done
 
-      - name: Copy app launcher icons and splash screen
+      - name: Copy Earning Pool launcher icons (legacy + Android 8+ adaptive) and splash screen
         run: |
-          if [ -f "public/icons/icon-512.png" ]; then
-            set_icon() {
-              DIR="$1"
-              SIZE="$2"
-              TARGET="android/app/src/main/res/$DIR"
-              mkdir -p "$TARGET"
-              if command -v convert >/dev/null 2>&1; then
-                convert public/icons/icon-512.png -resize "${SIZE}x${SIZE}" -strip "$TARGET/ic_launcher.png"
-                convert public/icons/icon-maskable-512.png -resize "${SIZE}x${SIZE}" -strip "$TARGET/ic_launcher_foreground.png"
-                convert public/icons/icon-maskable-512.png -resize "${SIZE}x${SIZE}" -strip "$TARGET/ic_launcher_round.png"
-              else
-                cp public/icons/icon-512.png "$TARGET/ic_launcher.png"
-                cp public/icons/icon-maskable-512.png "$TARGET/ic_launcher_foreground.png"
-                cp public/icons/icon-maskable-512.png "$TARGET/ic_launcher_round.png"
-              fi
-            }
-            set_icon mipmap-mdpi 48
-            set_icon mipmap-hdpi 72
-            set_icon mipmap-xhdpi 96
-            set_icon mipmap-xxhdpi 144
-            set_icon mipmap-xxxhdpi 192
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
           fi
+
+          # Prefer the 1024x1024 master logo attached by the user, fallback to web icon-512.png
+          SRC_ICON="resources/icon.png"
+          if [ ! -f "$SRC_ICON" ]; then
+            SRC_ICON="public/icons/icon-512.png"
+          fi
+          if [ ! -f "$SRC_ICON" ]; then
+            echo "::error::Logo icon file not found (resources/icon.png or public/icons/icon-512.png)"
+            exit 1
+          fi
+
+          BG_HEX="#1B1B1B"
+
+          # Remove Capacitor's default blue-X vector launcher icons so Android 8+ never shows them
+          rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+          rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_background.xml
+
+          # Set exact matching dark background color for adaptive icons
+          mkdir -p android/app/src/main/res/values
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">%s</color>\n</resources>\n' "${BG_HEX}" > android/app/src/main/res/values/ic_launcher_background.xml
+
+          # Point Android 8.0+ adaptive icon XMLs to our Earning Pool foreground PNG & #1B1B1B background
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          # Generate all mipmap densities:
+          #   legacy icons: 48/72/96/144/192px
+          #   adaptive foregrounds: 108/162/216/324/432px (logo scaled to 68% inside safe zone so crown & text never clip)
+          gen_icon() {
+            DIR="$1"
+            ICON_PX="$2"
+            FG_PX="$3"
+            TARGET="android/app/src/main/res/$DIR"
+            mkdir -p "$TARGET"
+            INNER_PX=$((FG_PX * 68 / 100))
+
+            # Full square legacy icon
+            convert "$SRC_ICON" -resize "${ICON_PX}x${ICON_PX}^" -gravity center -extent "${ICON_PX}x${ICON_PX}" -strip "$TARGET/ic_launcher.png"
+
+            # Round legacy icon (circular mask)
+            convert "$SRC_ICON" -resize "${ICON_PX}x${ICON_PX}^" -gravity center -extent "${ICON_PX}x${ICON_PX}" \
+              \( +clone -alpha extract -draw "fill black polygon 0,0 0,${ICON_PX} ${ICON_PX},${ICON_PX} ${ICON_PX},0 fill white circle $((ICON_PX/2)),$((ICON_PX/2)) $((ICON_PX/2)),0" \) \
+              -alpha off -compose CopyOpacity -composite -strip "$TARGET/ic_launcher_round.png"
+
+            # Adaptive foreground padded safely inside the 108dp canvas on matching #1B1B1B background
+            convert -size "${FG_PX}x${FG_PX}" "xc:${BG_HEX}" \
+              \( "$SRC_ICON" -resize "${INNER_PX}x${INNER_PX}" \) \
+              -gravity center -composite -strip "$TARGET/ic_launcher_foreground.png"
+          }
+
+          gen_icon mipmap-mdpi    48  108
+          gen_icon mipmap-hdpi    72  162
+          gen_icon mipmap-xhdpi   96  216
+          gen_icon mipmap-xxhdpi  144 324
+          gen_icon mipmap-xxxhdpi 192 432
+
+          # Also replace Capacitor's default splash screen across all density folders
           if [ -f "resources/splash.png" ]; then
-            mkdir -p "android/app/src/main/res/drawable"
-            cp resources/splash.png "android/app/src/main/res/drawable/splash.png"
+            mkdir -p android/app/src/main/res/drawable
+            cp resources/splash.png android/app/src/main/res/drawable/splash.png
+            for SPLASH_FILE in $(find android/app/src/main/res -name "splash.png"); do
+              cp resources/splash.png "$SPLASH_FILE"
+            done
           fi
 
       - name: Build installable Android APK (Debug)
