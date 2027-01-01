@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   ArrowRight,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AdminTab } from './AdminPanel';
+import { buildAdminHash } from '../lib/router';
 import type {
   AdminAuditLog,
   CurrencyConfig,
@@ -87,6 +89,28 @@ function displayUserId(u: UserProfile): string {
   return raw ? `EP-${raw.slice(-6)}` : u.uid;
 }
 
+function highlightMatch(text: string, tokens: string[]): ReactNode {
+  if (!text || tokens.length === 0) return text;
+  const escaped = tokens
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .filter(Boolean);
+  if (escaped.length === 0) return text;
+  const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(regex);
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        className="bg-emerald-500/35 text-emerald-100 font-bold rounded px-0.5"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
 export function AdminGlobalSearch({
   allowedTabs,
   users,
@@ -108,9 +132,21 @@ export function AdminGlobalSearch({
 }: AdminGlobalSearchProps) {
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const allowedSet = useMemo(() => new Set(allowedTabs.map((t) => t.id)), [allowedTabs]);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
+    };
+  }, [open]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -426,119 +462,218 @@ export function AdminGlobalSearch({
     reserves,
   ]);
 
+  const searchTokens = useMemo(
+    () => term.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [term]
+  );
+
   const filtered = useMemo(() => {
-    const q = term.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 14);
-    const tokens = q.split(/\s+/).filter(Boolean);
+    if (searchTokens.length === 0) return allItems.slice(0, 20);
     return allItems
       .filter((item) => {
         const hay = `${item.category} ${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
-        return tokens.every((tok) => hay.includes(tok));
+        return searchTokens.every((tok) => hay.includes(tok));
       })
-      .slice(0, 24);
-  }, [term, allItems]);
+      .slice(0, 40);
+  }, [searchTokens, allItems]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [term, open]);
+
+  const handleSelectItem = (item: SearchResultItem) => {
+    onNavigate(item.target);
+    setOpen(false);
+    setTerm('');
+  };
 
   return (
     <>
-      {/* Compact Search Icon Button ONLY inside the Admin Header */}
+      {/* Compact Search Button inside the Admin Header */}
       <button
         type="button"
         onClick={() => setOpen(true)}
         title="Search users, ID, phone, email, merchants, links (Ctrl+K)"
         aria-label="Open Global Search"
-        className="w-9 h-9 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500 text-slate-200 hover:text-emerald-300 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+        className="h-9 px-2.5 sm:px-3 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500 text-slate-200 hover:text-emerald-300 flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
       >
-        <Search className="w-4 h-4" />
+        <Search className="w-4 h-4 shrink-0" />
+        <span className="hidden xl:inline text-xs font-medium text-slate-300">Search</span>
+        <kbd className="hidden xl:inline px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[9px] font-mono text-slate-400">
+          Ctrl+K
+        </kbd>
       </button>
 
-      {/* Top-Middle Search Modal */}
-      {open && (
-        <div
-          className="ep-modal-backdrop fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-start justify-center pt-6 sm:pt-14 px-2.5 sm:px-4 pb-3 overflow-y-auto"
-          onClick={() => setOpen(false)}
-        >
+      {/* Portal-rendered Full-Viewport Search Pop-up Window (never clipped by header backdrop-blur) */}
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="ep-modal-panel w-full max-w-xl max-h-full overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-sm flex items-start justify-center pt-[8vh] sm:pt-[10vh] px-3 sm:px-6 pb-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Admin Global Search"
+            onClick={() => setOpen(false)}
           >
-            <div className="p-3 border-b border-slate-800 flex items-center gap-2.5">
-              <Search className="w-4 h-4 text-emerald-400 shrink-0" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={term}
-                onChange={(e) => setTerm(e.target.value)}
-                placeholder="Search User ID, email, phone, Merchant, Moderator, Editor, IP, or link..."
-                aria-label="Global admin search input"
-                className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-400 outline-none"
-              />
-              {term && (
+            <div
+              className="w-full max-w-2xl max-h-[80vh] flex flex-col rounded-2xl border border-emerald-500/40 bg-slate-900 shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Search Input Header */}
+              <div className="shrink-0 p-3.5 sm:p-4 border-b border-slate-800 bg-slate-950/70 flex items-center gap-2.5">
+                <Search className="w-5 h-5 text-emerald-400 shrink-0" />
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setActiveIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setActiveIdx((i) =>
+                        filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0
+                      );
+                    } else if (e.key === 'Enter' && filtered[activeIdx]) {
+                      e.preventDefault();
+                      handleSelectItem(filtered[activeIdx]);
+                    }
+                  }}
+                  placeholder="Search User ID, name, email, phone, Merchant, System Credit, IP, or link..."
+                  aria-label="Global admin search input"
+                  className="flex-1 bg-transparent text-sm sm:text-[15px] text-white placeholder:text-slate-400 outline-none"
+                />
+                {term && (
+                  <button
+                    type="button"
+                    onClick={() => setTerm('')}
+                    className="p-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:text-white cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setTerm('')}
-                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
-                  aria-label="Clear search"
+                  onClick={() => setOpen(false)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono font-bold text-slate-200 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  ESC
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="px-2 py-1 rounded bg-slate-800 text-[10px] font-mono text-slate-300 hover:text-white cursor-pointer"
-              >
-                ESC
-              </button>
-            </div>
+              </div>
 
-            <div className="px-3.5 py-2 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-              <span>{term.trim() ? `Matches for "${term.trim()}"` : 'Quick Jump, Users, Merchants & System Links'}</span>
-              <span className="font-mono">{filtered.length}</span>
-            </div>
+              {/* Meta Bar */}
+              <div className="shrink-0 px-4 py-2 border-b border-slate-800/90 bg-slate-900 flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  {term.trim()
+                    ? `Showing matches for "${term.trim()}"`
+                    : 'All Admin Sections, Users, Merchants & System Links'}
+                </span>
+                <span className="font-mono text-emerald-300 font-semibold">
+                  {filtered.length} {filtered.length === 1 ? 'result' : 'results'}
+                </span>
+              </div>
 
-            <div className="max-h-[60vh] overflow-y-auto">
-              {filtered.length === 0 ? (
-                <div className="px-4 py-8 text-center text-xs text-slate-500">
-                  No matching user ID, phone, email, merchant, moderator, editor, IP, or link found.
-                </div>
-              ) : (
-                <ul className="divide-y divide-slate-800/70">
-                  {filtered.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onNavigate(item.target);
-                            setOpen(false);
-                            setTerm('');
-                          }}
-                          className="w-full px-3.5 py-2.5 text-left hover:bg-slate-800/90 transition-colors flex items-center gap-3 cursor-pointer"
-                        >
-                          <div className="w-8 h-8 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-emerald-400 shrink-0">
-                            <Icon className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold text-white truncate">{item.title}</span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-mono uppercase text-slate-300 shrink-0">
-                                {item.category}
-                              </span>
+              {/* Scrollable Results List */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-slate-900">
+                {filtered.length === 0 ? (
+                  <div className="px-6 py-12 text-center space-y-2">
+                    <div className="text-sm font-semibold text-slate-300">
+                      No matching results found
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Try searching by customer name, email, phone, User ID, merchant, deposit/withdrawal, IP address, or section name (e.g. &ldquo;System Credit&rdquo;, &ldquo;Treasury&rdquo;, &ldquo;Ads&rdquo;).
+                    </div>
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-800/70">
+                    {filtered.map((item, idx) => {
+                      const Icon = item.icon;
+                      const isActive = idx === activeIdx;
+                      const routeLink = item.target.externalHash || buildAdminHash(item.target.tab);
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onMouseEnter={() => setActiveIdx(idx)}
+                            onClick={() => handleSelectItem(item)}
+                            className={`w-full px-4 py-3 text-left transition-colors flex items-center gap-3 cursor-pointer ${
+                              isActive
+                                ? 'bg-emerald-500/15 border-l-2 border-emerald-400'
+                                : 'hover:bg-slate-800/80 border-l-2 border-transparent'
+                            }`}
+                          >
+                            <div
+                              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                                isActive
+                                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                                  : 'bg-slate-950 border-slate-800 text-emerald-400'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4" />
                             </div>
-                            <div className="text-[11px] text-slate-400 truncate">{item.subtitle}</div>
-                          </div>
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs sm:text-sm font-bold text-white truncate">
+                                  {highlightMatch(item.title, searchTokens)}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[9px] font-mono uppercase text-emerald-300 shrink-0">
+                                  {highlightMatch(item.category, searchTokens)}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-300 truncate">
+                                {highlightMatch(item.subtitle, searchTokens)}
+                              </div>
+                              <div className="text-[10px] font-mono text-sky-300/90 underline underline-offset-2 truncate">
+                                {routeLink}
+                              </div>
+                            </div>
+                            <div
+                              className={`flex items-center gap-1 text-[10px] font-semibold shrink-0 ${
+                                isActive ? 'text-emerald-300' : 'text-slate-500'
+                              }`}
+                            >
+                              <span className="hidden sm:inline">Open</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {/* Footer Shortcuts Hint */}
+              <div className="shrink-0 px-4 py-2 border-t border-slate-800 bg-slate-950/70 flex items-center justify-between text-[10px] text-slate-400">
+                <div className="flex items-center gap-3">
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-slate-200">
+                      ↑↓
+                    </kbd>{' '}
+                    Navigate
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-slate-200">
+                      Enter
+                    </kbd>{' '}
+                    Open section
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-slate-200">
+                      ESC
+                    </kbd>{' '}
+                    Close
+                  </span>
+                </div>
+                <span className="text-slate-500">Click any item to jump &amp; highlight</span>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 }

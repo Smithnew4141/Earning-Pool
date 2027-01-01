@@ -947,6 +947,16 @@ export function AdminPanel({
                     setActivitySearchSeed(target.queryText);
                   }
                 }
+                window.setTimeout(() => {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  const main = document.querySelector('main');
+                  if (main) {
+                    main.classList.add('ring-2', 'ring-emerald-400/70', 'rounded-2xl', 'transition-shadow');
+                    window.setTimeout(() => {
+                      main.classList.remove('ring-2', 'ring-emerald-400/70', 'rounded-2xl', 'transition-shadow');
+                    }, 1500);
+                  }
+                }, 80);
               }}
             />
           ) : null
