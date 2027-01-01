@@ -98,7 +98,6 @@ export default defineConfig(() => {
                 name: 'charts-vendor',
                 test: /node_modules[\\/](recharts|d3-|victory-vendor)[\\/]/,
                 priority: 5,
-                includeDependenciesRecursively: false,
               },
             ],
           },
