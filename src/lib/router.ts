@@ -12,65 +12,104 @@ export interface ParsedAppRoute {
   normalizedHash: string;
 }
 
+export type AdminMenuGroupId =
+  | 'dashboard'
+  | 'finance'
+  | 'users'
+  | 'communication'
+  | 'system';
+
 const ADMIN_TAB_TO_SLUG: Record<AdminTab, string> = {
-  treasury: 'treasury',
-  deposit_withdraw: 'deposit-withdraw',
-  telemetry: 'users',
-  referrals: 'referrals',
-  merchants: 'merchants',
-  p2p: 'p2p',
-  support: 'support',
-  customize: 'customize',
-  popups: 'popups',
-  free_mode: 'free-mode',
-  system_credit: 'system-credit',
-  config: 'config',
-  notifications: 'notifications',
-  activity_log: 'activity-log',
-  qa: 'qa',
+  // 1. Dashboard & Overview
+  treasury: 'dashboard/treasury',
+  // 2. Finance & Transactions
+  deposit_withdraw: 'finance/deposit-withdraw',
+  merchants: 'finance/merchants',
+  system_credit: 'finance/system-credit',
+  p2p: 'finance/p2p',
+  // 3. User Management
+  telemetry: 'users/accounts',
+  referrals: 'users/referrals',
+  // 4. Communication & Engagement
+  support: 'communication/support',
+  notifications: 'communication/notifications',
+  popups: 'communication/popups',
+  // 5. System & Settings
+  customize: 'system/customize',
+  free_mode: 'system/free-mode',
+  config: 'system/config',
+  activity_log: 'system/activity-log',
+  qa: 'system/qa',
+};
+
+const ADMIN_GROUP_DEFAULT_TAB: Record<AdminMenuGroupId, AdminTab> = {
+  dashboard: 'treasury',
+  finance: 'deposit_withdraw',
+  users: 'telemetry',
+  communication: 'support',
+  system: 'customize',
 };
 
 const SLUG_TO_ADMIN_TAB: Record<string, AdminTab> = {
+  // Group defaults (for #/admin/<group>)
+  dashboard: 'treasury',
+  overview: 'treasury',
+  finance: 'deposit_withdraw',
+  transactions: 'deposit_withdraw',
+  'user-management': 'telemetry',
+  communication: 'support',
+  engagement: 'support',
+  system: 'customize',
+  // 1. Dashboard & Overview
   treasury: 'treasury',
+  // 2. Finance & Transactions
   'deposit-withdraw': 'deposit_withdraw',
   deposit_withdraw: 'deposit_withdraw',
   deposits: 'deposit_withdraw',
   withdrawals: 'deposit_withdraw',
+  merchants: 'merchants',
+  merchant: 'merchants',
+  'payment-merchants': 'merchants',
+  'system-credit': 'system_credit',
+  system_credit: 'system_credit',
+  'system-account': 'system_credit',
+  p2p: 'p2p',
+  marketplace: 'p2p',
+  // 3. User Management
   users: 'telemetry',
+  accounts: 'telemetry',
   telemetry: 'telemetry',
   referrals: 'referrals',
   mlm: 'referrals',
-  merchants: 'merchants',
-  merchant: 'merchants',
-  p2p: 'p2p',
-  marketplace: 'p2p',
+  // 4. Communication & Engagement
   support: 'support',
   chat: 'support',
+  'live-chat': 'support',
+  notifications: 'notifications',
+  notification: 'notifications',
+  alerts: 'notifications',
+  popups: 'popups',
+  ads: 'popups',
+  'ads-alerts': 'popups',
+  announcements: 'popups',
+  // 5. System & Settings
   customize: 'customize',
   music: 'customize',
   audio: 'customize',
   themes: 'customize',
   margins: 'customize',
-  popups: 'popups',
-  ads: 'popups',
-  announcements: 'popups',
   'free-mode': 'free_mode',
   free_mode: 'free_mode',
   demo: 'free_mode',
-  'system-credit': 'system_credit',
-  system_credit: 'system_credit',
-  'system-account': 'system_credit',
   config: 'config',
   configuration: 'config',
   settings: 'config',
-  notifications: 'notifications',
-  notification: 'notifications',
-  alerts: 'notifications',
   'activity-log': 'activity_log',
   activity_log: 'activity_log',
   activity: 'activity_log',
   logs: 'activity_log',
   qa: 'qa',
+  'qa-suite': 'qa',
 };
 
 const USER_TAB_TO_SLUG: Record<UserRouteTab, string> = {
@@ -84,7 +123,7 @@ const USER_TAB_TO_SLUG: Record<UserRouteTab, string> = {
 };
 
 export function buildAdminHash(tab: AdminTab): string {
-  return `#/admin/${ADMIN_TAB_TO_SLUG[tab] || 'treasury'}`;
+  return `#/admin/${ADMIN_TAB_TO_SLUG[tab] || 'dashboard/treasury'}`;
 }
 
 export function buildUserHash(tab: UserRouteTab, walletFocus: WalletFocusRoute = null): string {
@@ -116,10 +155,16 @@ export function parseAppRoute(): ParsedAppRoute {
   const path = getRawRoutePath().toLowerCase();
   const segments = path.split('/').filter(Boolean);
 
-  // Admin routes: #/admin, #/admin/music, /admin/config, etc.
+  // Admin routes: support both hierarchical (#/admin/finance/system-credit) and flat aliases (#/admin/system-credit)
   if (segments[0] === 'admin') {
-    const slug = segments[1] || '';
-    const mappedTab = slug ? SLUG_TO_ADMIN_TAB[slug] : undefined;
+    const seg1 = segments[1] || '';
+    const seg2 = segments[2] || '';
+    const mappedTab =
+      (seg2 && SLUG_TO_ADMIN_TAB[seg2]) ||
+      (seg1 && SLUG_TO_ADMIN_TAB[seg1]) ||
+      (seg1 in ADMIN_GROUP_DEFAULT_TAB
+        ? ADMIN_GROUP_DEFAULT_TAB[seg1 as AdminMenuGroupId]
+        : undefined);
     return {
       mode: 'admin',
       adminTab: mappedTab,

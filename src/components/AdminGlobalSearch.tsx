@@ -147,24 +147,34 @@ export function AdminGlobalSearch({
       target: AdminSearchTarget;
       icon: typeof Search;
     }> = [
-      { id: 'fn_treasury', title: 'Treasury & Solvency Comparison', subtitle: 'Hot/cold wallet reserves & coverage ledger', keywords: 'treasury reserve solvency hot cold wallet balance coverage', target: { tab: 'treasury' }, icon: Coins },
-      { id: 'fn_deposits', title: 'Deposits Management', subtitle: 'Approve, reject & auto-match deposit requests', keywords: 'deposit payment trxid binance bkash nagad rocket approve reject credit', target: { tab: 'deposit_withdraw', dwSection: 'deposits' }, icon: CreditCard },
-      { id: 'fn_withdrawals', title: 'Withdrawals & P2P Disputes', subtitle: 'Manage payout requests, holds & maker-checker', keywords: 'withdrawal payout p2p dispute refund escrow maker checker approve hold', target: { tab: 'deposit_withdraw', dwSection: 'withdrawals' }, icon: WalletIcon },
-      { id: 'fn_users', title: 'Users & Credits (Accounts)', subtitle: 'Search users, moderators, editors by ID, email, phone & credits', keywords: 'user account member moderator editor credit grant role freeze delete password reset', target: { tab: 'telemetry', usersSubView: 'accounts' }, icon: Users },
-      { id: 'fn_telemetry', title: 'Tracking & Session Telemetry', subtitle: 'IP address, country, geo, ASN, ISP, VPN, device model, camera & mic', keywords: 'ip tracking telemetry session device model name mac address country location geo asn isp vpn proxy camera mic microphone', target: { tab: 'telemetry', usersSubView: 'tracking' }, icon: Activity },
-      { id: 'fn_referrals', title: 'Referrals & MLM', subtitle: 'Referral chains, bonus percentages & parent tree', keywords: 'referral mlm invite bonus commission tree code parent affiliate', target: { tab: 'referrals' }, icon: Globe },
-      { id: 'fn_merchants', title: 'Payment Merchants', subtitle: 'Merchant receiving accounts, KYC records & rails', keywords: 'merchant payment gateway bank card ewallet crypto qr receiving account', target: { tab: 'merchants' }, icon: Building2 },
-      { id: 'fn_p2p', title: 'P2P Marketplace & Disputes', subtitle: 'Escrow orders, appeals, ads, KYC docs, 2FA, fees & risk alerts', keywords: 'p2p marketplace escrow dispute appeal order ad merchant 2fa totp kyc document selfie fee audit risk alert release refund', target: { tab: 'p2p' }, icon: Shield },
-      { id: 'fn_support', title: 'Live Chat Support', subtitle: 'Customer support threads & replies', keywords: 'live chat support customer service message ticket thread', target: { tab: 'support' }, icon: MessageSquare },
-      { id: 'fn_themes', title: 'Customize → Themes & Margins', subtitle: 'Appearance, colors, banners & board margins', keywords: 'customize theme color appearance margin logo banner ui design', target: { tab: 'customize', customizeSection: 'themes' }, icon: Palette },
-      { id: 'fn_music', title: 'Customize → Custom Music', subtitle: 'Upload & manage opening audio & game sounds', keywords: 'customize music audio sound volume upload opening theme', target: { tab: 'customize', customizeSection: 'music' }, icon: Music },
-      { id: 'fn_animations', title: 'Customize → Board Animations', subtitle: 'Add/edit custom animations, color, size & position', keywords: 'customize animation board color size position glow ring spark', target: { tab: 'customize', customizeSection: 'animations' }, icon: Palette },
-      { id: 'fn_popups', title: 'Ads & Announcements Pop-ups', subtitle: 'Publish dismissible board ads & global announcements', keywords: 'ads advertisement popup announcement alert notice banner close', target: { tab: 'popups' }, icon: MessageSquare },
-      { id: 'fn_free_mode', title: 'Free Mode & Demo Currency Panel', subtitle: 'Toggle free version, ads, daily refills & virtual credits', keywords: 'free mode demo virtual currency credits refill premium ads toggle', target: { tab: 'free_mode' }, icon: Coins },
-      { id: 'fn_system_credit', title: 'System Credit Account & Escrow', subtitle: 'Configure board credit account, system charge %, auto-collect & ledger', keywords: 'system credit account escrow board charge rake commission ledger balance', target: { tab: 'system_credit' }, icon: Coins },
-      { id: 'fn_config', title: 'Configuration & Flags', subtitle: 'Kill switches, geo-fence, slabs, currencies & policies', keywords: 'config configuration flags maintenance geo fence restricted countries policy terms privacy slab timer rake', target: { tab: 'config' }, icon: Settings },
-      { id: 'fn_activity', title: 'Activity Log (Admin Only)', subtitle: 'Create & inspect manual/system administrative logs', keywords: 'activity log audit note history admin record export csv', target: { tab: 'activity_log' }, icon: ClipboardList },
-      { id: 'fn_qa', title: 'QA Suite', subtitle: 'Run automated platform verification checks', keywords: 'qa test suite audit check verify diagnostic', target: { tab: 'qa' }, icon: Shield },
+      // 1. Dashboard & Overview
+      { id: 'fn_treasury', title: 'Treasury & Solvency Comparison', subtitle: 'Dashboard & Overview · Hot/cold wallet reserves & coverage ledger', keywords: 'dashboard overview treasury reserve solvency hot cold wallet balance coverage', target: { tab: 'treasury' }, icon: Coins },
+
+      // 2. Finance & Transactions
+      { id: 'fn_deposits', title: 'Deposits Management', subtitle: 'Finance & Transactions · Approve, reject & auto-match deposit requests', keywords: 'finance deposit payment trxid binance bkash nagad rocket approve reject credit', target: { tab: 'deposit_withdraw', dwSection: 'deposits' }, icon: CreditCard },
+      { id: 'fn_withdrawals', title: 'Withdrawals Management', subtitle: 'Finance & Transactions · Manage payout requests, holds & maker-checker', keywords: 'finance withdrawal payout refund escrow maker checker approve hold', target: { tab: 'deposit_withdraw', dwSection: 'withdrawals' }, icon: WalletIcon },
+      { id: 'fn_merchants', title: 'Payment Merchants', subtitle: 'Finance & Transactions · Merchant receiving accounts, KYC records & rails', keywords: 'finance merchant payment gateway bank card ewallet crypto qr receiving account', target: { tab: 'merchants' }, icon: Building2 },
+      { id: 'fn_system_credit', title: 'System Credit Account & Escrow', subtitle: 'Finance & Transactions · Board credit account, system charge %, auto-collect & ledger', keywords: 'finance system credit account escrow board charge rake commission ledger balance', target: { tab: 'system_credit' }, icon: Coins },
+      { id: 'fn_p2p', title: 'P2P Marketplace & Disputes', subtitle: 'Finance & Transactions · Escrow orders, appeals, ads, KYC docs & risk alerts', keywords: 'finance p2p marketplace escrow dispute appeal order ad merchant 2fa totp kyc document selfie fee audit risk alert release refund', target: { tab: 'p2p' }, icon: Shield },
+
+      // 3. User Management
+      { id: 'fn_users', title: 'Users & Credits (Accounts)', subtitle: 'User Management · Search users, moderators, editors & credits', keywords: 'user management account member moderator editor credit grant role freeze delete password reset', target: { tab: 'telemetry', usersSubView: 'accounts' }, icon: Users },
+      { id: 'fn_telemetry', title: 'Tracking & Session Telemetry', subtitle: 'User Management · IP address, country, geo, ASN, ISP, VPN & device model', keywords: 'ip tracking telemetry session device model name mac address country location geo asn isp vpn proxy camera mic microphone', target: { tab: 'telemetry', usersSubView: 'tracking' }, icon: Activity },
+      { id: 'fn_referrals', title: 'Referrals & MLM', subtitle: 'User Management · Referral chains, bonus percentages & parent tree', keywords: 'user management referral mlm invite bonus commission tree code parent affiliate', target: { tab: 'referrals' }, icon: Globe },
+
+      // 4. Communication & Engagement
+      { id: 'fn_support', title: 'Live Chat Support', subtitle: 'Communication & Engagement · Customer support threads & replies', keywords: 'communication live chat support customer service message ticket thread', target: { tab: 'support' }, icon: MessageSquare },
+      { id: 'fn_notifications', title: 'Notifications', subtitle: 'Communication & Engagement · Push notifications & in-app alerts', keywords: 'communication notifications push broadcast message alert', target: { tab: 'notifications' }, icon: MessageSquare },
+      { id: 'fn_popups', title: 'Ads & Alerts Pop-ups', subtitle: 'Communication & Engagement · Banner ads, pop-ups & urgent alerts', keywords: 'communication ads advertisement popup announcement alert notice banner close', target: { tab: 'popups' }, icon: MessageSquare },
+
+      // 5. System & Settings
+      { id: 'fn_themes', title: 'Customize → Themes & Margins', subtitle: 'System & Settings · Appearance, colors, banners & board margins', keywords: 'system customize theme color appearance margin logo banner ui design', target: { tab: 'customize', customizeSection: 'themes' }, icon: Palette },
+      { id: 'fn_music', title: 'Customize → Custom Music', subtitle: 'System & Settings · Upload & manage opening audio & game sounds', keywords: 'system customize music audio sound volume upload opening theme', target: { tab: 'customize', customizeSection: 'music' }, icon: Music },
+      { id: 'fn_animations', title: 'Customize → Board Animations', subtitle: 'System & Settings · Add/edit custom animations, color, size & position', keywords: 'system customize animation board color size position glow ring spark', target: { tab: 'customize', customizeSection: 'animations' }, icon: Palette },
+      { id: 'fn_free_mode', title: 'Free Mode & Demo Currency Panel', subtitle: 'System & Settings · Toggle free version, ads, daily refills & virtual credits', keywords: 'system free mode demo virtual currency credits refill premium ads toggle', target: { tab: 'free_mode' }, icon: Coins },
+      { id: 'fn_config', title: 'Configuration & Flags', subtitle: 'System & Settings · Kill switches, geo-fence, slabs, currencies & policies', keywords: 'system config configuration flags maintenance geo fence restricted countries policy terms privacy slab timer rake', target: { tab: 'config' }, icon: Settings },
+      { id: 'fn_activity', title: 'Activity Log (Admin Only)', subtitle: 'System & Settings · Create & inspect manual/system administrative logs', keywords: 'system activity log audit note history admin record export csv', target: { tab: 'activity_log' }, icon: ClipboardList },
+      { id: 'fn_qa', title: 'QA Suite', subtitle: 'System & Settings · Run automated platform verification checks', keywords: 'system qa test suite audit check verify diagnostic', target: { tab: 'qa' }, icon: Shield },
     ];
     sectionDirectory.forEach((s) => push({ ...s, category: 'Section' }));
 
@@ -178,12 +188,21 @@ export function AdminGlobalSearch({
       { hash: '#/referrals', label: 'User Referrals Page', desc: 'Referral invite link & MLM page', kw: 'link url route referrals invite' },
       { hash: '#/winners', label: 'Winners History', desc: 'Recent pool draw winners', kw: 'link url route winners history' },
       { hash: '#/support', label: 'Customer Support Chat', desc: 'User live support route', kw: 'link url route support chat' },
-      { hash: '#/admin/treasury', label: 'Admin: Treasury', desc: 'Direct link to Treasury dashboard', kw: 'link url route admin treasury' },
-      { hash: '#/admin/users', label: 'Admin: Users & Tracking', desc: 'Direct link to Registered Accounts', kw: 'link url route admin users tracking telemetry' },
-      { hash: '#/admin/merchants', label: 'Admin: Merchants', desc: 'Direct link to Merchant Console', kw: 'link url route admin merchants' },
-      { hash: '#/admin/p2p', label: 'Admin: P2P Console', desc: 'Direct link to P2P Disputes & KYC', kw: 'link url route admin p2p kyc dispute' },
-      { hash: '#/admin/customize', label: 'Admin: Customize', desc: 'Direct link to Music, Themes & Margins', kw: 'link url route admin customize music themes margins' },
-      { hash: '#/admin/activity-log', label: 'Admin: Activity Log', desc: 'Direct link to Admin Activity Log', kw: 'link url route admin activity log' },
+      { hash: '#/admin/dashboard/treasury', label: 'Admin: Treasury', desc: 'Dashboard & Overview · Treasury dashboard', kw: 'link url route admin treasury dashboard overview' },
+      { hash: '#/admin/finance/deposit-withdraw', label: 'Admin: Deposit & Withdraw', desc: 'Finance & Transactions · Deposits & withdrawals', kw: 'link url route admin deposit withdraw finance' },
+      { hash: '#/admin/finance/merchants', label: 'Admin: Payment Merchants', desc: 'Finance & Transactions · Merchant Console', kw: 'link url route admin merchants finance' },
+      { hash: '#/admin/finance/system-credit', label: 'Admin: System Credit', desc: 'Finance & Transactions · System credit account & ledger', kw: 'link url route admin system credit finance' },
+      { hash: '#/admin/finance/p2p', label: 'Admin: P2P Marketplace', desc: 'Finance & Transactions · P2P Disputes & KYC', kw: 'link url route admin p2p kyc dispute finance' },
+      { hash: '#/admin/users/accounts', label: 'Admin: Users & Credits', desc: 'User Management · Registered Accounts & telemetry', kw: 'link url route admin users tracking telemetry' },
+      { hash: '#/admin/users/referrals', label: 'Admin: Referrals & MLM', desc: 'User Management · Referral tree & commissions', kw: 'link url route admin referrals mlm users' },
+      { hash: '#/admin/communication/support', label: 'Admin: Live Chat', desc: 'Communication & Engagement · Support threads', kw: 'link url route admin support live chat communication' },
+      { hash: '#/admin/communication/notifications', label: 'Admin: Notifications', desc: 'Communication & Engagement · Push & in-app alerts', kw: 'link url route admin notifications communication' },
+      { hash: '#/admin/communication/popups', label: 'Admin: Ads & Alerts', desc: 'Communication & Engagement · Pop-ups & banners', kw: 'link url route admin ads alerts popups communication' },
+      { hash: '#/admin/system/customize', label: 'Admin: Customize', desc: 'System & Settings · Music, Themes & Margins', kw: 'link url route admin customize music themes margins system' },
+      { hash: '#/admin/system/free-mode', label: 'Admin: Free Mode', desc: 'System & Settings · Demo currency & free version', kw: 'link url route admin free mode demo system' },
+      { hash: '#/admin/system/config', label: 'Admin: Configuration', desc: 'System & Settings · Core settings & flags', kw: 'link url route admin config settings system' },
+      { hash: '#/admin/system/activity-log', label: 'Admin: Activity Log', desc: 'System & Settings · Admin audit log', kw: 'link url route admin activity log system' },
+      { hash: '#/admin/system/qa', label: 'Admin: QA Suite', desc: 'System & Settings · Diagnostics & tests', kw: 'link url route admin qa suite system' },
     ];
     for (const l of systemLinks) {
       push(

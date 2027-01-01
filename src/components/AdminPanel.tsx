@@ -178,47 +178,45 @@ export function AdminPanel({
     isAdmin || userPermissions.includes(perm);
 
   const visibleTabs = useMemo(() => {
-    const all: Array<{ id: AdminTab; label: string; allowed: boolean }> = [
-      { id: 'treasury', label: 'Treasury', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_treasury') },
+    const all: Array<{ id: AdminTab; label: string; group: 'dashboard' | 'finance' | 'users' | 'communication' | 'system'; allowed: boolean }> = [
+      // 1. Dashboard & Overview
+      { id: 'treasury', label: 'Treasury', group: 'dashboard', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_treasury') },
+
+      // 2. Finance & Transactions
       {
         id: 'deposit_withdraw',
         label: 'Deposit & Withdraw',
+        group: 'finance',
         allowed:
           isAdmin ||
           adminEmailSessionActive ||
           userPermissions.includes('manage_deposits') ||
           userPermissions.includes('manage_withdrawals'),
       },
-      { id: 'telemetry', label: 'Users & Credits', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_users') },
-      { id: 'referrals', label: 'Referrals & MLM', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_referrals') },
       // Payment Merchant Dashboard is EXCLUSIVELY Admin-only
-      { id: 'merchants', label: 'Payment Merchants', allowed: isAdmin || adminEmailSessionActive },
+      { id: 'merchants', label: 'Payment Merchants', group: 'finance', allowed: isAdmin || adminEmailSessionActive },
+      { id: 'system_credit', label: 'System Credit', group: 'finance', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
       {
         id: 'p2p',
         label: 'P2P Marketplace',
+        group: 'finance',
         allowed:
           isAdmin ||
           adminEmailSessionActive ||
           userRole === 'MODERATOR' ||
           userPermissions.includes('manage_users'),
       },
-      { id: 'support', label: 'Live Chat', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_support') },
-      {
-        id: 'customize',
-        label: 'Customize',
-        allowed:
-          isAdmin ||
-          adminEmailSessionActive ||
-          userPermissions.includes('manage_music') ||
-          userPermissions.includes('manage_themes'),
-      },
-      { id: 'popups', label: 'Ads & Alerts', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
-      { id: 'free_mode', label: 'Free Mode', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
-      { id: 'system_credit', label: 'System Credit', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
-      { id: 'config', label: 'Configuration', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+
+      // 3. User Management
+      { id: 'telemetry', label: 'Users & Credits', group: 'users', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_users') },
+      { id: 'referrals', label: 'Referrals & MLM', group: 'users', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_referrals') },
+
+      // 4. Communication & Engagement
+      { id: 'support', label: 'Live Chat', group: 'communication', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_support') },
       {
         id: 'notifications',
         label: 'Notifications',
+        group: 'communication',
         allowed:
           isAdmin ||
           adminEmailSessionActive ||
@@ -226,11 +224,26 @@ export function AdminPanel({
           userRole === 'EDITOR' ||
           userPermissions.length > 0,
       },
+      { id: 'popups', label: 'Ads & Alerts', group: 'communication', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+
+      // 5. System & Settings
+      {
+        id: 'customize',
+        label: 'Customize',
+        group: 'system',
+        allowed:
+          isAdmin ||
+          adminEmailSessionActive ||
+          userPermissions.includes('manage_music') ||
+          userPermissions.includes('manage_themes'),
+      },
+      { id: 'free_mode', label: 'Free Mode', group: 'system', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      { id: 'config', label: 'Configuration', group: 'system', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
       // Activity Log is EXCLUSIVELY Admin-only
-      { id: 'activity_log', label: 'Activity Log', allowed: isAdmin || adminEmailSessionActive },
-      { id: 'qa', label: 'QA Suite', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
+      { id: 'activity_log', label: 'Activity Log', group: 'system', allowed: isAdmin || adminEmailSessionActive },
+      { id: 'qa', label: 'QA Suite', group: 'system', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_qa') },
     ];
-    return all.filter((t) => t.allowed).map(({ id, label }) => ({ id, label }));
+    return all.filter((t) => t.allowed).map(({ id, label, group }) => ({ id, label, group }));
   }, [isAdmin, adminEmailSessionActive, userRole, userPermissions]);
 
   const [dwSection, setDwSection] = useState<'deposits' | 'withdrawals'>(() =>
@@ -3103,7 +3116,7 @@ function AdminLayoutShell({
   isAdmin: boolean;
   adminEmailSessionActive: boolean;
   userPermissions: AdminPermissionKey[];
-  visibleTabs: Array<{ id: AdminTab; label: string }>;
+  visibleTabs: Array<{ id: AdminTab; label: string; group?: 'dashboard' | 'finance' | 'users' | 'communication' | 'system' }>;
   tab: AdminTab;
   setTab: (next: AdminTab) => void;
   onExitAdmin: () => void;
@@ -3163,46 +3176,54 @@ function AdminLayoutShell({
             )}
           </div>
 
-          <nav
-            className="flex flex-nowrap items-center font-medium bg-slate-950/85 border border-slate-700/80 rounded-xl px-2.5 py-1.5 mx-1 overflow-x-auto max-w-full shadow-inner"
-            style={{
-              gap: `${Math.min(navGapPx, 10)}px`,
-              fontSize: `${Math.min(navFontSizePx, 13)}px`,
-            }}
-          >
-            {visibleTabs.map(({ id, label }) => {
-              const active = tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 font-semibold'
-                      : 'border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  {label === 'Activity Log' && (
-                    <ClipboardList className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-                  )}
-                  {label === 'Notifications' && (
-                    <Bell className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-                  )}
-                  {label === 'Ads & Alerts' && (
-                    <Megaphone className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-                  )}
-                  {label === 'Free Mode' && (
-                    <Gamepad2 className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-                  )}
-                  {label === 'System Credit' && (
-                    <Landmark className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
-                  )}
-                  {label}
-                </button>
-              );
-            })}
-          </nav>
+          {(() => {
+            const GROUP_DEFS: Array<{
+              key: 'dashboard' | 'finance' | 'users' | 'communication' | 'system';
+              label: string;
+            }> = [
+              { key: 'dashboard', label: 'Dashboard & Overview' },
+              { key: 'finance', label: 'Finance & Transactions' },
+              { key: 'users', label: 'User Management' },
+              { key: 'communication', label: 'Communication & Engagement' },
+              { key: 'system', label: 'System & Settings' },
+            ];
+            const activeTabEntry = visibleTabs.find((t) => t.id === tab);
+            const activeGroup = activeTabEntry?.group || 'dashboard';
+            const visibleGroups = GROUP_DEFS.filter((g) =>
+              visibleTabs.some((t) => t.group === g.key)
+            );
+            return (
+              <nav
+                className="flex flex-nowrap items-center font-medium bg-slate-950/85 border border-slate-700/80 rounded-xl px-2 py-1.5 mx-1 overflow-x-auto max-w-full shadow-inner"
+                style={{
+                  gap: `${Math.min(navGapPx, 8)}px`,
+                  fontSize: `${Math.min(navFontSizePx, 13)}px`,
+                }}
+                aria-label="Admin menu sections"
+              >
+                {visibleGroups.map((g) => {
+                  const isActiveGroup = activeGroup === g.key;
+                  const firstInGroup = visibleTabs.find((t) => t.group === g.key);
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => {
+                        if (firstInGroup) setTab(firstInGroup.id);
+                      }}
+                      className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                        isActiveGroup
+                          ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200 font-bold'
+                          : 'border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            );
+          })()}
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap justify-end">
             {searchSlot}
@@ -3244,6 +3265,58 @@ function AdminLayoutShell({
             </button>
           </div>
         </div>
+        {/* Second-tier sub-menu strip for the active category group */}
+        {(() => {
+          const activeGroup = visibleTabs.find((t) => t.id === tab)?.group || 'dashboard';
+          const groupTabs = visibleTabs.filter((t) => t.group === activeGroup);
+          if (groupTabs.length === 0) return null;
+          return (
+            <div className="border-t border-slate-800/80 bg-slate-950/60">
+              <div
+                className="mx-auto py-1.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto"
+                style={{
+                  width: `${contentWidthPct}%`,
+                  maxWidth: '100%',
+                  paddingLeft: `${sidePaddingPx}px`,
+                  paddingRight: `${sidePaddingPx}px`,
+                }}
+              >
+                {groupTabs.map(({ id, label }) => {
+                  const active = tab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setTab(id)}
+                      className={`whitespace-nowrap shrink-0 px-3 py-1 rounded-lg border text-xs transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300 font-bold'
+                          : 'border-transparent text-slate-300 hover:text-white hover:bg-slate-800/80'
+                      }`}
+                    >
+                      {label === 'Activity Log' && (
+                        <ClipboardList className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                      )}
+                      {label === 'Notifications' && (
+                        <Bell className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                      )}
+                      {label === 'Ads & Alerts' && (
+                        <Megaphone className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                      )}
+                      {label === 'Free Mode' && (
+                        <Gamepad2 className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                      )}
+                      {label === 'System Credit' && (
+                        <Landmark className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                      )}
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </header>
 
       <AdminOuterResizeHandles />
