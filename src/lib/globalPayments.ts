@@ -524,12 +524,313 @@ export function convertBetweenCurrencies(
   return inUsd * toRate;
 }
 
+const CURRENCY_LOCALES: Record<string, string> = {
+  USD: 'en-US',
+  EUR: 'de-DE',
+  GBP: 'en-GB',
+  INR: 'en-IN',
+  BDT: 'en-BD',
+  PKR: 'en-PK',
+  NPR: 'en-NP',
+  LKR: 'en-LK',
+  BRL: 'pt-BR',
+  RUB: 'ru-RU',
+  CNY: 'zh-CN',
+  JPY: 'ja-JP',
+  KRW: 'ko-KR',
+  CAD: 'en-CA',
+  AUD: 'en-AU',
+  NZD: 'en-NZ',
+  SGD: 'en-SG',
+  HKD: 'zh-HK',
+  TWD: 'zh-TW',
+  MYR: 'ms-MY',
+  IDR: 'id-ID',
+  PHP: 'en-PH',
+  THB: 'th-TH',
+  VND: 'vi-VN',
+  AED: 'en-AE',
+  SAR: 'en-SA',
+  QAR: 'en-QA',
+  KWD: 'en-KW',
+  BHD: 'en-BH',
+  OMR: 'en-OM',
+  TRY: 'tr-TR',
+  CHF: 'de-CH',
+  SEK: 'sv-SE',
+  NOK: 'nb-NO',
+  DKK: 'da-DK',
+  PLN: 'pl-PL',
+  CZK: 'cs-CZ',
+  HUF: 'hu-HU',
+  RON: 'ro-RO',
+  UAH: 'uk-UA',
+  KZT: 'ru-KZ',
+  MXN: 'es-MX',
+  ARS: 'es-AR',
+  CLP: 'es-CL',
+  COP: 'es-CO',
+  PEN: 'es-PE',
+  UYU: 'es-UY',
+  ZAR: 'en-ZA',
+  NGN: 'en-NG',
+  GHS: 'en-GH',
+  KES: 'en-KE',
+  EGP: 'en-EG',
+  MAD: 'fr-MA',
+  TZS: 'en-TZ',
+  UGX: 'en-UG',
+  ETB: 'en-ET',
+};
+
 export function formatLocalCurrency(amount: number, isoCode: string, showCode = true): string {
   const meta = getWorldCurrency(isoCode);
   const decimals = Math.min(2, meta.minorUnit);
-  const formatted = amount.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
+  const locale = CURRENCY_LOCALES[meta.code] || 'en-US';
+  let formatted: string;
+  try {
+    formatted = amount.toLocaleString(locale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+  } catch {
+    formatted = amount.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+  }
   return showCode ? `${meta.symbol}${formatted} ${meta.code}` : `${meta.symbol}${formatted}`;
+}
+
+const EUROZONE_CODES = new Set([
+  'DE', 'FR', 'ES', 'IT', 'NL', 'BE', 'PT', 'AT', 'IE', 'FI',
+  'GR', 'SK', 'SI', 'EE', 'LV', 'LT', 'CY', 'MT', 'LU', 'HR',
+]);
+
+const COUNTRY_CODE_TO_CURRENCY: Record<string, string> = {
+  US: 'USD', CA: 'CAD', GB: 'GBP', AU: 'AUD', NZ: 'NZD',
+  BD: 'BDT', IN: 'INR', PK: 'PKR', NP: 'NPR', LK: 'LKR', MV: 'MVR', BT: 'BTN', AF: 'AFN',
+  CN: 'CNY', HK: 'HKD', TW: 'TWD', MO: 'MOP', JP: 'JPY', KR: 'KRW', MN: 'MNT',
+  SG: 'SGD', MY: 'MYR', ID: 'IDR', PH: 'PHP', TH: 'THB', VN: 'VND', MM: 'MMK', KH: 'KHR', LA: 'LAK', BN: 'BND',
+  RU: 'RUB', KZ: 'KZT', UZ: 'UZS', BY: 'BYN', UA: 'UAH', GE: 'GEL', AZ: 'AZN', AM: 'AMD', KG: 'KGS', TJ: 'TJS', MD: 'MDL',
+  CH: 'CHF', SE: 'SEK', NO: 'NOK', DK: 'DKK', PL: 'PLN', CZ: 'CZK', HU: 'HUF', RO: 'RON', BG: 'BGN', RS: 'RSD', IS: 'ISK', AL: 'ALL',
+  AE: 'AED', SA: 'SAR', QA: 'QAR', KW: 'KWD', BH: 'BHD', OM: 'OMR', JO: 'JOD', IL: 'ILS', TR: 'TRY', IQ: 'IQD', LB: 'LBP',
+  EG: 'EGP', MA: 'MAD', DZ: 'DZD', TN: 'TND', NG: 'NGN', GH: 'GHS', KE: 'KES', ZA: 'ZAR', TZ: 'TZS', UG: 'UGX', ET: 'ETB', RW: 'RWF', ZM: 'ZMW', ZW: 'ZWG',
+  SN: 'XOF', CI: 'XOF', CM: 'XAF',
+  BR: 'BRL', MX: 'MXN', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN', UY: 'UYU', PY: 'PYG', BO: 'BOB', CR: 'CRC', GT: 'GTQ', DO: 'DOP', JM: 'JMD', TT: 'TTD', PA: 'PAB',
+};
+
+const TIMEZONE_TO_COUNTRY_CODE: Record<string, string> = {
+  'Asia/Dhaka': 'BD',
+  'Asia/Kolkata': 'IN',
+  'Asia/Calcutta': 'IN',
+  'Asia/Karachi': 'PK',
+  'Asia/Kathmandu': 'NP',
+  'Asia/Colombo': 'LK',
+  'Asia/Dubai': 'AE',
+  'Asia/Riyadh': 'SA',
+  'Asia/Qatar': 'QA',
+  'Asia/Kuwait': 'KW',
+  'Asia/Bahrain': 'BH',
+  'Asia/Muscat': 'OM',
+  'Asia/Jerusalem': 'IL',
+  'Europe/Istanbul': 'TR',
+  'Asia/Istanbul': 'TR',
+  'Asia/Shanghai': 'CN',
+  'Asia/Hong_Kong': 'HK',
+  'Asia/Taipei': 'TW',
+  'Asia/Tokyo': 'JP',
+  'Asia/Seoul': 'KR',
+  'Asia/Singapore': 'SG',
+  'Asia/Kuala_Lumpur': 'MY',
+  'Asia/Jakarta': 'ID',
+  'Asia/Manila': 'PH',
+  'Asia/Bangkok': 'TH',
+  'Asia/Ho_Chi_Minh': 'VN',
+  'Asia/Saigon': 'VN',
+  'Asia/Yangon': 'MM',
+  'Asia/Phnom_Penh': 'KH',
+  'Asia/Almaty': 'KZ',
+  'Asia/Tashkent': 'UZ',
+  'Europe/London': 'GB',
+  'Europe/Dublin': 'IE',
+  'Europe/Moscow': 'RU',
+  'Europe/Kyiv': 'UA',
+  'Europe/Kiev': 'UA',
+  'Europe/Berlin': 'DE',
+  'Europe/Paris': 'FR',
+  'Europe/Madrid': 'ES',
+  'Europe/Rome': 'IT',
+  'Europe/Amsterdam': 'NL',
+  'Europe/Brussels': 'BE',
+  'Europe/Lisbon': 'PT',
+  'Europe/Vienna': 'AT',
+  'Europe/Zurich': 'CH',
+  'Europe/Stockholm': 'SE',
+  'Europe/Oslo': 'NO',
+  'Europe/Copenhagen': 'DK',
+  'Europe/Warsaw': 'PL',
+  'Europe/Prague': 'CZ',
+  'Europe/Budapest': 'HU',
+  'Europe/Bucharest': 'RO',
+  'Europe/Athens': 'GR',
+  'Europe/Helsinki': 'FI',
+  'America/Sao_Paulo': 'BR',
+  'America/Argentina/Buenos_Aires': 'AR',
+  'America/Mexico_City': 'MX',
+  'America/Bogota': 'CO',
+  'America/Lima': 'PE',
+  'America/Santiago': 'CL',
+  'America/Toronto': 'CA',
+  'America/Vancouver': 'CA',
+  'America/New_York': 'US',
+  'America/Chicago': 'US',
+  'America/Denver': 'US',
+  'America/Los_Angeles': 'US',
+  'Australia/Sydney': 'AU',
+  'Australia/Melbourne': 'AU',
+  'Australia/Brisbane': 'AU',
+  'Australia/Perth': 'AU',
+  'Pacific/Auckland': 'NZ',
+  'Africa/Cairo': 'EG',
+  'Africa/Lagos': 'NG',
+  'Africa/Accra': 'GH',
+  'Africa/Nairobi': 'KE',
+  'Africa/Johannesburg': 'ZA',
+  'Africa/Casablanca': 'MA',
+  'Africa/Addis_Ababa': 'ET',
+  'Africa/Dar_es_Salaam': 'TZ',
+  'Africa/Kampala': 'UG',
+};
+
+export function resolveCountryFromGeo(geoCountryCode?: string, countryName?: string): WorldCurrency | null {
+  const cleanName = (countryName || '').trim();
+  const isInvalidName =
+    !cleanName ||
+    cleanName.toLowerCase() === 'unknown' ||
+    cleanName.toLowerCase().includes('local / private') ||
+    cleanName.toLowerCase() === 'global crypto';
+
+  if (!isInvalidName) {
+    const exact = WORLD_CURRENCIES.find(
+      (c) => c.region !== 'Crypto' && c.country.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (exact) return exact;
+  }
+
+  const cc = (geoCountryCode || '').trim().toUpperCase().slice(0, 2);
+  if (!cc || cc === 'ZZ' || cc === 'LO') return null;
+
+  if (EUROZONE_CODES.has(cc)) {
+    return WORLD_CURRENCIES.find((c) => c.code === 'EUR') || null;
+  }
+
+  const curCode = COUNTRY_CODE_TO_CURRENCY[cc];
+  if (curCode) {
+    return WORLD_CURRENCIES.find((c) => c.code === curCode && c.region !== 'Crypto') || null;
+  }
+
+  return null;
+}
+
+function detectCountryFromBrowserLocale(): WorldCurrency | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const tzCc = TIMEZONE_TO_COUNTRY_CODE[tz];
+    if (tzCc) {
+      const fromTz = resolveCountryFromGeo(tzCc, '');
+      if (fromTz) return fromTz;
+    }
+  } catch {
+    // ignore Intl errors
+  }
+
+  const langs = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : [navigator.language || ''];
+  for (const lang of langs) {
+    const parts = String(lang || '').split(/[-_]/);
+    if (parts.length >= 2) {
+      const region = parts[1].toUpperCase();
+      if (/^[A-Z]{2}$/.test(region)) {
+        const fromLang = resolveCountryFromGeo(region, '');
+        if (fromLang) return fromLang;
+      }
+    }
+  }
+  return null;
+}
+
+export interface DetectedCountryResult {
+  country: string;
+  currencyCode: string;
+  source: 'ip' | 'locale' | 'saved';
+}
+
+let inFlightCountryDetect: Promise<DetectedCountryResult | null> | null = null;
+
+export async function detectUserCountry(force = false): Promise<DetectedCountryResult | null> {
+  if (typeof window === 'undefined') return null;
+
+  if (!force) {
+    try {
+      const isManual = localStorage.getItem('ep_country_manual_v1') === '1';
+      const saved = (localStorage.getItem('ep_selected_country_v1') || '').trim();
+      if (isManual && saved) {
+        const match = WORLD_CURRENCIES.find((c) => c.country === saved && c.region !== 'Crypto');
+        if (match) return { country: match.country, currencyCode: match.code, source: 'saved' };
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  if (inFlightCountryDetect && !force) return inFlightCountryDetect;
+
+  const task = (async (): Promise<DetectedCountryResult | null> => {
+    let resolved: WorldCurrency | null = null;
+    let source: 'ip' | 'locale' = 'ip';
+
+    try {
+      const resp = await fetch('/api/telemetry/context', { method: 'GET', cache: 'no-store' });
+      if (resp.ok) {
+        const data = (await resp.json()) as { geoCountry?: string; countryName?: string };
+        const rawName = (data?.countryName || '').trim().toLowerCase();
+        const isLocalFallback = !rawName || rawName === 'unknown' || rawName.includes('local / private');
+        if (!isLocalFallback) {
+          resolved = resolveCountryFromGeo(data?.geoCountry, data?.countryName);
+        }
+      }
+    } catch {
+      // fall through to browser timezone / locale detection
+    }
+
+    if (!resolved) {
+      resolved = detectCountryFromBrowserLocale();
+      source = 'locale';
+    }
+
+    if (!resolved) return null;
+
+    try {
+      localStorage.setItem('ep_selected_country_v1', resolved.country);
+      if (force) {
+        localStorage.removeItem('ep_country_manual_v1');
+      }
+      window.dispatchEvent(new CustomEvent('ep-country-change', { detail: resolved.country }));
+    } catch {
+      // ignore storage errors
+    }
+
+    return { country: resolved.country, currencyCode: resolved.code, source };
+  })();
+
+  if (!force) {
+    inFlightCountryDetect = task.finally(() => {
+      inFlightCountryDetect = null;
+    });
+    return inFlightCountryDetect;
+  }
+  return task;
 }

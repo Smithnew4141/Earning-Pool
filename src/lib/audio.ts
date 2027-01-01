@@ -7,15 +7,32 @@
 import type { AudioGlobalConfig, AudioSlotConfig, AudioSlotKey } from '../types/platform';
 import { AUDIO_SLOT_META } from '../types/platform';
 import { resolveApiUrl } from './appRuntime';
+import { getSavedSiteLanguage } from './languages';
+import {
+  buildLocalizedAnnouncementPhrase,
+  ensureSpeechVoicesWarmed,
+  formatLocalizedSpokenAmount,
+  getPreviewWinnerLabel,
+  normalizeAnnouncementLang,
+  resolveBestVoiceForLanguage,
+} from './voiceAnnouncement';
 
 const MUTE_STORAGE_KEY = 'earning_pool_sound_muted';
 const AUDIO_PREFS_STORAGE_KEY = 'earning_pool_audio_prefs_v1';
+const USER_AUDIO_PREFS_PREFIX = 'earning_pool_audio_prefs_v1:user:';
+let activeAudioUid: string | null = null;
+
+function getAudioPrefsKey(): string {
+  return activeAudioUid ? `${USER_AUDIO_PREFS_PREFIX}${activeAudioUid}` : AUDIO_PREFS_STORAGE_KEY;
+}
 
 export interface UserAudioPrefs {
   bgEnabled: boolean;
   bgVolume: number; // 0..1
   sfxEnabled: boolean;
   sfxVolume: number; // 0..1
+  voiceAnnouncementEnabled: boolean;
+  voiceByLang: Record<string, string>; // langCode -> preferred SpeechSynthesisVoice URI/name
   slotOverrides: Partial<Record<AudioSlotKey, { enabled?: boolean; volume?: number }>>;
 }
 
@@ -24,6 +41,8 @@ const DEFAULT_PREFS: UserAudioPrefs = {
   bgVolume: 0.55,
   sfxEnabled: true,
   sfxVolume: 0.85,
+  voiceAnnouncementEnabled: true,
+  voiceByLang: {},
   slotOverrides: {},
 };
 
@@ -59,36 +78,55 @@ function clamp01(v: number, fallback: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
-function readInitialPrefs(): UserAudioPrefs {
-  if (typeof window === 'undefined') return { ...DEFAULT_PREFS, slotOverrides: {} };
+function readInitialPrefs(storageKey?: string): UserAudioPrefs {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_PREFS, voiceByLang: {}, slotOverrides: {} };
+  }
   try {
-    const raw = window.localStorage.getItem(AUDIO_PREFS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PREFS, slotOverrides: {} };
+    const key = storageKey || getAudioPrefsKey();
+    const raw =
+      window.localStorage.getItem(key) ||
+      (activeAudioUid ? window.localStorage.getItem(AUDIO_PREFS_STORAGE_KEY) : null);
+    if (!raw) return { ...DEFAULT_PREFS, voiceByLang: {}, slotOverrides: {} };
     const parsed = JSON.parse(raw) as Partial<UserAudioPrefs>;
     return {
       bgEnabled: typeof parsed.bgEnabled === 'boolean' ? parsed.bgEnabled : true,
       bgVolume: clamp01(Number(parsed.bgVolume), DEFAULT_PREFS.bgVolume),
       sfxEnabled: typeof parsed.sfxEnabled === 'boolean' ? parsed.sfxEnabled : true,
       sfxVolume: clamp01(Number(parsed.sfxVolume), DEFAULT_PREFS.sfxVolume),
+      voiceAnnouncementEnabled:
+        typeof parsed.voiceAnnouncementEnabled === 'boolean' ? parsed.voiceAnnouncementEnabled : true,
+      voiceByLang:
+        parsed.voiceByLang && typeof parsed.voiceByLang === 'object' ? { ...parsed.voiceByLang } : {},
       slotOverrides:
         parsed.slotOverrides && typeof parsed.slotOverrides === 'object' ? parsed.slotOverrides : {},
     };
   } catch {
-    return { ...DEFAULT_PREFS, slotOverrides: {} };
+    return { ...DEFAULT_PREFS, voiceByLang: {}, slotOverrides: {} };
   }
 }
 
 let muted = readInitialMuted();
-let prefs: UserAudioPrefs = readInitialPrefs();
+let prefs: UserAudioPrefs = readInitialPrefs(AUDIO_PREFS_STORAGE_KEY);
 
 function persistPrefs(): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(getAudioPrefsKey(), JSON.stringify(prefs));
   } catch {
     // ignore storage errors
   }
   window.dispatchEvent(new CustomEvent('ep-audio-prefs-updated', { detail: getUserAudioPrefs() }));
+}
+
+export function setActiveAudioUser(uid: string | null): UserAudioPrefs {
+  activeAudioUid = (uid || '').trim() || null;
+  prefs = readInitialPrefs(getAudioPrefsKey());
+  syncBusGainsAndCustomBg();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ep-audio-prefs-updated', { detail: getUserAudioPrefs() }));
+  }
+  return getUserAudioPrefs();
 }
 
 function getSlotAdminConfig(slot: AudioSlotKey): AudioSlotConfig | null {
@@ -132,17 +170,37 @@ export function getUserAudioPrefs(): UserAudioPrefs {
     bgVolume: prefs.bgVolume,
     sfxEnabled: prefs.sfxEnabled,
     sfxVolume: prefs.sfxVolume,
+    voiceAnnouncementEnabled: prefs.voiceAnnouncementEnabled !== false,
+    voiceByLang: { ...(prefs.voiceByLang || {}) },
     slotOverrides: { ...prefs.slotOverrides },
   };
 }
 
-export function updateUserAudioPrefs(patch: Partial<Omit<UserAudioPrefs, 'slotOverrides'>>): UserAudioPrefs {
+export function updateUserAudioPrefs(
+  patch: Partial<Omit<UserAudioPrefs, 'slotOverrides' | 'voiceByLang'>>
+): UserAudioPrefs {
   if (typeof patch.bgEnabled === 'boolean') prefs.bgEnabled = patch.bgEnabled;
   if (patch.bgVolume !== undefined) prefs.bgVolume = clamp01(patch.bgVolume, prefs.bgVolume);
   if (typeof patch.sfxEnabled === 'boolean') prefs.sfxEnabled = patch.sfxEnabled;
   if (patch.sfxVolume !== undefined) prefs.sfxVolume = clamp01(patch.sfxVolume, prefs.sfxVolume);
+  if (typeof patch.voiceAnnouncementEnabled === 'boolean') {
+    prefs.voiceAnnouncementEnabled = patch.voiceAnnouncementEnabled;
+  }
   persistPrefs();
   syncBusGainsAndCustomBg();
+  return getUserAudioPrefs();
+}
+
+export function updateUserVoiceForLanguage(langCode: string, voiceURI: string): UserAudioPrefs {
+  const norm = normalizeAnnouncementLang(langCode);
+  const nextMap = { ...(prefs.voiceByLang || {}) };
+  if (voiceURI && voiceURI.trim()) {
+    nextMap[norm] = voiceURI.trim();
+  } else {
+    delete nextMap[norm];
+  }
+  prefs.voiceByLang = nextMap;
+  persistPrefs();
   return getUserAudioPrefs();
 }
 
@@ -165,7 +223,7 @@ export function updateUserSlotPref(
 }
 
 export function resetUserAudioPrefs(): UserAudioPrefs {
-  prefs = { ...DEFAULT_PREFS, slotOverrides: {} };
+  prefs = { ...DEFAULT_PREFS, voiceByLang: {}, slotOverrides: {} };
   persistPrefs();
   syncBusGainsAndCustomBg();
   return getUserAudioPrefs();
@@ -276,7 +334,13 @@ export function previewAudioSlot(slot: AudioSlotKey, customUrl?: string, volumeO
       sfxSpinStart();
       break;
     case 'winnerAnnouncement':
-      sfxAnnouncement('Winner', true);
+      sfxAnnouncement(
+        getPreviewWinnerLabel(getSavedSiteLanguage()),
+        true,
+        undefined,
+        undefined,
+        { minor: 5000, currency: 'USD' }
+      );
       break;
     case 'winnerFanfare':
       sfxWin();
@@ -824,25 +888,80 @@ function slotGainScale(slot: AudioSlotKey): number {
   return adminVol * userSlotVol;
 }
 
-function speakCongratulations(text: string, volScale = 1): void {
-  if (muted || !prefs.sfxEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+function speakCongratulations(text: string, volScale = 1, langOverride?: string): void {
+  if (
+    muted ||
+    !prefs.sfxEnabled ||
+    prefs.voiceAnnouncementEnabled === false ||
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
+    return;
+  }
   try {
+    ensureSpeechVoicesWarmed();
     const synth = window.speechSynthesis;
-    synth.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = 0.96;
-    utter.pitch = 1.08;
-    utter.volume = Math.max(0.1, Math.min(1, 0.92 * prefs.sfxVolume * volScale));
-    const voices = synth.getVoices();
-    const preferred =
-      voices.find((v) => /en/i.test(v.lang) && /(google|natural|samantha|victoria|karen|serena|aria|jenny)/i.test(v.name)) ||
-      voices.find((v) => /^en-US/i.test(v.lang)) ||
-      voices.find((v) => /^en/i.test(v.lang));
-    if (preferred) utter.voice = preferred;
-    synth.speak(utter);
+    const activeLang = normalizeAnnouncementLang(langOverride || getSavedSiteLanguage());
+    const preferredVoiceURI = prefs.voiceByLang?.[activeLang];
+
+    const speakNow = () => {
+      try {
+        synth.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        const { voice, bcp47 } = resolveBestVoiceForLanguage(activeLang, preferredVoiceURI);
+        utter.lang = bcp47;
+        utter.rate = 0.96;
+        utter.pitch = 1.04;
+        utter.volume = Math.max(0.1, Math.min(1, 0.92 * prefs.sfxVolume * volScale));
+        if (voice) {
+          utter.voice = voice;
+        }
+        synth.speak(utter);
+      } catch {
+        // ignore speech synthesis errors gracefully
+      }
+    };
+
+    const currentVoices = synth.getVoices();
+    if (currentVoices.length === 0) {
+      let spoken = false;
+      const onVoices = () => {
+        if (spoken) return;
+        spoken = true;
+        synth.removeEventListener?.('voiceschanged', onVoices);
+        speakNow();
+      };
+      synth.addEventListener?.('voiceschanged', onVoices);
+      window.setTimeout(() => {
+        if (spoken) return;
+        spoken = true;
+        synth.removeEventListener?.('voiceschanged', onVoices);
+        speakNow();
+      }, 240);
+      return;
+    }
+
+    speakNow();
   } catch {
     // ignore speech errors gracefully
   }
+}
+
+export function previewVoiceAnnouncement(langCode?: string, currency = 'USD'): void {
+  const activeLang = normalizeAnnouncementLang(langCode || getSavedSiteLanguage());
+  const sampleWinner = getPreviewWinnerLabel(activeLang);
+  const sampleAmt = formatLocalizedSpokenAmount(5000, currency, activeLang);
+  const phrase = buildLocalizedAnnouncementPhrase({
+    langCode: activeLang,
+    winnerName: sampleWinner,
+    isMe: true,
+    amountText: sampleAmt,
+  });
+  if (muted) {
+    setSoundMuted(false);
+  }
+  const s = slotGainScale('winnerAnnouncement') || 0.9;
+  speakCongratulations(phrase, s, activeLang);
 }
 
 // ---- Public Sound Triggers ----
@@ -906,7 +1025,8 @@ export function sfxAnnouncement(
   winnerName?: string,
   isMe = false,
   winningAmountText?: string,
-  winnerNamesList?: string[]
+  winnerNamesList?: string[],
+  amountMeta?: { minor: number; currency: string }
 ): void {
   const usedCustom = tryPlayCustomSfx('winnerAnnouncement');
   const s = slotGainScale('winnerAnnouncement');
@@ -918,34 +1038,22 @@ export function sfxAnnouncement(
     playHarpNote(1318.51, 1.4, 0.05, 0.26, 'sfx', s);
   }
 
-  const cleanAmt = winningAmountText ? winningAmountText.trim() : '';
-  const hasMultiple = Array.isArray(winnerNamesList) && winnerNamesList.length > 1;
-  let phrase = 'Congratulations!';
+  const activeLang = normalizeAnnouncementLang(getSavedSiteLanguage());
+  const localizedAmt = amountMeta
+    ? formatLocalizedSpokenAmount(amountMeta.minor, amountMeta.currency, activeLang)
+    : winningAmountText
+      ? winningAmountText.trim()
+      : '';
 
-  if (hasMultiple) {
-    const names = winnerNamesList!.map((n) => n.trim()).filter(Boolean);
-    const spokenNames =
-      names.length <= 2
-        ? names.join(' and ')
-        : `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
-    phrase = cleanAmt
-      ? `${cleanAmt} each won by ${spokenNames}!`
-      : `Congratulations to ${spokenNames}!`;
-  } else if (isMe) {
-    const safeMe = winnerName && winnerName !== 'YOU' ? winnerName.trim() : 'You';
-    phrase = cleanAmt
-      ? `${cleanAmt} won by ${safeMe}!`
-      : `Congratulations ${safeMe}!`;
-  } else if (winnerName) {
-    const spokenWinner = winnerName.trim();
-    phrase = cleanAmt
-      ? `${cleanAmt} won by ${spokenWinner}!`
-      : `Congratulations to ${spokenWinner}!`;
-  } else if (cleanAmt) {
-    phrase = `Win amount ${cleanAmt}!`;
-  }
+  const phrase = buildLocalizedAnnouncementPhrase({
+    langCode: activeLang,
+    winnerName,
+    isMe,
+    amountText: localizedAmt,
+    winnerNamesList,
+  });
 
-  speakCongratulations(phrase, s);
+  speakCongratulations(phrase, s, activeLang);
 }
 
 export function sfxCoinsFly(): void {

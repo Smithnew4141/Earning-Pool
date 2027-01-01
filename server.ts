@@ -1209,7 +1209,101 @@ async function createServer() {
   // Authoritative server clock for 20s pool countdown synchronization
   app.get('/api/time', (_req, res) => {
     const serverNowMs = Date.now();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ serverNowMs, iso: new Date(serverNowMs).toISOString() });
+  });
+
+  // Real-time Server-Sent Events (SSE) sync hub so Admin/Backend updates propagate immediately
+  // to all open Web and Android APK clients without manual page reloads.
+  type RealtimeTopic =
+    | 'audio'
+    | 'appearance'
+    | 'policies'
+    | 'referrals'
+    | 'admin_layout'
+    | 'merchants'
+    | 'config';
+  const sseClients = new Set<express.Response>();
+  let realtimeVersion = 1;
+  const realtimeTopicVersions: Record<Exclude<RealtimeTopic, 'config'>, number> = {
+    audio: 1,
+    appearance: 1,
+    policies: 1,
+    referrals: 1,
+    admin_layout: 1,
+    merchants: 1,
+  };
+
+  function broadcastRealtimeEvent(topic: RealtimeTopic): void {
+    realtimeVersion += 1;
+    if (topic !== 'config') {
+      realtimeTopicVersions[topic] = realtimeVersion;
+    }
+    const payload = JSON.stringify({
+      topic,
+      version: realtimeVersion,
+      serverNowMs: Date.now(),
+    });
+    const chunk = `event: ${topic}\ndata: ${payload}\n\n`;
+    for (const client of sseClients) {
+      try {
+        if (!client.writableEnded && !client.destroyed) {
+          client.write(chunk);
+        } else {
+          sseClients.delete(client);
+        }
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  app.get('/api/realtime/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      version: realtimeVersion,
+      serverNowMs: Date.now(),
+      topics: realtimeTopicVersions,
+    });
+  });
+
+  app.get('/api/realtime/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    sseClients.add(res);
+    res.write(
+      `event: hello\ndata: ${JSON.stringify({
+        version: realtimeVersion,
+        serverNowMs: Date.now(),
+        topics: realtimeTopicVersions,
+      })}\n\n`
+    );
+
+    const keepAlive = setInterval(() => {
+      try {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(': keepalive\n\n');
+        } else {
+          clearInterval(keepAlive);
+          sseClients.delete(res);
+        }
+      } catch {
+        clearInterval(keepAlive);
+        sseClients.delete(res);
+      }
+    }, 25_000);
+
+    const cleanup = () => {
+      clearInterval(keepAlive);
+      sseClients.delete(res);
+    };
+    req.on('close', cleanup);
+    req.on('error', cleanup);
+    res.on('close', cleanup);
   });
 
   // Session telemetry context derived from request IP + cached geolocation lookup
@@ -3484,6 +3578,7 @@ async function createServer() {
   function saveAudioConfig(cfg: ServerAudioGlobalConfig): void {
     ensureAudioDirs();
     fs.writeFileSync(AUDIO_CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+    broadcastRealtimeEvent('audio');
   }
 
   function removeLocalUploadedFileIfOwned(urlStr: string): void {
@@ -3523,6 +3618,7 @@ async function createServer() {
   });
 
   app.get('/api/audio/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json(loadAudioConfig());
   });
 
@@ -3776,6 +3872,11 @@ async function createServer() {
   function writeJsonFile(filePath: string, data: unknown): void {
     ensurePlatformDataDir();
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    if (filePath === APPEARANCE_FILE) broadcastRealtimeEvent('appearance');
+    else if (filePath === ADMIN_LAYOUT_FILE) broadcastRealtimeEvent('admin_layout');
+    else if (filePath === POLICIES_FILE) broadcastRealtimeEvent('policies');
+    else if (filePath === REFERRAL_MLM_FILE) broadcastRealtimeEvent('referrals');
+    else if (filePath === MERCHANTS_FILE) broadcastRealtimeEvent('merchants');
   }
 
   // ---------------- CUSTOM THEMES, MARGINS, ROLE TOGGLES & BOARD CHARACTER ----------------
@@ -3991,6 +4092,7 @@ async function createServer() {
   });
 
   app.get('/api/platform/appearance', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const saved = readJsonFile(APPEARANCE_FILE, DEFAULT_APPEARANCE);
     res.json({
       ...DEFAULT_APPEARANCE,
@@ -4114,6 +4216,7 @@ async function createServer() {
   });
 
   app.get('/api/platform/admin-layout', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const saved = readJsonFile(ADMIN_LAYOUT_FILE, DEFAULT_ADMIN_LAYOUT_SERVER);
     res.json({
       ...DEFAULT_ADMIN_LAYOUT_SERVER,
@@ -4173,6 +4276,7 @@ async function createServer() {
   });
 
   app.get('/api/platform/policies', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const saved = readJsonFile(POLICIES_FILE, DEFAULT_PLATFORM_POLICIES);
     res.json({ ...DEFAULT_PLATFORM_POLICIES, ...saved });
   });
@@ -4300,6 +4404,7 @@ async function createServer() {
   }
 
   app.get('/api/referral/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json(loadMlmStore().rates);
   });
 
@@ -5451,6 +5556,45 @@ async function createServer() {
   // Unknown API route handler
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  // Report whether the Android APK file or external APK_DOWNLOAD_URL is currently available
+  app.get('/api/apk/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const configuredUrl = String(process.env.APK_DOWNLOAD_URL || '').trim();
+    if (configuredUrl && /^https?:\/\//i.test(configuredUrl)) {
+      res.json({
+        available: true,
+        mode: 'url',
+        url: configuredUrl,
+      });
+      return;
+    }
+    const candidates = [
+      path.resolve(__dirname, 'public', 'download', 'EarningPool.apk'),
+      path.resolve(__dirname, 'dist', 'download', 'EarningPool.apk'),
+    ];
+    const apkPath = candidates.find((candidate) => fs.existsSync(candidate));
+    if (apkPath) {
+      try {
+        const stat = fs.statSync(apkPath);
+        res.json({
+          available: stat.size > 0,
+          mode: 'file',
+          url: '/download/EarningPool.apk',
+          fileSizeBytes: stat.size,
+          updatedAt: stat.mtime.toISOString(),
+        });
+        return;
+      } catch {
+        // fall through to unavailable
+      }
+    }
+    res.json({
+      available: false,
+      mode: 'none',
+      url: '/download/EarningPool.apk',
+    });
   });
 
   // Android APK download route (serves local public/download/EarningPool.apk or redirects to APK_DOWNLOAD_URL)

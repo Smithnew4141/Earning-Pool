@@ -14,6 +14,7 @@ import {
   ExternalLink,
   History,
   Link2,
+  LocateFixed,
   Lock,
   RefreshCw,
   ShieldCheck,
@@ -36,12 +37,12 @@ import {
   convertBetweenCurrencies,
   CRYPTO_NETWORKS,
   CRYPTO_TOKENS,
+  detectUserCountry,
   EWALLET_GAMING_METHODS,
   formatLocalCurrency,
   getWalletLedgerCurrencyFor,
   getWorldCurrency,
   GLOBAL_MOBILE_BANKING,
-  MOBILE_REGIONS,
   WORLD_CURRENCIES,
   type CryptoToken,
   type GlobalProviderMeta,
@@ -87,6 +88,7 @@ interface WalletViewProps {
   onRequireAuth: () => void;
   onNotify: (kind: 'ok' | 'err', msg: string) => void;
   focusSection?: 'deposit' | 'withdraw' | null;
+  selectedCountry?: string;
 }
 
 const CATEGORY_TABS: Array<{ key: PaymentCategoryKey; label: string; icon: typeof Smartphone }> = [
@@ -96,11 +98,39 @@ const CATEGORY_TABS: Array<{ key: PaymentCategoryKey; label: string; icon: typeo
   { key: 'CRYPTO', label: 'Crypto', icon: Coins },
 ];
 
-function getSortedProviders(
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  'united arab emirates': ['uae'],
+  'united kingdom': ['uk'],
+  'united states': ['usa', 'us'],
+  'european union': ['europe'],
+  'south korea': ['korea'],
+  'cote d’ivoire': ['ivory coast', 'ci'],
+  'ivory coast': ['cote d’ivoire', 'ci'],
+};
+
+function matchesCountryToken(providerCountry: string, countryName: string): boolean {
+  const target = countryName.trim().toLowerCase();
+  if (!target || target === 'global crypto') return false;
+  const accepted = new Set([target, ...(COUNTRY_ALIASES[target] || [])]);
+  const segments = providerCountry
+    .toLowerCase()
+    .split(/[\/,&()]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return segments.some((seg) => accepted.has(seg));
+}
+
+function isTrulyGlobalProvider(p: GlobalProviderMeta): boolean {
+  const c = (p.country || '').trim().toLowerCase();
+  return c === 'global' || c === 'global gaming' || c === 'worldwide';
+}
+
+function getCountryProviders(
   category: PaymentCategoryKey,
   isoCurrency: string,
-  countryName?: string,
-  strictCountryOnly = false
+  countryName: string,
+  paymentConfigs: PaymentMethodConfig[],
+  direction: 'DEPOSIT' | 'WITHDRAW'
 ): GlobalProviderMeta[] {
   const list =
     category === 'MOBILE_BANKING'
@@ -109,29 +139,65 @@ function getSortedProviders(
       ? BANK_AND_CARD_METHODS
       : EWALLET_GAMING_METHODS;
   const upper = isoCurrency.toUpperCase();
-  const cLower = (countryName || '').trim().toLowerCase();
-  const matchesCountry = (p: GlobalProviderMeta) => {
-    if (p.currencies?.includes(upper)) return true;
-    if (cLower && p.country && p.country.toLowerCase().includes(cLower)) return true;
-    return false;
-  };
-  const preferred = list.filter(matchesCountry);
-  const global = list.filter(
-    (p) => !p.currencies || p.country?.toLowerCase().includes('global')
-  );
-  if (strictCountryOnly) {
-    const dedup = new Map<string, GlobalProviderMeta>();
-    for (const p of preferred) dedup.set(p.id, p);
-    // Keep truly global rails available (cards, PayPal, Wise, etc.) only if non-mobile-banking or no local match
-    if (category !== 'MOBILE_BANKING' || dedup.size === 0) {
-      for (const p of global) {
-        if (!dedup.has(p.id)) dedup.set(p.id, p);
+  const dedup = new Map<string, GlobalProviderMeta>();
+
+  // 1. Country / currency exact matches first
+  for (const p of list) {
+    if (p.id === 'Custom Mobile') continue;
+    const countryMatch = matchesCountryToken(p.country || '', countryName);
+    const isUsSelected = countryName.trim().toLowerCase() === 'united states';
+    const curMatch =
+      Boolean(p.currencies?.includes(upper)) &&
+      // Avoid leaking foreign wallets that list USD as a secondary currency when US is selected
+      !(upper === 'USD' && isUsSelected && !countryMatch);
+    if (countryMatch || curMatch) {
+      dedup.set(p.id, p);
+    }
+  }
+
+  // 2. Include any custom admin-enabled providers explicitly configured for this currency
+  for (const cfg of paymentConfigs) {
+    if (
+      cfg.enabled &&
+      cfg.category === category &&
+      (cfg.direction === 'BOTH' || cfg.direction === direction) &&
+      cfg.currencyCode.toUpperCase() === upper &&
+      cfg.providerId &&
+      cfg.providerId !== 'DEFAULT' &&
+      !dedup.has(cfg.providerId)
+    ) {
+      dedup.set(cfg.providerId, {
+        id: cfg.providerId,
+        label: cfg.providerId,
+        country: countryName || upper,
+        region: 'Local',
+        placeholder: cfg.instructions || `${cfg.providerId} account / number`,
+        currencies: [upper],
+      });
+    }
+  }
+
+  // 3. For Bank & Card and E-Wallet, keep truly global rails (SWIFT, VISA/Mastercard, PayPal, Wise, etc.)
+  //    Never leak other countries' local methods (e.g. ACH, SEPA, BEFTN, IMPS, Pix, bKash, UPI).
+  if (category !== 'MOBILE_BANKING') {
+    for (const p of list) {
+      if (!dedup.has(p.id) && !p.currencies && isTrulyGlobalProvider(p)) {
+        dedup.set(p.id, p);
       }
     }
-    return Array.from(dedup.values());
+  } else if (dedup.size === 0) {
+    // Only if this country has zero listed mobile banking apps in the directory
+    dedup.set('Custom Mobile', {
+      id: 'Custom Mobile',
+      label: `${countryName || upper} Mobile Banking`,
+      country: countryName || upper,
+      region: 'Local',
+      placeholder: 'App name + phone/account ID',
+      currencies: [upper],
+    });
   }
-  const rest = list.filter((p) => !matchesCountry(p) && p.currencies);
-  return [...preferred, ...global, ...rest];
+
+  return Array.from(dedup.values());
 }
 
 function defaultLocalAmount(isoCode: string, isWithdraw: boolean): string {
@@ -187,6 +253,7 @@ export function WalletView({
   onRequireAuth,
   onNotify,
   focusSection = null,
+  selectedCountry = '',
 }: WalletViewProps) {
   const cur = currencyConfig.code;
   const divisor = Math.pow(10, currencyConfig.minorUnit);
@@ -224,18 +291,24 @@ export function WalletView({
     };
   }, []);
 
-  // 180+ Currency options (shared by Deposit & Withdrawal searchable pickers)
-  const currencyOptions: SearchableOption[] = useMemo(
-    () =>
-      WORLD_CURRENCIES.map((c) => ({
-        value: c.code,
-        badge: c.symbol,
-        label: `${c.code} — ${c.name}`,
-        sublabel: `${c.country} · ${c.region}`,
-        searchText: `${c.code} ${c.name} ${c.country} ${c.region} ${c.symbol}`,
-      })),
-    []
-  );
+  // Country options (deduplicated, sorted) so Deposit & Withdraw strictly match the selected country
+  const countryOptions: SearchableOption[] = useMemo(() => {
+    const seen = new Set<string>();
+    const out: SearchableOption[] = [];
+    for (const c of WORLD_CURRENCIES) {
+      if (c.region === 'Crypto') continue;
+      if (seen.has(c.country)) continue;
+      seen.add(c.country);
+      out.push({
+        value: c.country,
+        badge: c.code,
+        label: c.country,
+        sublabel: `${c.code} — ${c.name} (${c.symbol})`,
+        searchText: `${c.country} ${c.code} ${c.name} ${c.region}`,
+      });
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
+  }, []);
 
   // --- DEPOSIT STATE ---
   const [initialCountryMeta] = useState<{ country: string; isoCur: string }>(() => {
@@ -243,12 +316,23 @@ export function WalletView({
       const saved = (localStorage.getItem('ep_selected_country_v1') || '').trim();
       if (saved) {
         const match = WORLD_CURRENCIES.find((c) => c.country === saved && c.region !== 'Crypto');
-        return { country: saved, isoCur: match?.code || cur };
+        if (match) return { country: match.country, isoCur: match.code };
       }
     } catch {
       // ignore storage errors
     }
-    return { country: getWorldCurrency(cur).country || 'United States', isoCur: cur };
+    const profileCountry = (selectedCountry || '').trim();
+    if (profileCountry) {
+      const match = WORLD_CURRENCIES.find(
+        (c) => c.country.toLowerCase() === profileCountry.toLowerCase() && c.region !== 'Crypto'
+      );
+      if (match) return { country: match.country, isoCur: match.code };
+    }
+    const fallbackMeta = getWorldCurrency(cur);
+    if (fallbackMeta.region !== 'Crypto' && fallbackMeta.country) {
+      return { country: fallbackMeta.country, isoCur: fallbackMeta.code };
+    }
+    return { country: 'United States', isoCur: 'USD' };
   });
   const [depCountry, setDepCountry] = useState<string>(initialCountryMeta.country);
   const [depIsoCur, setDepIsoCur] = useState<string>(initialCountryMeta.isoCur);
@@ -264,7 +348,6 @@ export function WalletView({
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [countryMerchantsLoading, setCountryMerchantsLoading] = useState(false);
   const [depCategory, setDepCategory] = useState<PaymentCategoryKey>('MOBILE_BANKING');
-  const [depRegion, setDepRegion] = useState<string>('All');
   const [depProviderId, setDepProviderId] = useState<string>('bKash');
   const [depCryptoToken, setDepCryptoToken] = useState<CryptoToken>('USDT');
   const [depCryptoNet, setDepCryptoNet] = useState<string>('TRC20');
@@ -319,7 +402,6 @@ export function WalletView({
   // --- WITHDRAWAL STATE ---
   const [wdrIsoCur, setWdrIsoCur] = useState<string>(initialCountryMeta.isoCur);
   const [wdrCategory, setWdrCategory] = useState<PaymentCategoryKey>('MOBILE_BANKING');
-  const [wdrRegion, setWdrRegion] = useState<string>('All');
   const [wdrProviderId, setWdrProviderId] = useState<string>('bKash');
   const [wdrCryptoToken, setWdrCryptoToken] = useState<CryptoToken>('USDT');
   const [wdrCryptoNet, setWdrCryptoNet] = useState<string>('TRC20');
@@ -334,15 +416,67 @@ export function WalletView({
   useEffect(() => {
     if (prevCurRef.current === cur) return;
     prevCurRef.current = cur;
-    setDepIsoCur(cur);
+    // Do not override an explicitly selected country whose local currency maps to this ledger currency
+    try {
+      const saved = (localStorage.getItem('ep_selected_country_v1') || '').trim();
+      if (saved) {
+        const savedMatch = WORLD_CURRENCIES.find((c) => c.country === saved && c.region !== 'Crypto');
+        if (savedMatch && getWalletLedgerCurrencyFor(savedMatch.code) === cur) {
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     const meta = getWorldCurrency(cur);
     if (meta && meta.region !== 'Crypto' && meta.country) {
       setDepCountry(meta.country);
+      setDepIsoCur(meta.code);
+      setWdrIsoCur(meta.code);
+      setDepAmount(defaultLocalAmount(meta.code, false));
+      setWdrAmount(defaultLocalAmount(meta.code, true));
     }
-    setWdrIsoCur(cur);
-    setDepAmount(defaultLocalAmount(cur, false));
-    setWdrAmount(defaultLocalAmount(cur, true));
   }, [cur]);
+
+  const [depCountryDetecting, setDepCountryDetecting] = useState(false);
+
+  const runAutoDetectCountry = (force = false) => {
+    setDepCountryDetecting(true);
+    void detectUserCountry(force)
+      .then((detected) => {
+        if (!detected) {
+          if (force) onNotify('err', 'Could not detect your location right now.');
+          return;
+        }
+        setDepCountry(detected.country);
+        setDepIsoCur(detected.currencyCode);
+        setWdrIsoCur(detected.currencyCode);
+        setDepAmount(defaultLocalAmount(detected.currencyCode, false));
+        setWdrAmount(defaultLocalAmount(detected.currencyCode, true));
+        const core = currencies.find((c) => c.code === detected.currencyCode);
+        if (core) {
+          prevCurRef.current = core.code;
+          onChangeCurrency(core.code);
+        }
+        if (force) {
+          onNotify('ok', `Location detected: ${detected.country} (${detected.currencyCode}).`);
+        }
+      })
+      .finally(() => {
+        setDepCountryDetecting(false);
+      });
+  };
+
+  useEffect(() => {
+    try {
+      const isManual = localStorage.getItem('ep_country_manual_v1') === '1';
+      if (isManual) return;
+    } catch {
+      // ignore storage errors
+    }
+    runAutoDetectCountry(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const onCountryChange = (e: Event) => {
@@ -394,14 +528,14 @@ export function WalletView({
     };
   }, [depCountry]);
 
-  // STRICT country filtering on Deposit payment methods; Withdrawal also favors country/currency
+  // STRICT country filtering on BOTH Deposit and Withdraw payment methods
   const depProviders = useMemo(
-    () => getSortedProviders(depCategory, depIsoCur, depCountry, true),
-    [depCategory, depIsoCur, depCountry]
+    () => getCountryProviders(depCategory, depIsoCur, depCountry, paymentConfigs, 'DEPOSIT'),
+    [depCategory, depIsoCur, depCountry, paymentConfigs]
   );
   const wdrProviders = useMemo(
-    () => getSortedProviders(wdrCategory, wdrIsoCur, depCountry, true),
-    [wdrCategory, wdrIsoCur, depCountry]
+    () => getCountryProviders(wdrCategory, wdrIsoCur, depCountry, paymentConfigs, 'WITHDRAW'),
+    [wdrCategory, wdrIsoCur, depCountry, paymentConfigs]
   );
 
   useEffect(() => {
@@ -425,10 +559,10 @@ export function WalletView({
         value: p.id,
         label: p.label,
         sublabel: p.country,
-        badge: p.region.slice(0, 3).toUpperCase(),
+        badge: depIsoCur,
         searchText: `${p.label} ${p.country} ${p.region} ${(p.currencies || []).join(' ')}`,
       })),
-    [depProviders]
+    [depProviders, depIsoCur]
   );
 
   const wdrProviderOptions: SearchableOption[] = useMemo(
@@ -437,23 +571,11 @@ export function WalletView({
         value: p.id,
         label: p.label,
         sublabel: p.country,
-        badge: p.region.slice(0, 3).toUpperCase(),
+        badge: wdrIsoCur,
         searchText: `${p.label} ${p.country} ${p.region} ${(p.currencies || []).join(' ')}`,
       })),
-    [wdrProviders]
+    [wdrProviders, wdrIsoCur]
   );
-
-  const depProviderRegionMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of depProviders) m.set(p.id, p.region);
-    return m;
-  }, [depProviders]);
-
-  const wdrProviderRegionMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of wdrProviders) m.set(p.id, p.region);
-    return m;
-  }, [wdrProviders]);
 
   const effectiveDepProviderKey = depCategory === 'CRYPTO' ? `${depCryptoToken}-${depCryptoNet}` : depProviderId;
   const effectiveWdrProviderKey = wdrCategory === 'CRYPTO' ? `${wdrCryptoToken}-${wdrCryptoNet}` : wdrProviderId;
@@ -616,14 +738,22 @@ export function WalletView({
   const bonusMinor = wallet?.lockedRefBonusMinor ?? 0;
   const totalBalanceMinor = availableMinor + escrowMinor + bonusMinor;
 
-  const savedDepositMethods = useMemo(
-    () => savedMethods.filter((m) => m.direction === 'DEPOSIT' || m.direction === 'BOTH'),
-    [savedMethods]
-  );
-  const savedWithdrawMethods = useMemo(
-    () => savedMethods.filter((m) => m.direction === 'WITHDRAW' || m.direction === 'BOTH'),
-    [savedMethods]
-  );
+  const savedDepositMethods = useMemo(() => {
+    const upper = depIsoCur.toUpperCase();
+    return savedMethods.filter((m) => {
+      if (m.direction !== 'DEPOSIT' && m.direction !== 'BOTH') return false;
+      if (m.category === 'CRYPTO') return depCategory === 'CRYPTO';
+      return m.currencyCode.toUpperCase() === upper;
+    });
+  }, [savedMethods, depIsoCur, depCategory]);
+  const savedWithdrawMethods = useMemo(() => {
+    const upper = wdrIsoCur.toUpperCase();
+    return savedMethods.filter((m) => {
+      if (m.direction !== 'WITHDRAW' && m.direction !== 'BOTH') return false;
+      if (m.category === 'CRYPTO') return wdrCategory === 'CRYPTO';
+      return m.currencyCode.toUpperCase() === upper;
+    });
+  }, [savedMethods, wdrIsoCur, wdrCategory]);
 
   const depCryptoNetOptions = useMemo(
     () => CRYPTO_NETWORKS.filter((n) => n.tokens.includes(depCryptoToken)),
@@ -724,17 +854,26 @@ export function WalletView({
     }
   };
 
-  const handleSelectGlobalCurrency = (isoCode: string) => {
-    setDepIsoCur(isoCode);
-    const meta = getWorldCurrency(isoCode);
-    if (meta && meta.region !== 'Crypto' && meta.country) {
-      persistCountrySelection(meta.country);
+  const handleSelectCountry = (countryName: string) => {
+    const match = WORLD_CURRENCIES.find((c) => c.country === countryName && c.region !== 'Crypto');
+    try {
+      localStorage.setItem('ep_country_manual_v1', '1');
+    } catch {
+      // ignore storage errors
     }
-    setWdrIsoCur(isoCode);
-    setDepAmount(defaultLocalAmount(isoCode, false));
-    setWdrAmount(defaultLocalAmount(isoCode, true));
-    const core = currencies.find((c) => c.code === isoCode);
-    if (core) onChangeCurrency(core.code);
+    persistCountrySelection(countryName);
+    if (match) {
+      setDepIsoCur(match.code);
+      setWdrIsoCur(match.code);
+      setDepAmount(defaultLocalAmount(match.code, false));
+      setWdrAmount(defaultLocalAmount(match.code, true));
+      const core = currencies.find((c) => c.code === match.code);
+      if (core) {
+        prevCurRef.current = core.code;
+        onChangeCurrency(core.code);
+      }
+      onNotify('ok', `Country set to ${countryName} (${match.code}).`);
+    }
   };
 
   const handleSaveMethod = async (direction: 'DEPOSIT' | 'WITHDRAW') => {
@@ -770,7 +909,6 @@ export function WalletView({
 
   const applySavedMethod = (m: SavedUserPaymentMethod, target: 'DEPOSIT' | 'WITHDRAW') => {
     if (target === 'DEPOSIT') {
-      setDepIsoCur(m.currencyCode);
       setDepCategory(m.category);
       if (m.category === 'CRYPTO') {
         if (m.cryptoToken && (CRYPTO_TOKENS as readonly string[]).includes(m.cryptoToken)) {
@@ -782,7 +920,6 @@ export function WalletView({
       }
       setDepUserRef(m.accountRef);
     } else {
-      setWdrIsoCur(m.currencyCode);
       setWdrCategory(m.category);
       if (m.category === 'CRYPTO') {
         if (m.cryptoToken && (CRYPTO_TOKENS as readonly string[]).includes(m.cryptoToken)) {
@@ -1182,7 +1319,7 @@ export function WalletView({
 
   return (
     <div className="space-y-2 sm:space-y-2.5">
-      {/* Slim Top Navigation + Currency Picker */}
+      {/* Slim Top Navigation + Country Picker & Locked Country Currency */}
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -1192,18 +1329,38 @@ export function WalletView({
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back</span>
         </button>
-        <div className="w-[128px] sm:w-[156px] shrink-0">
-          <SearchableSelect
-            value={depIsoCur}
-            options={currencyOptions}
-            onChange={handleSelectGlobalCurrency}
-            ariaLabel="Select currency"
-            dropdownTitle={`${WORLD_CURRENCIES.length} World Currencies`}
-            searchPlaceholder="Currency..."
-            align="right"
-            noTranslateButton
-            buttonClassName="w-full min-h-[34px] px-2.5 py-1 text-[11px] font-extrabold bg-[#0F1014] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1 cursor-pointer shadow"
-          />
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => runAutoDetectCountry(true)}
+            disabled={depCountryDetecting}
+            title="Detect my location automatically"
+            aria-label="Detect my location automatically"
+            className="min-h-[34px] min-w-[34px] px-2 rounded-xl bg-[#0F1014] border border-[#C5912C]/55 hover:border-emerald-400 text-[#FDE08D] hover:text-emerald-300 flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0 shadow"
+          >
+            <LocateFixed className={`w-3.5 h-3.5 ${depCountryDetecting ? 'animate-pulse text-emerald-400' : ''}`} />
+          </button>
+          <div className="w-[132px] sm:w-[180px] shrink-0">
+            <SearchableSelect
+              value={depCountry}
+              options={countryOptions}
+              onChange={handleSelectCountry}
+              ariaLabel="Select country"
+              dropdownTitle="Select Country"
+              searchPlaceholder="Search country..."
+              align="right"
+              noTranslateButton
+              buttonClassName="w-full min-h-[34px] px-2.5 py-1 text-[11px] font-extrabold bg-[#0F1014] border border-[#C5912C]/65 hover:border-[#EAB308] text-[#FDE08D] rounded-xl flex items-center justify-between gap-1 cursor-pointer shadow"
+            />
+          </div>
+          <div
+            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-[11px] font-mono font-extrabold text-emerald-300 flex items-center gap-1 shrink-0 notranslate"
+            translate="no"
+            title={`${depCountry} currency: ${depWorldMeta.name}`}
+          >
+            <span>{depWorldMeta.symbol}</span>
+            <span>{depIsoCur}</span>
+          </div>
         </div>
       </div>
 
@@ -1344,7 +1501,19 @@ export function WalletView({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[11px] text-slate-400 truncate">
-                <span className="text-[#FDE08D] font-semibold">{depIsoCur}</span> · Min {formatMinor(targetDepWalletCfg.minDepositMinor, targetDepWalletCur)}
+                <span className="text-white font-semibold">{depCountry}</span> ·{' '}
+                <span className="text-[#FDE08D] font-semibold">{depWorldMeta.symbol} {depIsoCur}</span> · Min{' '}
+                <span className="notranslate" translate="no">
+                  {formatLocalCurrency(
+                    convertBetweenCurrencies(
+                      targetDepWalletCfg.minDepositMinor / targetDepDivisor,
+                      targetDepWalletCur,
+                      depIsoCur,
+                      rates
+                    ),
+                    depIsoCur
+                  )}
+                </span>
               </p>
             </div>
             <span className="text-[10px] font-mono text-emerald-400 shrink-0">
@@ -1455,10 +1624,10 @@ export function WalletView({
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">
                 {depCategory === 'MOBILE_BANKING'
-                  ? `Search Mobile Banking (${GLOBAL_MOBILE_BANKING.length}+ global apps)`
+                  ? `${depCountry} Mobile Banking (${depIsoCur})`
                   : depCategory === 'BANK_AND_CARD'
-                  ? 'Bank Transfer / Card Method'
-                  : 'E-Wallet / Global Payment Method'}
+                  ? `${depCountry} Bank Transfer / Card (${depIsoCur})`
+                  : `${depCountry} E-Wallet (${depIsoCur})`}
               </label>
               <SearchableSelect
                 value={depProviderId}
@@ -1466,20 +1635,12 @@ export function WalletView({
                 onChange={setDepProviderId}
                 dropdownTitle={
                   depCategory === 'MOBILE_BANKING'
-                    ? 'Global Mobile Banking Directory'
+                    ? `${depCountry} Mobile Banking (${depIsoCur})`
                     : depCategory === 'BANK_AND_CARD'
-                    ? 'Bank Transfers & Cards'
-                    : 'E-Wallets & Gaming Rails'
+                    ? `${depCountry} Bank & Card (${depIsoCur})`
+                    : `${depCountry} E-Wallets (${depIsoCur})`
                 }
-                searchPlaceholder="Search name or country (e.g. bKash, Alipay, SBP, UPI, Pix)..."
-                filterTabs={depCategory === 'MOBILE_BANKING' ? MOBILE_REGIONS : undefined}
-                activeFilterTab={depCategory === 'MOBILE_BANKING' ? depRegion : undefined}
-                onChangeFilterTab={depCategory === 'MOBILE_BANKING' ? setDepRegion : undefined}
-                getOptionTab={
-                  depCategory === 'MOBILE_BANKING'
-                    ? (o) => depProviderRegionMap.get(o.value)
-                    : undefined
-                }
+                searchPlaceholder={`Search ${depCountry} methods...`}
               />
             </div>
           )}
@@ -1858,7 +2019,9 @@ export function WalletView({
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] text-slate-400 truncate">
-              Avail <span className="text-emerald-300 font-bold">{formatMinor(availableMinor, cur)}</span> · Worldwide payout rails
+              Avail <span className="text-emerald-300 font-bold">{formatMinor(availableMinor, cur)}</span> ·{' '}
+              <span className="text-white font-semibold">{depCountry}</span> ·{' '}
+              <span className="text-[#FDE08D] font-semibold">{wdrWorldMeta.symbol} {wdrIsoCur}</span>
             </p>
           </div>
 
@@ -1951,10 +2114,10 @@ export function WalletView({
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">
                 {wdrCategory === 'MOBILE_BANKING'
-                  ? `Search Mobile Banking (${GLOBAL_MOBILE_BANKING.length}+ global apps)`
+                  ? `${depCountry} Mobile Banking (${wdrIsoCur})`
                   : wdrCategory === 'BANK_AND_CARD'
-                  ? 'Bank Transfer / Card Method'
-                  : 'E-Wallet / Global Payment Method'}
+                  ? `${depCountry} Bank Transfer / Card (${wdrIsoCur})`
+                  : `${depCountry} E-Wallet (${wdrIsoCur})`}
               </label>
               <SearchableSelect
                 value={wdrProviderId}
@@ -1962,20 +2125,12 @@ export function WalletView({
                 onChange={setWdrProviderId}
                 dropdownTitle={
                   wdrCategory === 'MOBILE_BANKING'
-                    ? 'Global Mobile Banking Directory'
+                    ? `${depCountry} Mobile Banking (${wdrIsoCur})`
                     : wdrCategory === 'BANK_AND_CARD'
-                    ? 'Bank Transfers & Cards'
-                    : 'E-Wallets & Gaming Rails'
+                    ? `${depCountry} Bank & Card (${wdrIsoCur})`
+                    : `${depCountry} E-Wallets (${wdrIsoCur})`
                 }
-                searchPlaceholder="Search name or country..."
-                filterTabs={wdrCategory === 'MOBILE_BANKING' ? MOBILE_REGIONS : undefined}
-                activeFilterTab={wdrCategory === 'MOBILE_BANKING' ? wdrRegion : undefined}
-                onChangeFilterTab={wdrCategory === 'MOBILE_BANKING' ? setWdrRegion : undefined}
-                getOptionTab={
-                  wdrCategory === 'MOBILE_BANKING'
-                    ? (o) => wdrProviderRegionMap.get(o.value)
-                    : undefined
-                }
+                searchPlaceholder={`Search ${depCountry} methods...`}
               />
             </div>
           )}

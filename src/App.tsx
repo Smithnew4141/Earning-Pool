@@ -17,6 +17,7 @@ import {
   sfxClick,
   stopBackgroundAmbience,
   toggleSoundMute,
+  setActiveAudioUser,
   unlockAndStartAudio,
 } from './lib/audio';
 import type { AuthModalTab, EmailOtpSession } from './components/AuthModal';
@@ -57,7 +58,13 @@ import {
   formatMinor,
 } from './lib/config';
 import { auth, db, googleProvider } from './lib/firebase';
-import { preloadGoogleTranslate, syncActiveLanguageForNewView } from './lib/languages';
+import { detectUserCountry } from './lib/globalPayments';
+import {
+  preloadGoogleTranslate,
+  setActiveLanguageUser,
+  syncActiveLanguageForNewView,
+} from './lib/languages';
+import { startRealtimeSync } from './lib/realtimeSync';
 import {
   fetchServerTimeOffsetMs,
   submitAndVerifyDeposit,
@@ -235,6 +242,21 @@ function PlatformShell() {
     return () => clearTimeout(id);
   }, [notice]);
 
+  // Automatically detect user's country & local currency on first visit (unless manually overridden)
+  useEffect(() => {
+    let active = true;
+    void detectUserCountry(false).then((detected) => {
+      if (!active || !detected || detected.source === 'saved') return;
+      const code = detected.currencyCode.toUpperCase();
+      if (CURRENCY_ORDER.includes(code as CurrencyCode)) {
+        setCurrency(code as CurrencyCode);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     const syncFromLocation = () => {
       const route = parseAppRoute();
@@ -371,11 +393,23 @@ function PlatformShell() {
   useEffect(() => {
     preloadGoogleTranslate();
     void fetchGlobalAudioConfig();
+    const stopRealtime = startRealtimeSync({
+      onServerTimeOffset: setServerTimeOffsetMs,
+    });
+    return () => {
+      stopRealtime();
+    };
   }, []);
 
   useEffect(() => {
     syncActiveLanguageForNewView();
   }, [userTab, mode]);
+
+  const activeUserUid = profile?.uid || emailSession?.user?.uid || null;
+  useEffect(() => {
+    setActiveLanguageUser(activeUserUid);
+    setActiveAudioUser(activeUserUid);
+  }, [activeUserUid]);
 
   useEffect(() => {
     const onBeforeLangReload = () => {
@@ -1387,6 +1421,7 @@ function PlatformShell() {
                 onRequireAuth={handleRequireAuth}
                 onNotify={notify}
                 focusSection={walletFocus}
+                selectedCountry={privateInfo?.country}
               />
             )}
 

@@ -113,7 +113,7 @@ export function AnimatedGirlHost({
   return (
     <div
       data-tutorial="host"
-      className="absolute top-[2px] sm:top-[6px] left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 sm:gap-1.5 px-2 pt-0.5 pointer-events-none select-none"
+      className="ep-host-anchor absolute bottom-[80.8%] sm:bottom-[80%] left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-0.5 sm:gap-1 px-2 pointer-events-none select-none"
       aria-live="polite"
     >
       {/* Subtle warm radial dealer booth halo */}
@@ -138,7 +138,7 @@ export function AnimatedGirlHost({
 
       {/* Portrait frame arched neatly above the walnut top rail with clean inner gap */}
       <div
-        className={`ep-host-wrap relative w-[64px] h-[68px] sm:w-[86px] sm:h-[92px] md:w-[98px] md:h-[104px] p-[2px] rounded-t-full rounded-b-xl overflow-hidden border-2 transition-colors duration-200 ${animClass}`}
+        className={`ep-host-wrap relative w-[52px] h-[54px] sm:w-[74px] sm:h-[78px] md:w-[86px] md:h-[90px] p-[2px] rounded-t-full rounded-b-xl overflow-hidden border-2 transition-colors duration-200 ${animClass}`}
         style={{
           borderColor:
             hostState === 'sending_money'
@@ -882,7 +882,7 @@ interface SpinnableLockBallProps {
   onLockNumber: () => void;
 }
 
-const BALL_POS_STORAGE_KEY = 'ep_spinnable_ball_pos_v2';
+const BALL_POS_STORAGE_KEY = 'ep_spinnable_ball_pos_v3';
 
 function computeSpinBallMetrics(): { ringSize: number; ballSize: number; padX: number; padTop: number; padBot: number } {
   if (typeof window === 'undefined') {
@@ -941,8 +941,8 @@ export function SpinnableLockBall({
       // ignore storage errors
     }
     return {
-      x: Math.round(w * 0.5),
-      y: Math.round(Math.max(m.padTop, h - (h <= 540 ? 94 : w < 640 ? 152 : 124))),
+      x: Math.round(Math.max(m.padX, w - m.padX - (w >= 1024 ? 22 : 10))),
+      y: Math.round(Math.max(m.padTop, h - (h <= 540 ? 92 : w < 640 ? 156 : 112))),
     };
   });
 

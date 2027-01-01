@@ -32,10 +32,12 @@ import {
   getGlobalAudioConfig,
   getUserAudioPrefs,
   previewAudioSlot,
+  previewVoiceAnnouncement,
   resetUserAudioPrefs,
   stopPreviewAudio,
   updateUserAudioPrefs,
   updateUserSlotPref,
+  updateUserVoiceForLanguage,
   type UserAudioPrefs,
 } from '../lib/audio';
 import { SearchableSelect, type SearchableOption } from './SearchableSelect';
@@ -50,9 +52,15 @@ import { formatMinor, isHighUnitCurrency } from '../lib/config';
 import { getWorldCurrency, WORLD_CURRENCIES } from '../lib/globalPayments';
 import {
   applySiteLanguage,
+  getLanguageLabel,
   getSavedSiteLanguage,
   GOOGLE_TRANSLATE_LANGUAGES,
 } from '../lib/languages';
+import {
+  ensureSpeechVoicesWarmed,
+  getVoicesForLanguage,
+  normalizeAnnouncementLang,
+} from '../lib/voiceAnnouncement';
 import {
   creditReferralBonusLockDemo,
   unlockReferralBonusIfEligible,
@@ -63,6 +71,8 @@ import {
   fetchPlatformPolicies,
   fetchReferralChain,
   fetchReferralRates,
+  POLICIES_UPDATED_EVENT,
+  REFERRAL_RATES_UPDATED_EVENT,
 } from '../lib/platformApi';
 import {
   ALL_ADMIN_PERMISSIONS,
@@ -476,8 +486,10 @@ export function ProfileView({
   const [showMoreAudio, setShowMoreAudio] = useState(false);
   const [showMusicModal, setShowMusicModal] = useState(false);
   const [previewingSlot, setPreviewingSlot] = useState<AudioSlotKey | null>(null);
+  const [voiceTick, setVoiceTick] = useState(0);
 
   useEffect(() => {
+    ensureSpeechVoicesWarmed();
     const onAudioCfg = (e: Event) => {
       setGlobalAudioCfg((e as CustomEvent<AudioGlobalConfig | null>).detail);
     };
@@ -485,14 +497,29 @@ export function ProfileView({
       const next = (e as CustomEvent<UserAudioPrefs>).detail;
       if (next) setAudioPrefs(next);
     };
+    const onVoicesChanged = () => {
+      setVoiceTick((v) => v + 1);
+    };
     window.addEventListener('ep-audio-config-updated', onAudioCfg);
     window.addEventListener('ep-audio-prefs-updated', onAudioPrefs);
+    window.addEventListener('ep-speech-voices-changed', onVoicesChanged);
     return () => {
       window.removeEventListener('ep-audio-config-updated', onAudioCfg);
       window.removeEventListener('ep-audio-prefs-updated', onAudioPrefs);
+      window.removeEventListener('ep-speech-voices-changed', onVoicesChanged);
       stopPreviewAudio();
     };
   }, []);
+
+  const normAnnouncementLang = useMemo(
+    () => normalizeAnnouncementLang(selectedLang),
+    [selectedLang]
+  );
+  const matchingVoices = useMemo(
+    () => getVoicesForLanguage(selectedLang),
+    [selectedLang, voiceTick]
+  );
+  const activeVoiceURI = audioPrefs.voiceByLang?.[normAnnouncementLang] || '';
 
   const [savedCountry, setSavedCountry] = useState<string>(() => {
     try {
@@ -546,8 +573,8 @@ export function ProfileView({
         onNotify(
           'ok',
           code === 'en'
-            ? 'Language reset to English.'
-            : `Site language switched to ${found ? `${found.name} (${found.nativeName})` : code}.`
+            ? 'Language & announcement voice reset to English.'
+            : `Site language & announcement voice switched to ${found ? `${found.name} (${found.nativeName})` : code}.`
         );
       } else {
         onNotify(
@@ -581,6 +608,44 @@ export function ProfileView({
   const apkDownloadUrl = getApkDownloadUrl();
   const referralUrl = getReferralWebUrl(activeReferralCode);
   const referralApkUrl = activeReferralCode ? getApkDownloadUrl(activeReferralCode) : '';
+  const [apkBusy, setApkBusy] = useState(false);
+
+  const handleApkDownload = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    targetUrl: string
+  ) => {
+    e.preventDefault();
+    if (apkBusy) return;
+    setApkBusy(true);
+    try {
+      const statusRes = await fetch('/api/apk/status', { cache: 'no-store' });
+      if (statusRes.ok) {
+        const status = (await statusRes.json()) as {
+          available?: boolean;
+          mode?: 'url' | 'file' | 'none';
+          url?: string;
+        };
+        if (!status.available) {
+          onNotify(
+            'err',
+            'Android APK is not uploaded on this server yet. Build it from GitHub Actions and upload EarningPool.apk to public/download/ or set APK_DOWNLOAD_URL.'
+          );
+          return;
+        }
+      }
+      const a = document.createElement('a');
+      a.href = targetUrl;
+      a.setAttribute('download', 'EarningPool.apk');
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      onNotify('err', 'Could not reach the server to check APK download status. Please try again.');
+    } finally {
+      setApkBusy(false);
+    }
+  };
   const referralInviteText = buildReferralInviteMessage(activeReferralCode);
   const referralDisplayText =
     referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
@@ -605,6 +670,7 @@ export function ProfileView({
   const handleSelectCountry = (countryName: string) => {
     setSavedCountry(countryName);
     try {
+      localStorage.setItem('ep_country_manual_v1', '1');
       localStorage.setItem('ep_selected_country_v1', countryName);
       window.dispatchEvent(new CustomEvent('ep-country-change', { detail: countryName }));
     } catch {
@@ -689,8 +755,20 @@ export function ProfileView({
       if (chain?.myNode?.parentCode) setDirectParentCode(chain.myNode.parentCode);
       if (chain?.myNode?.referralCode) setMlmReferralCode(chain.myNode.referralCode);
     });
+    const onPoliciesUpdated = (e: Event) => {
+      const next = (e as CustomEvent<PlatformPoliciesConfig>).detail;
+      if (next) setPolicies(next);
+    };
+    const onRatesUpdated = (e: Event) => {
+      const next = (e as CustomEvent<ReferralTierRates>).detail;
+      if (next) setRefRates(next);
+    };
+    window.addEventListener(POLICIES_UPDATED_EVENT, onPoliciesUpdated);
+    window.addEventListener(REFERRAL_RATES_UPDATED_EVENT, onRatesUpdated);
     return () => {
       active = false;
+      window.removeEventListener(POLICIES_UPDATED_EVENT, onPoliciesUpdated);
+      window.removeEventListener(REFERRAL_RATES_UPDATED_EVENT, onRatesUpdated);
     };
   }, [profile?.uid, profile?.referralCode, emailSessionUser?.uid, emailSessionToken]);
 
@@ -776,11 +854,12 @@ export function ProfileView({
           <a
             href={apkDownloadUrl}
             download="EarningPool.apk"
+            onClick={(e) => void handleApkDownload(e, apkDownloadUrl)}
             className="min-h-[32px] sm:min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-950/75 hover:bg-emerald-900/80 border border-emerald-500/50 hover:border-emerald-400 text-[11px] font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow whitespace-nowrap"
             title="Download Earning Pool Android APK"
           >
             <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Download APK</span>
+            <span>{apkBusy ? 'Checking...' : 'Download APK'}</span>
           </a>
 
           <div className="min-w-0">
@@ -1004,7 +1083,8 @@ export function ProfileView({
           <a
             href={referralApkUrl || apkDownloadUrl}
             download="EarningPool.apk"
-            className="absolute right-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-500/50 text-[10px] font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+            onClick={(e) => void handleApkDownload(e, referralApkUrl || apkDownloadUrl)}
+            className="absolute right-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-500/50 text-[10px] font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             title="Download Earning Pool APK"
           >
             <Download className="w-3 h-3 text-emerald-400" />
@@ -1290,6 +1370,81 @@ export function ProfileView({
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Per-User Language-Synced Voice Announcement Card */}
+            <div className="rounded-xl bg-[#07060A]/85 border border-sky-500/35 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="text-xs font-bold text-white truncate">
+                    Voice Announcement
+                  </span>
+                  <span
+                    className="text-[10px] font-semibold text-sky-300 bg-sky-950/70 border border-sky-500/35 px-1.5 py-[1px] rounded truncate max-w-[130px] notranslate"
+                    translate="no"
+                    title={getLanguageLabel(selectedLang)}
+                  >
+                    {getLanguageLabel(selectedLang)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => previewVoiceAnnouncement(selectedLang, currency)}
+                    aria-label="Test voice announcement"
+                    title="Test voice announcement in your selected language"
+                    className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center justify-center cursor-pointer"
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = updateUserAudioPrefs({
+                        voiceAnnouncementEnabled: audioPrefs.voiceAnnouncementEnabled === false,
+                      });
+                      setAudioPrefs(next);
+                    }}
+                    className={`px-1.5 py-[1px] rounded text-[9.5px] font-bold border cursor-pointer ${
+                      audioPrefs.voiceAnnouncementEnabled !== false
+                        ? 'bg-sky-950/80 border-sky-500/60 text-sky-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {audioPrefs.voiceAnnouncementEnabled !== false ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeVoiceURI}
+                  onChange={(e) => {
+                    const next = updateUserVoiceForLanguage(selectedLang, e.target.value);
+                    setAudioPrefs(next);
+                  }}
+                  aria-label="Announcement voice"
+                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#0B1117] border border-slate-700 text-[11px] font-medium text-slate-100 px-2 focus:outline-none focus:border-sky-400 cursor-pointer notranslate"
+                  translate="no"
+                >
+                  <option value="">
+                    {matchingVoices.length > 0
+                      ? `Auto (${matchingVoices[0].name})`
+                      : `Auto (${normAnnouncementLang.toUpperCase()} Default)`}
+                  </option>
+                  {matchingVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {matchingVoices.length === 0 && (
+                <p className="text-[10px] text-amber-300/90 leading-snug">
+                  No local {getLanguageLabel(selectedLang)} voice detected on this device; browser default speech routing will be used.
+                </p>
+              )}
             </div>
 
             <button

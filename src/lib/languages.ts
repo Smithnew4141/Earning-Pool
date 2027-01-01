@@ -258,6 +258,12 @@ export const GOOGLE_TRANSLATE_LANGUAGES: LanguageOption[] = [
 ];
 
 const LANG_STORAGE_KEY = 'ep_site_language';
+const USER_LANG_KEY_PREFIX = 'ep_site_language:user:';
+let activeLanguageUid: string | null = null;
+
+function getUserLangStorageKey(uid: string): string {
+  return `${USER_LANG_KEY_PREFIX}${uid}`;
+}
 
 declare global {
   interface Window {
@@ -275,10 +281,54 @@ declare global {
 
 export function getSavedSiteLanguage(): string {
   try {
+    if (activeLanguageUid) {
+      const userLang = localStorage.getItem(getUserLangStorageKey(activeLanguageUid));
+      if (userLang) return userLang;
+    }
     return localStorage.getItem(LANG_STORAGE_KEY) || 'en';
   } catch {
     return 'en';
   }
+}
+
+export function getLanguageLabel(langCode: string): string {
+  const clean = (langCode || 'en').trim();
+  const found = GOOGLE_TRANSLATE_LANGUAGES.find(
+    (l) => l.code.toLowerCase() === clean.toLowerCase()
+  );
+  if (found) return `${found.name} (${found.nativeName})`;
+  return clean.toUpperCase();
+}
+
+export function setActiveLanguageUser(uid: string | null): string {
+  const cleanUid = (uid || '').trim() || null;
+  activeLanguageUid = cleanUid;
+  try {
+    if (cleanUid) {
+      const userLang = localStorage.getItem(getUserLangStorageKey(cleanUid));
+      if (userLang) {
+        const currentGlobal = localStorage.getItem(LANG_STORAGE_KEY) || 'en';
+        if (userLang !== currentGlobal) {
+          void applySiteLanguage(userLang);
+        } else {
+          document.documentElement.lang = userLang;
+          document.documentElement.dir = RTL_LANGS.has(userLang) ? 'rtl' : 'ltr';
+          notifyLanguageListeners(userLang);
+        }
+        return userLang;
+      }
+      // Keep the user's current active language and bind it to this user account
+      const current = localStorage.getItem(LANG_STORAGE_KEY) || 'en';
+      localStorage.setItem(getUserLangStorageKey(cleanUid), current);
+      notifyLanguageListeners(current);
+      return current;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const fallback = getSavedSiteLanguage();
+  notifyLanguageListeners(fallback);
+  return fallback;
 }
 
 const RTL_LANGS = new Set([
@@ -565,6 +615,9 @@ export async function applySiteLanguage(langCode: string): Promise<boolean> {
   const clean = (langCode || 'en').replace(/[^a-zA-Z0-9-]/g, '') || 'en';
   try {
     localStorage.setItem(LANG_STORAGE_KEY, clean);
+    if (activeLanguageUid) {
+      localStorage.setItem(getUserLangStorageKey(activeLanguageUid), clean);
+    }
   } catch {
     // ignore storage failures
   }

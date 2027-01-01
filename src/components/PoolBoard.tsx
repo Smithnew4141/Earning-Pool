@@ -355,6 +355,7 @@ export function PoolBoard({
 
   // Live practical first-time user walkthrough state (zero dimmed popup — runs directly on the real board)
   const [tutStep, setTutStep] = useState<TutorialStepId>('welcome');
+  const [tutAddPoolDone, setTutAddPoolDone] = useState<boolean>(false);
   const [tutSlabDone, setTutSlabDone] = useState<boolean>(false);
   const [tutJoined, setTutJoined] = useState<boolean>(false);
   const [tutSpunBall, setTutSpunBall] = useState<boolean>(false);
@@ -612,13 +613,15 @@ export function PoolBoard({
       const tClapsAndFanfare = setTimeout(() => {
         sfxApplause(2.6);
         const myWinner = info.winners.find((w) => w.isMe);
-        const spokenAmt = formatSpokenAmount(myWinner ? myWinner.payoutMinor : info.payoutMinor, currency);
+        const payoutMinorVal = myWinner ? myWinner.payoutMinor : info.payoutMinor;
+        const spokenAmt = formatSpokenAmount(payoutMinorVal, currency);
         const spokenNames = info.winners.map((w) => (w.isMe ? displayName || w.name : w.name));
         sfxAnnouncement(
           myWinner ? displayName || myWinner.name : info.winners[0]?.name || info.name,
           Boolean(myWinner),
           spokenAmt,
-          spokenNames
+          spokenNames,
+          { minor: payoutMinorVal, currency }
         );
         if (info.isMe) sfxWin();
         else sfxSettle();
@@ -1741,7 +1744,7 @@ export function PoolBoard({
     activeRoom &&
       activeRoom.status !== 'SETTLED' &&
       activeRoom.status !== 'CANCELLED_REFUND' &&
-      !(tutorialActive && (tutStep === 'welcome' || tutStep === 'slab' || tutStep === 'join')) &&
+      !(tutorialActive && (tutStep === 'welcome' || tutStep === 'add_pool' || tutStep === 'slab' || tutStep === 'join')) &&
       (activeRoom.status === 'LOCKED_20S' || (!hasPlayableRealFunds && activeRoom.seatCount > 0) || isSeated || (tutorialActive && tutStep === 'spin'))
   );
   const roundDealKey = activeRoom
@@ -1825,7 +1828,22 @@ export function PoolBoard({
   // Reset practical walkthrough state & prepare a fresh practice board whenever tutorial activates
   useEffect(() => {
     if (!tutorialActive) return;
-    setTutStep('welcome');
+    let resumeStep: string | null = null;
+    try {
+      resumeStep = window.sessionStorage.getItem('ep_tut_resume_step');
+      if (resumeStep) {
+        window.sessionStorage.removeItem('ep_tut_resume_step');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (resumeStep === 'slab') {
+      setTutStep('slab');
+      setTutAddPoolDone(true);
+    } else {
+      setTutStep('welcome');
+      setTutAddPoolDone(Boolean(hasRealDeposit));
+    }
     setTutSlabDone(false);
     setTutJoined(false);
     setTutSpunBall(false);
@@ -1885,6 +1903,11 @@ export function PoolBoard({
   };
 
   const handleTutorialFinish = () => {
+    try {
+      window.sessionStorage.removeItem('ep_tut_resume_step');
+    } catch {
+      // ignore storage errors
+    }
     setShowTablePicker(null);
     setShowAddToPoolModal(false);
     clearPayoutSequence();
@@ -1900,6 +1923,10 @@ export function PoolBoard({
   const handleTutorialNext = () => {
     setShowTablePicker(null);
     if (tutStep === 'welcome') {
+      setTutStep('add_pool');
+      return;
+    }
+    if (tutStep === 'add_pool') {
       setTutStep('slab');
       return;
     }
@@ -2031,7 +2058,7 @@ export function PoolBoard({
       {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — DOMINATES VIEWPORT ABOVE COMPACT DOCK */}
       <div
         data-tutorial="table"
-        className={`relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto ${
+        className={`ep-board-stage relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto ${
           boardShakeActive ? 'ep-board-shake' : ''
         }`}
       >
@@ -2248,7 +2275,7 @@ export function PoolBoard({
         {/* TOP-CENTER TOTAL POT PLACARD — LUXURY BRASS & ENAMEL CASINO PLAQUE */}
         <div
           data-tutorial="pot"
-          className="absolute top-[20.5%] sm:top-[21.5%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none"
+          className="ep-pot-anchor absolute top-[26.5%] sm:top-[26%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none"
         >
           <div className="ep-plaque-gold ep-pot-badge px-3 sm:px-4.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1.5 sm:gap-2">
             <PotCoinStackIcon />
@@ -2505,7 +2532,7 @@ export function PoolBoard({
       </div>
 
       {/* SLEEK RESPONSIVE CONTROL DOCK — SINGLE ROW IN LANDSCAPE, COMPACT 2 ROWS IN PORTRAIT */}
-      <div className="relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-2 pt-1 pb-1">
+      <div className="ep-dock-wrap relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-2 pt-1 pb-1">
         {/* Table / Slab Selector Popover */}
         {showTablePicker && (
           <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(92vw,370px)] max-h-[220px] overflow-y-auto bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/80 rounded-2xl p-3 shadow-2xl space-y-2">
@@ -2584,11 +2611,23 @@ export function PoolBoard({
 
         <div className="ep-dock-rows max-w-full overflow-x-auto no-scrollbar py-0.5">
           {/* Group 1: Add to Pool / Pool Balance + Slab */}
-          <div data-tutorial="dock-pool" className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
+          <div data-tutorial="dock-pool" className="ep-dock-group flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
                 setShowTablePicker(null);
+                if (tutorialActive && tutStep === 'add_pool') {
+                  setTutAddPoolDone(true);
+                  try {
+                    window.sessionStorage.setItem('ep_tut_resume_step', 'slab');
+                  } catch {
+                    // ignore storage errors
+                  }
+                  if (onGoToDeposit) {
+                    onGoToDeposit();
+                    return;
+                  }
+                }
                 setTransferDir('toPool');
                 setTransferAmountInput(String(minPoolTransferMajor));
                 setShowAddToPoolModal(true);
@@ -2598,7 +2637,7 @@ export function PoolBoard({
                 effectivePoolBalanceMinor > 0
                   ? 'bg-gradient-to-b from-emerald-500 to-teal-700 text-white font-mono tabular-nums'
                   : 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
-              }`}
+              } ${tutorialActive && tutStep === 'add_pool' && !tutAddPoolDone ? 'ep-tut-pulse' : ''}`}
             >
               {effectivePoolBalanceMinor > 0 ? (
                 <span className="notranslate" translate="no">
@@ -2629,7 +2668,7 @@ export function PoolBoard({
           </div>
 
           {/* Group 2: Table # + Next + PLAY */}
-          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
+          <div className="ep-dock-group flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -2751,8 +2790,16 @@ export function PoolBoard({
             instruction: 'Let’s play one real round together from start to winning.',
             nextLabel: 'Next',
           },
-          slab: {
+          add_pool: {
             n: 2,
+            done: tutAddPoolDone,
+            title: tutAddPoolDone ? 'Wallet Ready!' : 'Add Money First',
+            instruction: tutAddPoolDone
+              ? 'Great! Tap Next to choose your stake slab.'
+              : 'Tap the glowing Add to Pool button to deposit funds in your wallet first.',
+          },
+          slab: {
+            n: 3,
             done: tutSlabDone,
             title: tutSlabDone ? 'Stake Slab Selected!' : 'Choose Your Stake Slab',
             instruction: tutSlabDone
@@ -2760,7 +2807,7 @@ export function PoolBoard({
               : 'Tap the glowing Slab button below and pick any stake.',
           },
           join: {
-            n: 3,
+            n: 4,
             done: tutJoined,
             title: tutJoined ? 'You Are Seated!' : 'Take an Open Seat',
             instruction: tutJoined
@@ -2768,17 +2815,17 @@ export function PoolBoard({
               : 'Tap any glowing + seat or the green Lock button.',
           },
           spin: {
-            n: 4,
+            n: 5,
             done: tutSpunBall,
             title: tutSpunBall ? `Ball #${userBallNumber} Selected!` : 'Spin Your Pool Ball',
             instruction: tutSpunBall
               ? 'Nice pick! Tap Next to lock in your number.'
               : userBallPhase === 'dealing'
               ? 'Host is dealing your pool ball...'
-              : 'Drag the pool ball anywhere & spin it (1–15).',
+              : 'Spin the pool ball in the right corner (1–15) or drag it anywhere.',
           },
           lock: {
-            n: 5,
+            n: 6,
             done: tutLockedBall,
             title: tutLockedBall ? `Ball #${userBallNumber} Locked!` : 'Lock Your Number',
             instruction: tutLockedBall
@@ -2786,7 +2833,7 @@ export function PoolBoard({
               : `Double-click the ball or tap the glowing Lock button.`,
           },
           draw: {
-            n: 6,
+            n: 7,
             done: tutDrawDone,
             title: tutDrawDone ? 'Round Complete!' : 'Live Draw & Celebration',
             instruction: tutDrawDone
@@ -2800,7 +2847,7 @@ export function PoolBoard({
           <GameplayCoachStrip
             step={tutStep}
             stepNumber={cur.n}
-            totalSteps={6}
+            totalSteps={7}
             completed={cur.done}
             title={cur.title}
             instruction={cur.instruction}

@@ -18,6 +18,10 @@ import type {
 
 const APPEARANCE_CACHE_KEY = 'ep_platform_appearance_v1';
 export const APPEARANCE_UPDATED_EVENT = 'ep-appearance-updated';
+export const POLICIES_UPDATED_EVENT = 'ep-policies-updated';
+export const REFERRAL_RATES_UPDATED_EVENT = 'ep-referral-rates-updated';
+export const ADMIN_LAYOUT_UPDATED_EVENT = 'ep-admin-layout-updated';
+export const MERCHANTS_UPDATED_EVENT = 'ep-merchants-updated';
 
 export const DEFAULT_BOARD_CHARACTER_CONFIG: BoardCharacterConfig = {
   enabled: true,
@@ -243,7 +247,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 // ---------- Appearance / Themes / Margins / Toggles ----------
 export async function fetchPlatformAppearance(): Promise<PlatformAppearanceConfig> {
   try {
-    const res = await fetch('/api/platform/appearance');
+    const res = await fetch('/api/platform/appearance', { cache: 'no-store' });
     if (!res.ok) return getCachedAppearance();
     const data = (await res.json()) as PlatformAppearanceConfig;
     const merged: PlatformAppearanceConfig = {
@@ -322,10 +326,14 @@ export async function deleteBoardCharacterImage(
 // ---------- Policies ----------
 export async function fetchPlatformPolicies(): Promise<PlatformPoliciesConfig> {
   try {
-    const res = await fetch('/api/platform/policies');
+    const res = await fetch('/api/platform/policies', { cache: 'no-store' });
     if (!res.ok) return DEFAULT_POLICIES;
     const data = (await res.json()) as PlatformPoliciesConfig;
-    return { ...DEFAULT_POLICIES, ...data };
+    const merged = { ...DEFAULT_POLICIES, ...data };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(POLICIES_UPDATED_EVENT, { detail: merged }));
+    }
+    return merged;
   } catch {
     return DEFAULT_POLICIES;
   }
@@ -344,16 +352,24 @@ export async function savePlatformPolicies(
     },
     adminToken
   );
-  return parseJsonOrThrow<PlatformPoliciesConfig>(res);
+  const saved = await parseJsonOrThrow<PlatformPoliciesConfig>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POLICIES_UPDATED_EVENT, { detail: saved }));
+  }
+  return saved;
 }
 
 // ---------- Hierarchical Referral MLM ----------
 export async function fetchReferralRates(): Promise<ReferralTierRates> {
   try {
-    const res = await fetch('/api/referral/config');
+    const res = await fetch('/api/referral/config', { cache: 'no-store' });
     if (!res.ok) return DEFAULT_REFERRAL_RATES;
     const data = (await res.json()) as ReferralTierRates;
-    return { ...DEFAULT_REFERRAL_RATES, ...data };
+    const merged = { ...DEFAULT_REFERRAL_RATES, ...data };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(REFERRAL_RATES_UPDATED_EVENT, { detail: merged }));
+    }
+    return merged;
   } catch {
     return DEFAULT_REFERRAL_RATES;
   }
@@ -372,7 +388,11 @@ export async function saveReferralRates(
     },
     token
   );
-  return parseJsonOrThrow<ReferralTierRates>(res);
+  const saved = await parseJsonOrThrow<ReferralTierRates>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(REFERRAL_RATES_UPDATED_EVENT, { detail: saved }));
+  }
+  return saved;
 }
 
 const PENDING_REF_STORAGE_KEY = 'ep_pending_ref_code';
@@ -779,7 +799,6 @@ export async function completePasswordReset(email: string, resetToken: string, n
 
 // ---------- Admin Backend Live Layout & Element Customizer ----------
 const ADMIN_LAYOUT_CACHE_KEY = 'ep_admin_layout_v1';
-export const ADMIN_LAYOUT_UPDATED_EVENT = 'ep-admin-layout-updated';
 
 export const DEFAULT_ADMIN_LAYOUT: AdminLayoutConfig = {
   contentWidthPct: 96,
@@ -826,7 +845,7 @@ export function cacheAndBroadcastAdminLayout(cfg: AdminLayoutConfig): void {
 
 export async function fetchAdminLayout(): Promise<AdminLayoutConfig> {
   try {
-    const res = await fetch('/api/platform/admin-layout');
+    const res = await fetch('/api/platform/admin-layout', { cache: 'no-store' });
     if (!res.ok) return getCachedAdminLayout();
     const data = (await res.json()) as Partial<AdminLayoutConfig>;
     const merged: AdminLayoutConfig = {
