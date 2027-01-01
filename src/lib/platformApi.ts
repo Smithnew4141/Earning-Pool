@@ -2,9 +2,14 @@ import { auth } from './firebase';
 import type {
   AdminAuditLog,
   AdminLayoutConfig,
+  AudioGlobalConfig,
+  BoardAnimationItem,
   BoardCharacterConfig,
   BoardFeltTheme,
   BoardRailTheme,
+  CountdownAudioConfig,
+  DemoWalletRecord,
+  GameModeConfig,
   MerchantAccountStatus,
   MerchantKycStatus,
   MerchantRecord,
@@ -20,10 +25,15 @@ import type {
   NotificationTargetUser,
   PlatformAppearanceConfig,
   PlatformPoliciesConfig,
+  PlatformPopupItem,
+  PlayerPresenceEntry,
   ReferralAuditLogEntry,
   ReferralHierarchyNode,
   ReferralTierRates,
   StaffNotificationRole,
+  SystemCreditConfig,
+  SystemCreditEntryType,
+  SystemCreditState,
 } from '../types/platform';
 
 const APPEARANCE_CACHE_KEY = 'ep_platform_appearance_v1';
@@ -56,6 +66,7 @@ export const DEFAULT_APPEARANCE_CONFIG: PlatformAppearanceConfig = {
   buttonGapPx: 14,
   buttonRowGapPx: 14,
   bottomSafeMarginPx: 16,
+  profileTopMarginPx: 12,
   roleToggles: {
     adminCustomThemesEnabled: true,
     editorPortalEnabled: true,
@@ -1004,6 +1015,7 @@ export const DEFAULT_NOTIFICATION_EVENTS: Record<NotificationEventKey, boolean> 
   withdraw_complete: true,
   live_chat_request: true,
   live_chat_message: true,
+  merchant_registration: true,
   system_error_warning: true,
 };
 
@@ -1013,6 +1025,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettingsConfig = {
     MODERATOR: {
       events: {
         ...DEFAULT_NOTIFICATION_EVENTS,
+        merchant_registration: false,
         system_error_warning: false,
       },
       toastEnabled: true,
@@ -1028,6 +1041,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettingsConfig = {
         withdraw_complete: false,
         live_chat_request: true,
         live_chat_message: true,
+        merchant_registration: false,
         system_error_warning: false,
       },
       toastEnabled: true,
@@ -1223,4 +1237,393 @@ export async function cleanAdminCache(
     adminToken
   );
   return parseJsonOrThrow<AdminCacheCleanResult>(res);
+}
+
+// ---------- Custom Board Animations ----------
+export const ANIMATIONS_UPDATED_EVENT = 'ep-animations-updated';
+export const POPUPS_UPDATED_EVENT = 'ep-popups-updated';
+export const GAME_MODES_UPDATED_EVENT = 'ep-game-modes-updated';
+export const PRESENCE_UPDATED_EVENT = 'ep-presence-updated';
+
+const DEFAULT_GAME_MODES_CLIENT: GameModeConfig = {
+  freeModeEnabled: true,
+  freeModeAdsEnabled: true,
+  defaultDemoCreditsMinor: 100000,
+  dailyDemoRefillMinor: 25000,
+  maxDemoStakeMinor: 10000,
+  demoRefillEnabled: true,
+  freeModeLabel: 'Free Play (Demo)',
+  premiumModeLabel: 'Premium (Real Money)',
+  freeModeNotice: 'Practice free with virtual demo credits. Switch to Premium for real-money tables.',
+  updatedAt: '',
+  updatedBy: 'SYSTEM',
+};
+
+let cachedAnimations: BoardAnimationItem[] = [];
+let cachedPopups: PlatformPopupItem[] = [];
+let cachedGameModes: GameModeConfig = { ...DEFAULT_GAME_MODES_CLIENT };
+
+export function getCachedBoardAnimations(): BoardAnimationItem[] {
+  return cachedAnimations;
+}
+
+export function getCachedPlatformPopups(): PlatformPopupItem[] {
+  return cachedPopups;
+}
+
+export function getCachedGameModes(): GameModeConfig {
+  return cachedGameModes;
+}
+
+export async function fetchBoardAnimations(): Promise<BoardAnimationItem[]> {
+  const res = await fetch('/api/platform/animations', { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ items: BoardAnimationItem[] }>(res);
+  cachedAnimations = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ANIMATIONS_UPDATED_EVENT, { detail: cachedAnimations }));
+  }
+  return cachedAnimations;
+}
+
+export async function saveBoardAnimation(
+  item: Omit<BoardAnimationItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  adminToken?: string | null
+): Promise<BoardAnimationItem[]> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/animations',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ items: BoardAnimationItem[] }>(res);
+  cachedAnimations = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ANIMATIONS_UPDATED_EVENT, { detail: cachedAnimations }));
+  }
+  return cachedAnimations;
+}
+
+export async function deleteBoardAnimation(
+  id: string,
+  adminToken?: string | null
+): Promise<BoardAnimationItem[]> {
+  const res = await fetchWithAdminAuth(
+    `/api/platform/animations/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ items: BoardAnimationItem[] }>(res);
+  cachedAnimations = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ANIMATIONS_UPDATED_EVENT, { detail: cachedAnimations }));
+  }
+  return cachedAnimations;
+}
+
+export async function fetchPlatformPopups(): Promise<PlatformPopupItem[]> {
+  const res = await fetch('/api/platform/popups', { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ items: PlatformPopupItem[] }>(res);
+  cachedPopups = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POPUPS_UPDATED_EVENT, { detail: cachedPopups }));
+  }
+  return cachedPopups;
+}
+
+export async function savePlatformPopup(
+  item: Omit<PlatformPopupItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  adminToken?: string | null
+): Promise<PlatformPopupItem[]> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/popups',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ items: PlatformPopupItem[] }>(res);
+  cachedPopups = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POPUPS_UPDATED_EVENT, { detail: cachedPopups }));
+  }
+  return cachedPopups;
+}
+
+export async function deletePlatformPopup(
+  id: string,
+  adminToken?: string | null
+): Promise<PlatformPopupItem[]> {
+  const res = await fetchWithAdminAuth(
+    `/api/platform/popups/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ items: PlatformPopupItem[] }>(res);
+  cachedPopups = Array.isArray(data.items) ? data.items : [];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POPUPS_UPDATED_EVENT, { detail: cachedPopups }));
+  }
+  return cachedPopups;
+}
+
+export async function saveCountdownAudioConfig(
+  patch: Partial<Omit<CountdownAudioConfig, 'updatedAt'>>,
+  adminToken?: string | null
+): Promise<AudioGlobalConfig> {
+  const res = await fetchWithAdminAuth(
+    '/api/audio/countdown-config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
+  return parseJsonOrThrow<AudioGlobalConfig>(res);
+}
+
+export async function fetchGameModesConfig(): Promise<GameModeConfig> {
+  const res = await fetch('/api/platform/game-modes', { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ config: GameModeConfig }>(res);
+  cachedGameModes = { ...DEFAULT_GAME_MODES_CLIENT, ...(data.config || {}) };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(GAME_MODES_UPDATED_EVENT, { detail: cachedGameModes }));
+  }
+  return cachedGameModes;
+}
+
+export async function saveGameModesConfig(
+  patch: Partial<GameModeConfig>,
+  adminToken?: string | null
+): Promise<GameModeConfig> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/game-modes',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
+  const data = await parseJsonOrThrow<{ config: GameModeConfig }>(res);
+  cachedGameModes = { ...DEFAULT_GAME_MODES_CLIENT, ...(data.config || {}) };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(GAME_MODES_UPDATED_EVENT, { detail: cachedGameModes }));
+  }
+  return cachedGameModes;
+}
+
+export async function fetchAdminDemoWallets(adminToken?: string | null): Promise<DemoWalletRecord[]> {
+  const res = await fetchWithAdminAuth('/api/platform/game-modes/demo-wallets', { cache: 'no-store' }, adminToken);
+  const data = await parseJsonOrThrow<{ wallets: DemoWalletRecord[] }>(res);
+  return Array.isArray(data.wallets) ? data.wallets : [];
+}
+
+export async function manageDemoWallet(
+  payload: {
+    uid: string;
+    displayName?: string;
+    action: 'get' | 'refill' | 'set' | 'reset_all';
+    amountMinor?: number;
+  },
+  adminToken?: string | null
+): Promise<{ ok: boolean; wallet?: DemoWalletRecord; count?: number; balanceMinor?: number }> {
+  const isAdminAction = payload.action === 'set' || payload.action === 'reset_all';
+  const res = isAdminAction
+    ? await fetchWithAdminAuth(
+        '/api/platform/game-modes/demo-wallet',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        adminToken
+      )
+    : await fetch('/api/platform/game-modes/demo-wallet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+  return parseJsonOrThrow(res);
+}
+
+// ---------- Public Merchant Registration Application ----------
+export async function submitMerchantApplication(payload: {
+  fullName: string;
+  businessName: string;
+  email: string;
+  phone: string;
+  country: string;
+  kycDocType: 'NATIONAL_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'BUSINESS_REG';
+  kycDocNumber: string;
+  agreedToMerchantPolicy: boolean;
+  notes?: string;
+}): Promise<{ ok: boolean; merchantId: string; kycStatus: string; createdAt: string }> {
+  const res = await fetch('/api/merchants/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// ---------- Presence & Offline Rejoin Lock ----------
+export async function fetchRoomPresence(roomId: string): Promise<PlayerPresenceEntry[]> {
+  const res = await fetch(`/api/presence/status?roomId=${encodeURIComponent(roomId)}`, {
+    cache: 'no-store',
+  });
+  const data = await parseJsonOrThrow<{ entries: PlayerPresenceEntry[] }>(res);
+  return Array.isArray(data.entries) ? data.entries : [];
+}
+
+export async function sendPresenceHeartbeat(payload: {
+  uid: string;
+  displayName: string;
+  roomId: string;
+  roundKey: string;
+  isSeated: boolean;
+}): Promise<{ ok: boolean; locked: boolean; entry?: PlayerPresenceEntry }> {
+  const res = await fetch('/api/presence/heartbeat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export function sendPresenceOfflineBeacon(payload: {
+  uid: string;
+  roomId: string;
+  roundKey: string;
+  isSeated: boolean;
+}): void {
+  try {
+    const body = JSON.stringify(payload);
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([body], { type: 'application/json' });
+      navigator.sendBeacon('/api/presence/offline', blob);
+      return;
+    }
+    void fetch('/api/presence/offline', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: true,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function notifyPresenceRoundEnd(roomId: string, roundKey: string): Promise<void> {
+  try {
+    await fetch('/api/presence/round-end', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId, roundKey }),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+// ---------- System Credit Account (Board Escrow & System Charge Ledger) ----------
+export const SYSTEM_CREDIT_UPDATED_EVENT = 'ep-system-credit-updated';
+
+export interface SystemCreditPublicConfig {
+  accountName: string;
+  accountId: string;
+  systemChargeBps: number;
+  autoCollectStakes: boolean;
+  autoCreditCharges: boolean;
+}
+
+export async function fetchSystemCreditPublicConfig(): Promise<SystemCreditPublicConfig> {
+  const res = await fetch('/api/platform/system-credit/public', { cache: 'no-store' });
+  return parseJsonOrThrow<SystemCreditPublicConfig>(res);
+}
+
+export async function fetchSystemCreditState(adminToken?: string | null): Promise<SystemCreditState> {
+  const res = await fetchWithAdminAuth('/api/platform/system-credit', { cache: 'no-store' }, adminToken);
+  return parseJsonOrThrow<SystemCreditState>(res);
+}
+
+export async function saveSystemCreditConfig(
+  patch: Partial<Pick<
+    SystemCreditConfig,
+    | 'accountName'
+    | 'accountId'
+    | 'defaultCurrency'
+    | 'systemChargeBps'
+    | 'autoCollectStakes'
+    | 'autoCreditCharges'
+    | 'minReserveMinor'
+    | 'notes'
+  >>,
+  adminToken?: string | null
+): Promise<SystemCreditState> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/system-credit/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    adminToken
+  );
+  const state = await parseJsonOrThrow<SystemCreditState>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SYSTEM_CREDIT_UPDATED_EVENT, { detail: state.config }));
+  }
+  return state;
+}
+
+export async function adjustSystemCredit(
+  payload: {
+    direction: 'credit' | 'debit';
+    currency: string;
+    amountMinor: number;
+    note: string;
+  },
+  adminToken?: string | null
+): Promise<{ ok: boolean; state: SystemCreditState }> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/system-credit/adjust',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+  return parseJsonOrThrow<{ ok: boolean; state: SystemCreditState }>(res);
+}
+
+export async function recordSystemCreditEvent(payload: {
+  idempotencyKey: string;
+  type: Extract<SystemCreditEntryType, 'STAKE_COLLECTED' | 'SYSTEM_CHARGE_CREDIT' | 'PRIZE_DISBURSED'>;
+  currency: string;
+  amountMinor: number;
+  roomId?: string;
+  cycle?: number;
+  note?: string;
+}): Promise<void> {
+  try {
+    if (!Number.isFinite(payload.amountMinor) || payload.amountMinor <= 0) return;
+    await fetch('/api/platform/system-credit/record', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        amountMinor: Math.round(payload.amountMinor),
+      }),
+    });
+  } catch {
+    // Non-fatal: never block live gameplay if telemetry/accounting sync retries
+  }
 }

@@ -1144,106 +1144,130 @@ export function ProfileView({
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300 text-center">
             Share with
           </div>
-          <div className="grid grid-cols-8 gap-1.5">
-            {/* WhatsApp */}
+          <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-2.5 place-items-center py-1">
+            {/* #1 Yellow — WhatsApp */}
             <a
               href={`https://wa.me/?text=${encodeURIComponent(shareTextForSocial)}`}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Share on WhatsApp"
-              title="WhatsApp"
-              className="h-8 sm:h-9 rounded-xl bg-[#112A1B] hover:bg-[#194029] border border-[#25D366]/55 text-[#25D366] flex items-center justify-center transition-transform active:scale-95"
+              title="WhatsApp (Ball #1)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #4ade80 0%, #16a34a 52%, #064e3b 100%)' }}
             >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.52 14.07c-.23.65-1.34 1.24-1.85 1.32-.48.07-1.08.1-1.74-.11-.4-.13-.92-.3-1.58-.58-2.79-1.2-4.6-4.01-4.74-4.2-.14-.19-1.13-1.5-1.13-2.86 0-1.36.71-2.03.97-2.31.25-.28.55-.35.73-.35h.53c.17 0 .4-.06.62.48.23.56.78 1.91.85 2.05.07.14.11.3.02.49-.09.19-.14.3-.28.47-.14.16-.29.36-.42.49-.14.14-.28.29-.12.57.16.28.71 1.18 1.53 1.9 1.05.94 1.94 1.23 2.22 1.37.28.14.44.12.6-.07.16-.19.69-.8.87-1.08.18-.28.37-.23.62-.14.25.09 1.61.76 1.88.9.28.14.46.21.53.32.07.12.07.68-.16 1.33z" />
-              </svg>
+              <span className="ep-social-ball-inner text-[#128c45]">
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                  <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.52 14.07c-.23.65-1.34 1.24-1.85 1.32-.48.07-1.08.1-1.74-.11-.4-.13-.92-.3-1.58-.58-2.79-1.2-4.6-4.01-4.74-4.2-.14-.19-1.13-1.5-1.13-2.86 0-1.36.71-2.03.97-2.31.25-.28.55-.35.73-.35h.53c.17 0 .4-.06.62.48.23.56.78 1.91.85 2.05.07.14.11.3.02.49-.09.19-.14.3-.28.47-.14.16-.29.36-.42.49-.14.14-.28.29-.12.57.16.28.71 1.18 1.53 1.9 1.05.94 1.94 1.23 2.22 1.37.28.14.44.12.6-.07.16-.19.69-.8.87-1.08.18-.28.37-.23.62-.14.25.09 1.61.76 1.88.9.28.14.46.21.53.32.07.12.07.68-.16 1.33z" />
+                </svg>
+              </span>
             </a>
 
-            {/* Facebook */}
+            {/* #2 Royal Blue — Facebook */}
             <a
               href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrlForSocial)}&quote=${encodeURIComponent(shareTextForSocial)}`}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Share on Facebook"
-              title="Facebook"
-              className="h-8 sm:h-9 rounded-xl bg-[#0F1E3A] hover:bg-[#172E58] border border-[#1877F2]/60 text-[#4599FF] flex items-center justify-center transition-transform active:scale-95"
+              title="Facebook (Ball #2)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #60a5fa 0%, #1d4ed8 55%, #0f172a 100%)' }}
             >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.55c0-.93.26-1.56 1.59-1.56h1.7V4.12c-.3-.04-1.3-.12-2.47-.12-2.45 0-4.12 1.49-4.12 4.23v2.37H7.44v3.2h2.76V22h3.3z" />
-              </svg>
+              <span className="ep-social-ball-inner text-[#1877f2]">
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                  <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.55c0-.93.26-1.56 1.59-1.56h1.7V4.12c-.3-.04-1.3-.12-2.47-.12-2.45 0-4.12 1.49-4.12 4.23v2.37H7.44v3.2h2.76V22h3.3z" />
+                </svg>
+              </span>
             </a>
 
-            {/* Telegram */}
+            {/* #3 Cyan Sky — Telegram */}
             <a
               href={`https://t.me/share/url?url=${encodeURIComponent(shareUrlForSocial)}&text=${encodeURIComponent(shareTextForSocial)}`}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Share on Telegram"
-              title="Telegram"
-              className="h-8 sm:h-9 rounded-xl bg-[#0D2333] hover:bg-[#14344B] border border-[#26A5E4]/55 text-[#38B6F0] flex items-center justify-center transition-transform active:scale-95"
+              title="Telegram (Ball #3)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #67e8f9 0%, #0284c7 55%, #082f49 100%)' }}
             >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-                <path d="M21.9 4.6a1 1 0 0 0-1.08-.14L2.9 11.44a1 1 0 0 0 .06 1.88l4.53 1.42 1.74 5.38a1 1 0 0 0 1.67.38l2.53-2.44 4.78 3.5a1 1 0 0 0 1.57-.6l3.2-15.16a1 1 0 0 0-1.08-1.2zM9.4 13.7l8.58-5.3-6.8 6.45-.25 3.12-1.53-4.27z" />
-              </svg>
+              <span className="ep-social-ball-inner text-[#0284c7]">
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                  <path d="M21.9 4.6a1 1 0 0 0-1.08-.14L2.9 11.44a1 1 0 0 0 .06 1.88l4.53 1.42 1.74 5.38a1 1 0 0 0 1.67.38l2.53-2.44 4.78 3.5a1 1 0 0 0 1.57-.6l3.2-15.16a1 1 0 0 0-1.08-1.2zM9.4 13.7l8.58-5.3-6.8 6.45-.25 3.12-1.53-4.27z" />
+                </svg>
+              </span>
             </a>
 
-            {/* X / Twitter */}
+            {/* #8 Obsidian Black — X (Twitter) */}
             <a
               href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(shareTextForSocial)}`}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Share on X"
-              title="X (Twitter)"
-              className="h-8 sm:h-9 rounded-xl bg-[#16181C] hover:bg-[#23272D] border border-slate-600/65 text-white flex items-center justify-center transition-transform active:scale-95"
+              title="X / Twitter (8-Ball)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #64748b 0%, #1e293b 45%, #020617 100%)' }}
             >
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
-                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-              </svg>
+              <span className="ep-social-ball-inner text-slate-950">
+                <svg viewBox="0 0 24 24" className="w-3 h-3 fill-current" aria-hidden="true">
+                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                </svg>
+              </span>
             </a>
 
-            {/* LinkedIn */}
+            {/* #4 Purple — LinkedIn */}
             <a
               href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrlForSocial)}`}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Share on LinkedIn"
-              title="LinkedIn"
-              className="h-8 sm:h-9 rounded-xl bg-[#0D1E2E] hover:bg-[#143049] border border-[#0A66C2]/65 text-[#4FA3F7] flex items-center justify-center transition-transform active:scale-95"
+              title="LinkedIn (Ball #4)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #c084fc 0%, #7e22ce 55%, #3b0764 100%)' }}
             >
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
-                <path d="M6.94 8.5a1.56 1.56 0 1 1 0-3.12 1.56 1.56 0 0 1 0 3.12zM5.6 9.8h2.68V19H5.6V9.8zm4.45 0h2.57v1.26h.04c.36-.68 1.24-1.4 2.55-1.4 2.72 0 3.23 1.79 3.23 4.12V19h-2.68v-4.58c0-1.09-.02-2.5-1.52-2.5-1.53 0-1.76 1.19-1.76 2.42V19h-2.53V9.8z" />
-              </svg>
+              <span className="ep-social-ball-inner text-[#0a66c2]">
+                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                  <path d="M6.94 8.5a1.56 1.56 0 1 1 0-3.12 1.56 1.56 0 0 1 0 3.12zM5.6 9.8h2.68V19H5.6V9.8zm4.45 0h2.57v1.26h.04c.36-.68 1.24-1.4 2.55-1.4 2.72 0 3.23 1.79 3.23 4.12V19h-2.68v-4.58c0-1.09-.02-2.5-1.52-2.5-1.53 0-1.76 1.19-1.76 2.42V19h-2.53V9.8z" />
+                </svg>
+              </span>
             </a>
 
-            {/* SMS */}
+            {/* #5 Orange — SMS */}
             <a
               href={`sms:?body=${encodeURIComponent(shareTextForSocial)}`}
               aria-label="Share via SMS"
-              title="SMS"
-              className="h-8 sm:h-9 rounded-xl bg-[#10261F] hover:bg-[#193D32] border border-emerald-500/45 text-emerald-300 flex items-center justify-center transition-transform active:scale-95"
+              title="SMS (Ball #5)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #fdba74 0%, #ea580c 55%, #7c2d12 100%)' }}
             >
-              <MessageSquare className="w-4 h-4" />
+              <span className="ep-social-ball-inner text-[#c2410c]">
+                <MessageSquare className="w-3.5 h-3.5 stroke-[2.4]" />
+              </span>
             </a>
 
-            {/* Email */}
+            {/* #7 Crimson Red — Email */}
             <a
               href={`mailto:?subject=${encodeURIComponent(`Join Earning Pool & Win $${formattedShareReward}`)}&body=${encodeURIComponent(shareTextForSocial)}`}
               aria-label="Share via Email"
-              title="Email"
-              className="h-8 sm:h-9 rounded-xl bg-[#271C0B] hover:bg-[#3A2910] border border-[#EAB308]/50 text-[#FDE047] flex items-center justify-center transition-transform active:scale-95"
+              title="Email (Ball #7)"
+              className="ep-social-ball"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #fca5a5 0%, #dc2626 55%, #7f1d1d 100%)' }}
             >
-              <Mail className="w-4 h-4" />
+              <span className="ep-social-ball-inner text-[#b91c1c]">
+                <Mail className="w-3.5 h-3.5 stroke-[2.4]" />
+              </span>
             </a>
 
-            {/* More / Native Share */}
+            {/* #9 Golden Stripe — More / Share */}
             <button
               type="button"
               onClick={() => void handleShareReferral()}
               aria-label="More share options"
-              title="More / Copy Link"
-              className="h-8 sm:h-9 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-emerald-200 flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+              title="More / Copy Link (Ball #9)"
+              className="ep-social-ball cursor-pointer"
+              style={{ background: 'radial-gradient(circle at 32% 28%, #fef08a 0%, #eab308 55%, #713f12 100%)' }}
             >
-              <Share2 className="w-4 h-4" />
+              <span className="ep-social-ball-inner text-[#92400e]">
+                <Share2 className="w-3.5 h-3.5 stroke-[2.4]" />
+              </span>
             </button>
           </div>
         </div>

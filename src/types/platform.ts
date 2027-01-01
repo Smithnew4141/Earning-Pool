@@ -563,8 +563,24 @@ export interface AudioSlotConfig {
   updatedAt: string;
 }
 
+export type CountdownAudioStyle = 'heartbeat_bell' | 'intense_heartbeat' | 'classic_bell';
+
+export interface CountdownAudioConfig {
+  enabled: boolean;
+  thresholdSec: number; // 5..30, default 15
+  heartbeatEnabled: boolean;
+  bellEnabled: boolean;
+  heartbeatVolume: number; // 0..1
+  bellVolume: number; // 0..1
+  style: CountdownAudioStyle;
+  bpmStart: number; // 50..120
+  bpmEnd: number; // 80..180
+  updatedAt: string;
+}
+
 export interface AudioGlobalConfig {
   slots: Record<AudioSlotKey, AudioSlotConfig>;
+  countdownConfig?: CountdownAudioConfig;
   updatedAt: string;
 }
 
@@ -689,6 +705,7 @@ export interface PlatformAppearanceConfig {
   buttonGapPx: number;
   buttonRowGapPx: number;
   bottomSafeMarginPx: number;
+  profileTopMarginPx?: number;
   roleToggles: RoleToggleSettings;
   boardCharacter?: BoardCharacterConfig;
   updatedAt: string;
@@ -984,6 +1001,7 @@ export type NotificationEventKey =
   | 'withdraw_complete'
   | 'live_chat_request'
   | 'live_chat_message'
+  | 'merchant_registration'
   | 'system_error_warning';
 
 export type StaffNotificationRole = 'ADMIN' | 'MODERATOR' | 'EDITOR';
@@ -1061,6 +1079,13 @@ export const NOTIFICATION_EVENTS_META: ReadonlyArray<{
     group: 'Support',
   },
   {
+    key: 'merchant_registration',
+    label: 'Merchant Registration',
+    description: 'Triggered when a merchant submits a registration application.',
+    defaultSeverity: 'warning',
+    group: 'Users',
+  },
+  {
     key: 'system_error_warning',
     label: 'System Error / Warning',
     description: 'Triggered on system errors, security warnings, or failed critical actions.',
@@ -1124,4 +1149,149 @@ export interface NotificationInboxResponse {
     toastEnabled: boolean;
     soundEnabled: boolean;
   };
+}
+
+// ---------- Custom Board Animations ----------
+export type BoardAnimationType =
+  | 'pulse_orb'
+  | 'floating_spark'
+  | 'rotating_ring'
+  | 'glow_wave'
+  | 'neon_frame'
+  | 'star_twinkle'
+  | 'badge_bounce'
+  | 'confetti_burst';
+
+export interface BoardAnimationItem {
+  id: string;
+  name: string;
+  type: BoardAnimationType;
+  color: string;
+  secondaryColor: string;
+  sizePx: number;
+  xPct: number;
+  yPct: number;
+  speedSec: number;
+  opacity: number;
+  label?: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------- Board Advertisements & Global Announcements ----------
+export type PlatformPopupKind = 'ad' | 'announcement';
+export type PlatformPopupTarget = 'board' | 'all';
+export type PlatformPopupAnimation = 'none' | 'pulse' | 'float' | 'glow' | 'bounce' | 'slide' | 'zoom';
+export type PlatformPopupSize = 'compact' | 'medium' | 'large';
+
+export interface PlatformPopupItem {
+  id: string;
+  kind: PlatformPopupKind;
+  title: string;
+  message: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  customHtml?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  target: PlatformPopupTarget;
+  targetUserIds?: string[];
+  animationStyle?: PlatformPopupAnimation;
+  displaySize?: PlatformPopupSize;
+  durationSec?: number; // 0 = manual close only; >0 = auto-close timer
+  bgHex?: string;
+  accentHex?: string;
+  textHex?: string;
+  onlyFreeMode: boolean;
+  enabled: boolean;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------- Free Mode (Demo) vs Premium (Real-Money) ----------
+export interface GameModeConfig {
+  freeModeEnabled: boolean;
+  freeModeAdsEnabled: boolean;
+  defaultDemoCreditsMinor: number;
+  dailyDemoRefillMinor: number;
+  maxDemoStakeMinor: number;
+  demoRefillEnabled: boolean;
+  freeModeLabel: string;
+  premiumModeLabel: string;
+  freeModeNotice: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DemoWalletRecord {
+  uid: string;
+  displayName: string;
+  balanceMinor: number;
+  lastRefillDate: string;
+  totalRefills: number;
+  updatedAt: string;
+}
+
+// ---------- Live Session Presence & Offline Rejoin Lock ----------
+export interface PlayerPresenceEntry {
+  uid: string;
+  displayName: string;
+  roomId: string;
+  roundKey: string;
+  status: 'online' | 'offline';
+  lastSeenMs: number;
+  offlineSinceMs?: number;
+  lockedUntilRoundEnds: boolean;
+}
+
+// ---------- System Credit Account (Board Escrow & System Charge Ledger) ----------
+export type SystemCreditEntryType =
+  | 'STAKE_COLLECTED'
+  | 'SYSTEM_CHARGE_CREDIT'
+  | 'PRIZE_DISBURSED'
+  | 'ADMIN_CREDIT'
+  | 'ADMIN_DEBIT';
+
+export interface SystemCreditConfig {
+  accountName: string;
+  accountId: string;
+  defaultCurrency: CurrencyCode;
+  systemChargeBps: number; // e.g. 1000 = 10%
+  autoCollectStakes: boolean;
+  autoCreditCharges: boolean;
+  minReserveMinor: number;
+  notes: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface SystemCreditCurrencySummary {
+  currency: CurrencyCode;
+  totalStakesCollectedMinor: number;
+  totalChargesEarnedMinor: number;
+  totalPrizesDisbursedMinor: number;
+  adminNetAdjustmentMinor: number;
+  netBalanceMinor: number;
+}
+
+export interface SystemCreditLedgerEntry {
+  entryId: string;
+  idempotencyKey: string;
+  type: SystemCreditEntryType;
+  currency: CurrencyCode;
+  amountMinor: number; // signed: positive = credit to system account, negative = debit from system account
+  roomId?: string;
+  cycle?: number;
+  actorUid?: string;
+  note: string;
+  balanceAfterMinor: number;
+  createdAt: string;
+}
+
+export interface SystemCreditState {
+  config: SystemCreditConfig;
+  summaries: Record<string, SystemCreditCurrencySummary>;
+  ledger: SystemCreditLedgerEntry[];
 }

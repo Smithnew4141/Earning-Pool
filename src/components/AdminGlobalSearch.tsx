@@ -41,7 +41,7 @@ export interface AdminSearchTarget {
   tab: AdminTab;
   dwSection?: 'deposits' | 'withdrawals';
   usersSubView?: 'accounts' | 'tracking';
-  customizeSection?: 'themes' | 'music';
+  customizeSection?: 'themes' | 'music' | 'animations';
   externalHash?: string;
   queryText?: string;
 }
@@ -158,6 +158,10 @@ export function AdminGlobalSearch({
       { id: 'fn_support', title: 'Live Chat Support', subtitle: 'Customer support threads & replies', keywords: 'live chat support customer service message ticket thread', target: { tab: 'support' }, icon: MessageSquare },
       { id: 'fn_themes', title: 'Customize → Themes & Margins', subtitle: 'Appearance, colors, banners & board margins', keywords: 'customize theme color appearance margin logo banner ui design', target: { tab: 'customize', customizeSection: 'themes' }, icon: Palette },
       { id: 'fn_music', title: 'Customize → Custom Music', subtitle: 'Upload & manage opening audio & game sounds', keywords: 'customize music audio sound volume upload opening theme', target: { tab: 'customize', customizeSection: 'music' }, icon: Music },
+      { id: 'fn_animations', title: 'Customize → Board Animations', subtitle: 'Add/edit custom animations, color, size & position', keywords: 'customize animation board color size position glow ring spark', target: { tab: 'customize', customizeSection: 'animations' }, icon: Palette },
+      { id: 'fn_popups', title: 'Ads & Announcements Pop-ups', subtitle: 'Publish dismissible board ads & global announcements', keywords: 'ads advertisement popup announcement alert notice banner close', target: { tab: 'popups' }, icon: MessageSquare },
+      { id: 'fn_free_mode', title: 'Free Mode & Demo Currency Panel', subtitle: 'Toggle free version, ads, daily refills & virtual credits', keywords: 'free mode demo virtual currency credits refill premium ads toggle', target: { tab: 'free_mode' }, icon: Coins },
+      { id: 'fn_system_credit', title: 'System Credit Account & Escrow', subtitle: 'Configure board credit account, system charge %, auto-collect & ledger', keywords: 'system credit account escrow board charge rake commission ledger balance', target: { tab: 'system_credit' }, icon: Coins },
       { id: 'fn_config', title: 'Configuration & Flags', subtitle: 'Kill switches, geo-fence, slabs, currencies & policies', keywords: 'config configuration flags maintenance geo fence restricted countries policy terms privacy slab timer rake', target: { tab: 'config' }, icon: Settings },
       { id: 'fn_activity', title: 'Activity Log (Admin Only)', subtitle: 'Create & inspect manual/system administrative logs', keywords: 'activity log audit note history admin record export csv', target: { tab: 'activity_log' }, icon: ClipboardList },
       { id: 'fn_qa', title: 'QA Suite', subtitle: 'Run automated platform verification checks', keywords: 'qa test suite audit check verify diagnostic', target: { tab: 'qa' }, icon: Shield },

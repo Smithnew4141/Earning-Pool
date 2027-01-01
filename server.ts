@@ -1225,6 +1225,11 @@ async function createServer() {
     | 'admin_layout'
     | 'merchants'
     | 'notifications'
+    | 'animations'
+    | 'popups'
+    | 'game_modes'
+    | 'presence'
+    | 'system_credit'
     | 'config';
   const sseClients = new Set<express.Response>();
   let realtimeVersion = 1;
@@ -1236,6 +1241,11 @@ async function createServer() {
     admin_layout: 1,
     merchants: 1,
     notifications: 1,
+    animations: 1,
+    popups: 1,
+    game_modes: 1,
+    presence: 1,
+    system_credit: 1,
   };
 
   function broadcastRealtimeEvent(topic: RealtimeTopic): void {
@@ -3490,8 +3500,22 @@ async function createServer() {
     updatedAt: string;
   }
 
+  interface ServerCountdownAudioConfig {
+    enabled: boolean;
+    thresholdSec: number;
+    heartbeatEnabled: boolean;
+    bellEnabled: boolean;
+    heartbeatVolume: number;
+    bellVolume: number;
+    style: 'heartbeat_bell' | 'intense_heartbeat' | 'classic_bell';
+    bpmStart: number;
+    bpmEnd: number;
+    updatedAt: string;
+  }
+
   interface ServerAudioGlobalConfig {
     slots: Record<ServerAudioSlotKey, ServerAudioSlotConfig>;
+    countdownConfig: ServerCountdownAudioConfig;
     updatedAt: string;
   }
 
@@ -3532,6 +3556,21 @@ async function createServer() {
     }
   }
 
+  function buildDefaultCountdownConfig(now = new Date().toISOString()): ServerCountdownAudioConfig {
+    return {
+      enabled: true,
+      thresholdSec: 5, // First 15s: Bell only; final 5s: Bell + Heartbeat synchronized
+      heartbeatEnabled: true,
+      bellEnabled: true,
+      heartbeatVolume: 0.92,
+      bellVolume: 0.78,
+      style: 'heartbeat_bell',
+      bpmStart: 68,
+      bpmEnd: 132,
+      updatedAt: now,
+    };
+  }
+
   function buildDefaultAudioConfig(): ServerAudioGlobalConfig {
     const now = new Date().toISOString();
     const slots = {} as Record<ServerAudioSlotKey, ServerAudioSlotConfig>;
@@ -3545,7 +3584,7 @@ async function createServer() {
         updatedAt: now,
       };
     }
-    return { slots, updatedAt: now };
+    return { slots, countdownConfig: buildDefaultCountdownConfig(now), updatedAt: now };
   }
 
   function loadAudioConfig(): ServerAudioGlobalConfig {
@@ -3571,6 +3610,40 @@ async function createServer() {
             }
           }
           if (typeof parsed.updatedAt === 'string') base.updatedAt = parsed.updatedAt;
+        }
+        const cc = parsed?.countdownConfig;
+        if (cc && typeof cc === 'object') {
+          const validStyles = ['heartbeat_bell', 'intense_heartbeat', 'classic_bell'] as const;
+          const styleVal = (validStyles as readonly string[]).includes(String(cc.style))
+            ? (cc.style as ServerCountdownAudioConfig['style'])
+            : 'heartbeat_bell';
+          base.countdownConfig = {
+            enabled: typeof cc.enabled === 'boolean' ? cc.enabled : true,
+            thresholdSec:
+              typeof cc.thresholdSec === 'number' && Number.isFinite(cc.thresholdSec)
+                ? Math.max(1, Math.min(20, Math.round(cc.thresholdSec)))
+                : 5,
+            heartbeatEnabled: typeof cc.heartbeatEnabled === 'boolean' ? cc.heartbeatEnabled : true,
+            bellEnabled: typeof cc.bellEnabled === 'boolean' ? cc.bellEnabled : true,
+            heartbeatVolume:
+              typeof cc.heartbeatVolume === 'number' && Number.isFinite(cc.heartbeatVolume)
+                ? Math.max(0, Math.min(1, cc.heartbeatVolume))
+                : 0.92,
+            bellVolume:
+              typeof cc.bellVolume === 'number' && Number.isFinite(cc.bellVolume)
+                ? Math.max(0, Math.min(1, cc.bellVolume))
+                : 0.72,
+            style: styleVal,
+            bpmStart:
+              typeof cc.bpmStart === 'number' && Number.isFinite(cc.bpmStart)
+                ? Math.max(50, Math.min(120, Math.round(cc.bpmStart)))
+                : 68,
+            bpmEnd:
+              typeof cc.bpmEnd === 'number' && Number.isFinite(cc.bpmEnd)
+                ? Math.max(80, Math.min(180, Math.round(cc.bpmEnd)))
+                : 132,
+            updatedAt: typeof cc.updatedAt === 'string' ? cc.updatedAt : base.updatedAt,
+          };
         }
       }
     } catch {
@@ -3676,6 +3749,147 @@ async function createServer() {
       res.json(cfg);
     } catch {
       res.status(500).json({ error: 'Failed to persist audio configuration.' });
+    }
+  });
+
+  const countdownAudioPatchSchema = z.object({
+    enabled: z.boolean().optional(),
+    thresholdSec: z.number().int().min(1).max(20).optional(),
+    heartbeatEnabled: z.boolean().optional(),
+    bellEnabled: z.boolean().optional(),
+    heartbeatVolume: z.number().min(0).max(1).optional(),
+    bellVolume: z.number().min(0).max(1).optional(),
+    style: z.enum(['heartbeat_bell', 'intense_heartbeat', 'classic_bell']).optional(),
+    bpmStart: z.number().int().min(50).max(120).optional(),
+    bpmEnd: z.number().int().min(80).max(180).optional(),
+  });
+
+  app.post('/api/audio/countdown-config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_music')) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const parsed = countdownAudioPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid countdown audio configuration.' });
+      return;
+    }
+    const cfg = loadAudioConfig();
+    const now = new Date().toISOString();
+    cfg.countdownConfig = {
+      ...cfg.countdownConfig,
+      ...parsed.data,
+      updatedAt: now,
+    };
+    cfg.updatedAt = now;
+    try {
+      saveAudioConfig(cfg);
+      res.json(cfg);
+    } catch {
+      res.status(500).json({ error: 'Failed to save countdown audio settings.' });
+    }
+  });
+
+  // Safe TTS audio proxy fallback for Android APK WebView / iOS WKWebView when speechSynthesis voices fail
+  const TTS_LANG_ALLOWLIST: Record<string, string> = {
+    en: 'en',
+    bn: 'bn',
+    hi: 'hi',
+    ar: 'ar',
+    ur: 'ur',
+    es: 'es',
+    fr: 'fr',
+    de: 'de',
+    pt: 'pt',
+    ru: 'ru',
+    zh: 'zh-CN',
+    ja: 'ja',
+    ko: 'ko',
+    tr: 'tr',
+    id: 'id',
+    ms: 'ms',
+    th: 'th',
+    vi: 'vi',
+    fil: 'tl',
+    it: 'it',
+    nl: 'nl',
+  };
+  const ttsCache = new Map<string, { data: Buffer; ts: number }>();
+  const ttsRateByIp = new Map<string, { count: number; resetAt: number }>();
+
+  app.get('/api/tts', async (req, res) => {
+    const rawLang = String(req.query.lang || 'en').toLowerCase().split('-')[0].trim();
+    const tl = TTS_LANG_ALLOWLIST[rawLang] || 'en';
+    const text = String(req.query.text || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    if (!text) {
+      res.status(400).json({ error: 'Missing text parameter.' });
+      return;
+    }
+
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const rate = ttsRateByIp.get(ip);
+    if (!rate || now > rate.resetAt) {
+      ttsRateByIp.set(ip, { count: 1, resetAt: now + 60_000 });
+    } else {
+      rate.count += 1;
+      if (rate.count > 24) {
+        res.status(429).json({ error: 'Too many TTS requests.' });
+        return;
+      }
+    }
+
+    const cacheKey = `${tl}:${text}`;
+    const cached = ttsCache.get(cacheKey);
+    if (cached && now - cached.ts < 30 * 60_000) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.send(cached.data);
+      return;
+    }
+
+    try {
+      const targetUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      let upstream: Response;
+      try {
+        upstream = await fetch(targetUrl, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+            Accept: 'audio/mpeg,*/*',
+          },
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!upstream.ok) {
+        res.status(503).json({ error: 'TTS service unavailable.' });
+        return;
+      }
+      const arr = await upstream.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (buf.length < 256 || buf.length > 512 * 1024) {
+        res.status(503).json({ error: 'Unexpected TTS audio response.' });
+        return;
+      }
+      if (ttsCache.size >= 60) {
+        const oldestKey = ttsCache.keys().next().value;
+        if (oldestKey) ttsCache.delete(oldestKey);
+      }
+      ttsCache.set(cacheKey, { data: buf, ts: now });
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.send(buf);
+    } catch {
+      res.status(503).json({ error: 'TTS service unreachable.' });
     }
   });
 
@@ -3961,6 +4175,7 @@ async function createServer() {
     buttonGapPx: 14,
     buttonRowGapPx: 14,
     bottomSafeMarginPx: 16,
+    profileTopMarginPx: 12,
     roleToggles: {
       adminCustomThemesEnabled: true,
       editorPortalEnabled: true,
@@ -3997,6 +4212,7 @@ async function createServer() {
     buttonGapPx: z.number().min(6).max(32).optional(),
     buttonRowGapPx: z.number().min(6).max(32).optional(),
     bottomSafeMarginPx: z.number().min(6).max(48).optional(),
+    profileTopMarginPx: z.number().min(0).max(160).optional(),
     roleToggles: z
       .object({
         adminCustomThemesEnabled: z.boolean().optional(),
@@ -5292,7 +5508,75 @@ async function createServer() {
     };
     store.merchants.unshift(merchant);
     writeJsonFile(MERCHANTS_FILE, store);
+    emitSystemNotification({
+      eventKey: 'merchant_registration',
+      title: 'New Merchant Registration',
+      message: `${merchant.businessName} (${merchant.fullName}, ${merchant.country}) submitted a merchant application.`,
+      severity: 'warning',
+      senderUid: caller.uid,
+      senderName: caller.email ? caller.email.split('@')[0] : 'Admin',
+    });
+    broadcastRealtimeEvent('merchants');
+    broadcastRealtimeEvent('notifications');
     res.status(201).json({ merchant });
+  });
+
+  // Public merchant registration application endpoint (alerts Admin immediately)
+  app.post('/api/merchants/apply', async (req, res) => {
+    const ip = parseClientIp(req);
+    if (hitRateLimit(`merchant_apply:${ip}`, 8, 60_000)) {
+      res.status(429).json({ error: 'Too many merchant applications. Please try again later.' });
+      return;
+    }
+    const parsed = createMerchantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid merchant registration data.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    const store = loadMerchantStore();
+    const now = new Date().toISOString();
+    const d = parsed.data;
+    const merchant: ServerMerchantRecord = {
+      merchantId: `mrc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      fullName: d.fullName,
+      businessName: d.businessName,
+      email: d.email,
+      phone: d.phone,
+      country: d.country,
+      kycDocType: d.kycDocType,
+      kycDocNumber: d.kycDocNumber,
+      kycStatus: 'PENDING',
+      agreedToMerchantPolicy: true,
+      status: 'ACTIVE',
+      commissionBonusPct: store.config.defaultCommissionPct,
+      flatRewardMinor: store.config.defaultFlatRewardMinor,
+      totalRewardsEarnedMinor: 0,
+      retainedPersonalData: true,
+      ...(d.notes ? { notes: d.notes } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.merchants.unshift(merchant);
+    writeJsonFile(MERCHANTS_FILE, store);
+
+    emitSystemNotification({
+      eventKey: 'merchant_registration',
+      title: 'Merchant Application Submitted',
+      message: `${merchant.businessName} (${merchant.fullName}, ${merchant.country}) applied for merchant verification.`,
+      severity: 'warning',
+      senderUid: caller?.uid || merchant.merchantId,
+      senderName: merchant.fullName,
+    });
+    broadcastRealtimeEvent('merchants');
+    broadcastRealtimeEvent('notifications');
+
+    res.status(201).json({
+      ok: true,
+      merchantId: merchant.merchantId,
+      kycStatus: merchant.kycStatus,
+      createdAt: merchant.createdAt,
+    });
   });
 
   app.post('/api/merchants/config', async (req, res) => {
@@ -5855,6 +6139,7 @@ async function createServer() {
     | 'withdraw_complete'
     | 'live_chat_request'
     | 'live_chat_message'
+    | 'merchant_registration'
     | 'system_error_warning';
   type NotifStaffRole = 'ADMIN' | 'MODERATOR' | 'EDITOR';
   type NotifRecipientRole = NotifStaffRole | 'USER';
@@ -5900,6 +6185,7 @@ async function createServer() {
     'withdraw_complete',
     'live_chat_request',
     'live_chat_message',
+    'merchant_registration',
     'system_error_warning',
   ];
   const NOTIF_STAFF_ROLES: NotifStaffRole[] = ['ADMIN', 'MODERATOR', 'EDITOR'];
@@ -5915,6 +6201,7 @@ async function createServer() {
       withdraw_complete: allTrue,
       live_chat_request: allTrue,
       live_chat_message: allTrue,
+      merchant_registration: allTrue,
       system_error_warning: allTrue,
     };
   }
@@ -5924,7 +6211,7 @@ async function createServer() {
       roles: {
         ADMIN: { events: makeDefaultNotifEvents(true), toastEnabled: true, soundEnabled: true },
         MODERATOR: {
-          events: { ...makeDefaultNotifEvents(true), system_error_warning: false },
+          events: { ...makeDefaultNotifEvents(true), merchant_registration: false, system_error_warning: false },
           toastEnabled: true,
           soundEnabled: true,
         },
@@ -5938,6 +6225,7 @@ async function createServer() {
             withdraw_complete: false,
             live_chat_request: true,
             live_chat_message: true,
+            merchant_registration: false,
             system_error_warning: false,
           },
           toastEnabled: true,
@@ -6139,6 +6427,7 @@ async function createServer() {
     withdraw_complete: z.boolean(),
     live_chat_request: z.boolean(),
     live_chat_message: z.boolean(),
+    merchant_registration: z.boolean().optional().default(true),
     system_error_warning: z.boolean(),
   });
   const notifRolePrefsSchema = z.object({
@@ -6465,6 +6754,7 @@ async function createServer() {
       'withdraw_complete',
       'live_chat_request',
       'live_chat_message',
+      'merchant_registration',
       'system_error_warning',
     ]),
     title: z.string().trim().min(1).max(120),
@@ -6770,6 +7060,910 @@ async function createServer() {
     });
   });
 
+  // =========================================================================
+  // Custom Board Animations, Pop-up Ads/Announcements, Free Mode & Presence
+  // =========================================================================
+  const ANIMATIONS_FILE = path.join(PLATFORM_DATA_DIR, 'board-animations.json');
+  const POPUPS_FILE = path.join(PLATFORM_DATA_DIR, 'platform-popups.json');
+  const GAME_MODES_FILE = path.join(PLATFORM_DATA_DIR, 'game-modes.json');
+  const DEMO_WALLETS_FILE = path.join(PLATFORM_DATA_DIR, 'demo-wallets.json');
+
+  const safeColorHex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+  const safeOptionalUrl = z
+    .string()
+    .trim()
+    .max(600)
+    .optional()
+    .default('')
+    .refine(
+      (v) => v === '' || /^https:\/\//i.test(v) || v.startsWith('/'),
+      'URL must start with https:// or /'
+    );
+
+  const boardAnimationSchema = z.object({
+    id: z.string().trim().min(1).max(80).optional(),
+    name: z.string().trim().min(1).max(80),
+    type: z.enum([
+      'pulse_orb',
+      'floating_spark',
+      'rotating_ring',
+      'glow_wave',
+      'neon_frame',
+      'star_twinkle',
+      'badge_bounce',
+      'confetti_burst',
+    ]),
+    color: safeColorHex,
+    secondaryColor: safeColorHex.default('#fde047'),
+    sizePx: z.number().min(20).max(360),
+    xPct: z.number().min(0).max(100),
+    yPct: z.number().min(0).max(100),
+    speedSec: z.number().min(0.6).max(20),
+    opacity: z.number().min(0.05).max(1),
+    label: z.string().trim().max(40).optional().default(''),
+    enabled: z.boolean().default(true),
+  });
+
+  type ServerBoardAnimation = z.infer<typeof boardAnimationSchema> & {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+
+  function loadAnimationsStore(): ServerBoardAnimation[] {
+    const raw = readJsonFile<{ items?: ServerBoardAnimation[] }>(ANIMATIONS_FILE, { items: [] });
+    return Array.isArray(raw.items) ? raw.items : [];
+  }
+
+  function saveAnimationsStore(items: ServerBoardAnimation[]): void {
+    writeJsonFile(ANIMATIONS_FILE, { items });
+    broadcastRealtimeEvent('animations');
+  }
+
+  app.get('/api/platform/animations', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items: loadAnimationsStore() });
+  });
+
+  app.post('/api/platform/animations', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_themes'))) {
+      res.status(403).json({ error: 'Admin authorization required to manage board animations.' });
+      return;
+    }
+    const parsed = boardAnimationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid animation payload.' });
+      return;
+    }
+    const items = loadAnimationsStore();
+    const now = new Date().toISOString();
+    const d = parsed.data;
+    if (d.id) {
+      const idx = items.findIndex((it) => it.id === d.id);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], ...d, id: d.id, updatedAt: now };
+        saveAnimationsStore(items);
+        res.json({ item: items[idx], items });
+        return;
+      }
+    }
+    const created: ServerBoardAnimation = {
+      ...d,
+      id: `anim_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    items.unshift(created);
+    saveAnimationsStore(items);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'BOARD_ANIMATION_SAVED',
+      targetType: 'CONFIG',
+      targetId: created.id,
+      summary: `Saved board animation "${created.name}" (${created.type}).`,
+    });
+    res.status(201).json({ item: created, items });
+  });
+
+  app.delete('/api/platform/animations/:id', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_themes'))) {
+      res.status(403).json({ error: 'Admin authorization required to delete board animations.' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    const items = loadAnimationsStore().filter((it) => it.id !== id);
+    saveAnimationsStore(items);
+    res.json({ ok: true, items });
+  });
+
+  // --- Pop-up Ads & Important Announcements ---
+  const optionalHexColor = z
+    .string()
+    .trim()
+    .optional()
+    .default('')
+    .refine((v) => v === '' || /^#[0-9a-fA-F]{6}$/.test(v), 'Color must be a 6-digit hex like #1a1508');
+
+  const popupItemSchema = z.object({
+    id: z.string().trim().min(1).max(80).optional(),
+    kind: z.enum(['ad', 'announcement']),
+    title: z.string().trim().min(1).max(120),
+    message: z.string().trim().max(1000).optional().default(''),
+    imageUrl: safeOptionalUrl,
+    videoUrl: safeOptionalUrl,
+    customHtml: z.string().max(15000).optional().default(''),
+    ctaLabel: z.string().trim().max(40).optional().default(''),
+    ctaUrl: safeOptionalUrl,
+    target: z.enum(['board', 'all']).default('all'),
+    targetUserIds: z
+      .array(z.string().trim().min(1).max(120))
+      .max(200)
+      .optional()
+      .default([]),
+    animationStyle: z
+      .enum(['none', 'pulse', 'float', 'glow', 'bounce', 'slide', 'zoom'])
+      .optional()
+      .default('zoom'),
+    displaySize: z.enum(['compact', 'medium', 'large']).optional().default('medium'),
+    durationSec: z.number().int().min(0).max(300).optional().default(0),
+    bgHex: optionalHexColor,
+    accentHex: optionalHexColor,
+    textHex: optionalHexColor,
+    onlyFreeMode: z.boolean().default(false),
+    enabled: z.boolean().default(true),
+    priority: z.number().int().min(1).max(100).default(10),
+  });
+
+  type ServerPopupItem = z.infer<typeof popupItemSchema> & {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+
+  function loadPopupsStore(): ServerPopupItem[] {
+    const raw = readJsonFile<{ items?: ServerPopupItem[] }>(POPUPS_FILE, { items: [] });
+    return Array.isArray(raw.items) ? raw.items : [];
+  }
+
+  function savePopupsStore(items: ServerPopupItem[]): void {
+    const sorted = [...items].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    writeJsonFile(POPUPS_FILE, { items: sorted });
+    broadcastRealtimeEvent('popups');
+  }
+
+  app.get('/api/platform/popups', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items: loadPopupsStore() });
+  });
+
+  app.post('/api/platform/popups', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to manage pop-ups.' });
+      return;
+    }
+    const parsed = popupItemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid pop-up payload.' });
+      return;
+    }
+    const items = loadPopupsStore();
+    const now = new Date().toISOString();
+    const d = parsed.data;
+    if (d.id) {
+      const idx = items.findIndex((it) => it.id === d.id);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], ...d, id: d.id, updatedAt: now };
+        savePopupsStore(items);
+        res.json({ item: items[idx], items: loadPopupsStore() });
+        return;
+      }
+    }
+    const created: ServerPopupItem = {
+      ...d,
+      id: `pop_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    items.unshift(created);
+    savePopupsStore(items);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: created.kind === 'ad' ? 'AD_POPUP_SAVED' : 'ANNOUNCEMENT_POPUP_SAVED',
+      targetType: 'CONFIG',
+      targetId: created.id,
+      summary: `Published ${created.kind} pop-up "${created.title}".`,
+    });
+    res.status(201).json({ item: created, items: loadPopupsStore() });
+  });
+
+  app.delete('/api/platform/popups/:id', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to delete pop-ups.' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    const items = loadPopupsStore().filter((it) => it.id !== id);
+    savePopupsStore(items);
+    res.json({ ok: true, items: loadPopupsStore() });
+  });
+
+  // --- Free Mode (Demo Version) vs Premium (Real-Money) Configuration ---
+  const DEFAULT_GAME_MODES = {
+    freeModeEnabled: true,
+    freeModeAdsEnabled: true,
+    defaultDemoCreditsMinor: 100000, // $1,000.00 demo balance
+    dailyDemoRefillMinor: 25000, // $250.00 daily refill
+    maxDemoStakeMinor: 10000, // $100.00 max demo stake
+    demoRefillEnabled: true,
+    freeModeLabel: 'Free Play (Demo)',
+    premiumModeLabel: 'Premium (Real Money)',
+    freeModeNotice: 'Practice free with virtual demo credits. Switch to Premium for real-money tables.',
+    updatedAt: '',
+    updatedBy: 'SYSTEM',
+  };
+
+  const gameModesPatchSchema = z.object({
+    freeModeEnabled: z.boolean().optional(),
+    freeModeAdsEnabled: z.boolean().optional(),
+    defaultDemoCreditsMinor: z.number().int().min(0).max(100_000_000).optional(),
+    dailyDemoRefillMinor: z.number().int().min(0).max(50_000_000).optional(),
+    maxDemoStakeMinor: z.number().int().min(100).max(50_000_000).optional(),
+    demoRefillEnabled: z.boolean().optional(),
+    freeModeLabel: z.string().trim().min(2).max(40).optional(),
+    premiumModeLabel: z.string().trim().min(2).max(40).optional(),
+    freeModeNotice: z.string().trim().max(240).optional(),
+  });
+
+  function loadGameModesConfig() {
+    const saved = readJsonFile<Partial<typeof DEFAULT_GAME_MODES>>(GAME_MODES_FILE, {});
+    return { ...DEFAULT_GAME_MODES, ...saved };
+  }
+
+  interface ServerDemoWallet {
+    uid: string;
+    displayName: string;
+    balanceMinor: number;
+    lastRefillDate: string;
+    totalRefills: number;
+    updatedAt: string;
+  }
+
+  function loadDemoWallets(): Record<string, ServerDemoWallet> {
+    return readJsonFile<Record<string, ServerDemoWallet>>(DEMO_WALLETS_FILE, {});
+  }
+
+  function saveDemoWallets(map: Record<string, ServerDemoWallet>): void {
+    writeJsonFile(DEMO_WALLETS_FILE, map);
+  }
+
+  app.get('/api/platform/game-modes', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ config: loadGameModesConfig() });
+  });
+
+  app.post('/api/platform/game-modes', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to update game modes.' });
+      return;
+    }
+    const parsed = gameModesPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid game mode configuration.' });
+      return;
+    }
+    const current = loadGameModesConfig();
+    const next = {
+      ...current,
+      ...parsed.data,
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email || caller.uid,
+    };
+    writeJsonFile(GAME_MODES_FILE, next);
+    broadcastRealtimeEvent('game_modes');
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'GAME_MODE_CONFIG_UPDATED',
+      targetType: 'CONFIG',
+      targetId: 'game-modes',
+      summary: `Updated Free Mode (${next.freeModeEnabled ? 'ON' : 'OFF'}), ads=${next.freeModeAdsEnabled ? 'ON' : 'OFF'}, defaultDemo=${next.defaultDemoCreditsMinor}.`,
+    });
+    res.json({ ok: true, config: next });
+  });
+
+  app.get('/api/platform/game-modes/demo-wallets', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const wallets = Object.values(loadDemoWallets()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    res.json({ wallets });
+  });
+
+  app.post('/api/platform/game-modes/demo-wallet', async (req, res) => {
+    const parsed = z
+      .object({
+        uid: z.string().trim().min(1).max(120),
+        displayName: z.string().trim().max(80).optional(),
+        action: z.enum(['get', 'refill', 'set', 'reset_all']),
+        amountMinor: z.number().int().min(0).max(100_000_000).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid demo wallet request.' });
+      return;
+    }
+    const { uid, displayName, action, amountMinor } = parsed.data;
+    const cfg = loadGameModesConfig();
+    const map = loadDemoWallets();
+    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date().toISOString();
+
+    if (action === 'set' || action === 'reset_all') {
+      const caller = await resolveAuthCaller(req);
+      if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+        res.status(403).json({ error: 'Admin authorization required to adjust demo balances.' });
+        return;
+      }
+      if (action === 'reset_all') {
+        const targetBal = typeof amountMinor === 'number' ? amountMinor : cfg.defaultDemoCreditsMinor;
+        for (const key of Object.keys(map)) {
+          map[key] = { ...map[key], balanceMinor: targetBal, updatedAt: now };
+        }
+        saveDemoWallets(map);
+        broadcastRealtimeEvent('game_modes');
+        res.json({ ok: true, count: Object.keys(map).length, balanceMinor: targetBal });
+        return;
+      }
+      const nextBal = typeof amountMinor === 'number' ? amountMinor : cfg.defaultDemoCreditsMinor;
+      map[uid] = {
+        uid,
+        displayName: displayName || map[uid]?.displayName || uid.slice(0, 12),
+        balanceMinor: nextBal,
+        lastRefillDate: map[uid]?.lastRefillDate || '',
+        totalRefills: map[uid]?.totalRefills || 0,
+        updatedAt: now,
+      };
+      saveDemoWallets(map);
+      res.json({ ok: true, wallet: map[uid] });
+      return;
+    }
+
+    if (!map[uid]) {
+      map[uid] = {
+        uid,
+        displayName: displayName || uid.slice(0, 12),
+        balanceMinor: cfg.defaultDemoCreditsMinor,
+        lastRefillDate: today,
+        totalRefills: 1,
+        updatedAt: now,
+      };
+      saveDemoWallets(map);
+      res.json({ ok: true, wallet: map[uid] });
+      return;
+    }
+
+    if (action === 'refill') {
+      if (!cfg.freeModeEnabled || !cfg.demoRefillEnabled) {
+        res.status(403).json({ error: 'Demo refills are currently disabled by admin.' });
+        return;
+      }
+      if (map[uid].lastRefillDate === today) {
+        res.status(400).json({ error: 'Daily demo refill already claimed today.' });
+        return;
+      }
+      map[uid] = {
+        ...map[uid],
+        displayName: displayName || map[uid].displayName,
+        balanceMinor: map[uid].balanceMinor + cfg.dailyDemoRefillMinor,
+        lastRefillDate: today,
+        totalRefills: (map[uid].totalRefills || 0) + 1,
+        updatedAt: now,
+      };
+      saveDemoWallets(map);
+      res.json({ ok: true, wallet: map[uid] });
+      return;
+    }
+
+    res.json({ ok: true, wallet: map[uid] });
+  });
+
+  // --- Player Presence & Offline Round Rejoin Lock ---
+  interface ServerPresenceRecord {
+    uid: string;
+    displayName: string;
+    roomId: string;
+    roundKey: string;
+    status: 'online' | 'offline';
+    lastSeenMs: number;
+    offlineSinceMs?: number;
+    lockedUntilRoundEnds: boolean;
+  }
+  const presenceByKey = new Map<string, ServerPresenceRecord>();
+  const PRESENCE_STALE_MS = 14_000;
+
+  function pruneAndRefreshPresence(roomId?: string): ServerPresenceRecord[] {
+    const now = Date.now();
+    let changed = false;
+    const out: ServerPresenceRecord[] = [];
+    for (const [k, rec] of presenceByKey.entries()) {
+      if (now - rec.lastSeenMs > 45 * 60_000) {
+        presenceByKey.delete(k);
+        continue;
+      }
+      if (rec.status === 'online' && now - rec.lastSeenMs > PRESENCE_STALE_MS) {
+        rec.status = 'offline';
+        rec.offlineSinceMs = now;
+        if (rec.roundKey) rec.lockedUntilRoundEnds = true;
+        changed = true;
+      }
+      if (!roomId || rec.roomId === roomId) {
+        out.push({ ...rec });
+      }
+    }
+    if (changed) broadcastRealtimeEvent('presence');
+    return out;
+  }
+
+  app.get('/api/presence/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const roomId = typeof req.query.roomId === 'string' ? req.query.roomId.trim() : '';
+    const entries = pruneAndRefreshPresence(roomId || undefined);
+    res.json({ ok: true, entries, serverNowMs: Date.now() });
+  });
+
+  app.post('/api/presence/heartbeat', (req, res) => {
+    const parsed = z
+      .object({
+        uid: z.string().trim().min(1).max(120),
+        displayName: z.string().trim().max(80).optional().default('Player'),
+        roomId: z.string().trim().min(1).max(120),
+        roundKey: z.string().trim().max(160).optional().default(''),
+        isSeated: z.boolean().optional().default(false),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid heartbeat payload.' });
+      return;
+    }
+    const { uid, displayName, roomId, roundKey, isSeated } = parsed.data;
+    const key = `${roomId}:${uid}`;
+    const existing = presenceByKey.get(key);
+    const now = Date.now();
+    // If player previously exited unexpectedly in this same active round, keep them locked offline until round ends.
+    if (
+      existing &&
+      existing.lockedUntilRoundEnds &&
+      roundKey &&
+      existing.roundKey === roundKey
+    ) {
+      res.json({ ok: true, locked: true, entry: existing });
+      return;
+    }
+    const nextRec: ServerPresenceRecord = {
+      uid,
+      displayName,
+      roomId,
+      roundKey: isSeated ? roundKey : '',
+      status: 'online',
+      lastSeenMs: now,
+      lockedUntilRoundEnds: false,
+    };
+    const statusChanged = !existing || existing.status !== 'online';
+    presenceByKey.set(key, nextRec);
+    if (statusChanged) broadcastRealtimeEvent('presence');
+    res.json({ ok: true, locked: false, entry: nextRec });
+  });
+
+  app.post('/api/presence/offline', (req, res) => {
+    const body = typeof req.body === 'string' ? (() => { try { return JSON.parse(req.body); } catch { return {}; } })() : (req.body || {});
+    const parsed = z
+      .object({
+        uid: z.string().trim().min(1).max(120),
+        roomId: z.string().trim().min(1).max(120),
+        roundKey: z.string().trim().max(160).optional().default(''),
+        isSeated: z.boolean().optional().default(true),
+      })
+      .safeParse(body);
+    if (!parsed.success) {
+      res.status(200).json({ ok: false });
+      return;
+    }
+    const { uid, roomId, roundKey, isSeated } = parsed.data;
+    const key = `${roomId}:${uid}`;
+    const existing = presenceByKey.get(key);
+    const now = Date.now();
+    const rec: ServerPresenceRecord = {
+      uid,
+      displayName: existing?.displayName || 'Player',
+      roomId,
+      roundKey: roundKey || existing?.roundKey || '',
+      status: 'offline',
+      lastSeenMs: now,
+      offlineSinceMs: now,
+      lockedUntilRoundEnds: Boolean(isSeated && (roundKey || existing?.roundKey)),
+    };
+    presenceByKey.set(key, rec);
+    broadcastRealtimeEvent('presence');
+    res.json({ ok: true, entry: rec });
+  });
+
+  app.post('/api/presence/round-end', (req, res) => {
+    const parsed = z
+      .object({
+        roomId: z.string().trim().min(1).max(120),
+        roundKey: z.string().trim().max(160).optional().default(''),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid round-end payload.' });
+      return;
+    }
+    const { roomId, roundKey } = parsed.data;
+    let cleared = 0;
+    for (const [k, rec] of presenceByKey.entries()) {
+      if (rec.roomId === roomId && (!roundKey || !rec.roundKey || rec.roundKey === roundKey)) {
+        presenceByKey.delete(k);
+        cleared += 1;
+      }
+    }
+    if (cleared > 0) broadcastRealtimeEvent('presence');
+    res.json({ ok: true, cleared });
+  });
+
+  // =========================================================================
+  // System Credit Account (Board Escrow, System Charges & Admin Credit Ledger)
+  // =========================================================================
+  const SYSTEM_CREDIT_FILE = path.join(PLATFORM_DATA_DIR, 'system-credit.json');
+
+  interface ServerSystemCreditConfig {
+    accountName: string;
+    accountId: string;
+    defaultCurrency: string;
+    systemChargeBps: number;
+    autoCollectStakes: boolean;
+    autoCreditCharges: boolean;
+    minReserveMinor: number;
+    notes: string;
+    updatedAt: string;
+    updatedBy: string;
+  }
+
+  interface ServerSystemCreditSummary {
+    currency: string;
+    totalStakesCollectedMinor: number;
+    totalChargesEarnedMinor: number;
+    totalPrizesDisbursedMinor: number;
+    adminNetAdjustmentMinor: number;
+    netBalanceMinor: number;
+  }
+
+  interface ServerSystemCreditLedgerEntry {
+    entryId: string;
+    idempotencyKey: string;
+    type:
+      | 'STAKE_COLLECTED'
+      | 'SYSTEM_CHARGE_CREDIT'
+      | 'PRIZE_DISBURSED'
+      | 'ADMIN_CREDIT'
+      | 'ADMIN_DEBIT';
+    currency: string;
+    amountMinor: number;
+    roomId?: string;
+    cycle?: number;
+    actorUid?: string;
+    note: string;
+    balanceAfterMinor: number;
+    createdAt: string;
+  }
+
+  interface ServerSystemCreditStore {
+    config: ServerSystemCreditConfig;
+    summaries: Record<string, ServerSystemCreditSummary>;
+    ledger: ServerSystemCreditLedgerEntry[];
+  }
+
+  const DEFAULT_SYSTEM_CREDIT_STORE: ServerSystemCreditStore = {
+    config: {
+      accountName: 'Earning Pool Master System Credit Account',
+      accountId: 'SYS-CREDIT-001',
+      defaultCurrency: 'USD',
+      systemChargeBps: 1000,
+      autoCollectStakes: true,
+      autoCreditCharges: true,
+      minReserveMinor: 100000,
+      notes: 'Collects board stakes during rounds and automatically receives deducted system charges.',
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'SYSTEM',
+    },
+    summaries: {
+      USD: {
+        currency: 'USD',
+        totalStakesCollectedMinor: 0,
+        totalChargesEarnedMinor: 0,
+        totalPrizesDisbursedMinor: 0,
+        adminNetAdjustmentMinor: 0,
+        netBalanceMinor: 0,
+      },
+    },
+    ledger: [],
+  };
+
+  function ensureSystemCreditSummary(
+    store: ServerSystemCreditStore,
+    currency: string
+  ): ServerSystemCreditSummary {
+    const code = currency.toUpperCase().slice(0, 10) || 'USD';
+    if (!store.summaries[code]) {
+      store.summaries[code] = {
+        currency: code,
+        totalStakesCollectedMinor: 0,
+        totalChargesEarnedMinor: 0,
+        totalPrizesDisbursedMinor: 0,
+        adminNetAdjustmentMinor: 0,
+        netBalanceMinor: 0,
+      };
+    }
+    return store.summaries[code];
+  }
+
+  function loadSystemCreditStore(): ServerSystemCreditStore {
+    const raw = readJsonFile<Partial<ServerSystemCreditStore>>(
+      SYSTEM_CREDIT_FILE,
+      DEFAULT_SYSTEM_CREDIT_STORE
+    );
+    return {
+      config: {
+        ...DEFAULT_SYSTEM_CREDIT_STORE.config,
+        ...(raw.config || {}),
+      },
+      summaries: raw.summaries && typeof raw.summaries === 'object' ? raw.summaries : { ...DEFAULT_SYSTEM_CREDIT_STORE.summaries },
+      ledger: Array.isArray(raw.ledger) ? raw.ledger : [],
+    };
+  }
+
+  function saveSystemCreditStore(store: ServerSystemCreditStore): void {
+    // Keep newest 500 ledger entries to keep file compact while preserving all cumulative summaries.
+    store.ledger = store.ledger.slice(0, 500);
+    writeJsonFile(SYSTEM_CREDIT_FILE, store);
+    broadcastRealtimeEvent('system_credit');
+  }
+
+  function appendSystemCreditEntry(
+    store: ServerSystemCreditStore,
+    input: {
+      idempotencyKey: string;
+      type: ServerSystemCreditLedgerEntry['type'];
+      currency: string;
+      amountMinor: number;
+      roomId?: string;
+      cycle?: number;
+      actorUid?: string;
+      note: string;
+    }
+  ): { duplicate: boolean; entry: ServerSystemCreditLedgerEntry } {
+    const existing = store.ledger.find((e) => e.idempotencyKey === input.idempotencyKey);
+    if (existing) {
+      return { duplicate: true, entry: existing };
+    }
+    const currency = input.currency.toUpperCase().slice(0, 10) || 'USD';
+    const summary = ensureSystemCreditSummary(store, currency);
+    const absAmount = Math.abs(Math.round(input.amountMinor));
+    let signedDelta = 0;
+
+    switch (input.type) {
+      case 'STAKE_COLLECTED':
+        signedDelta = absAmount;
+        summary.totalStakesCollectedMinor += absAmount;
+        break;
+      case 'SYSTEM_CHARGE_CREDIT':
+        signedDelta = absAmount;
+        summary.totalChargesEarnedMinor += absAmount;
+        break;
+      case 'PRIZE_DISBURSED':
+        signedDelta = -absAmount;
+        summary.totalPrizesDisbursedMinor += absAmount;
+        break;
+      case 'ADMIN_CREDIT':
+        signedDelta = absAmount;
+        summary.adminNetAdjustmentMinor += absAmount;
+        break;
+      case 'ADMIN_DEBIT':
+        signedDelta = -absAmount;
+        summary.adminNetAdjustmentMinor -= absAmount;
+        break;
+    }
+
+    summary.netBalanceMinor += signedDelta;
+
+    const entry: ServerSystemCreditLedgerEntry = {
+      entryId: `sc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      idempotencyKey: input.idempotencyKey,
+      type: input.type,
+      currency,
+      amountMinor: signedDelta,
+      roomId: input.roomId,
+      cycle: input.cycle,
+      actorUid: input.actorUid,
+      note: input.note.slice(0, 240),
+      balanceAfterMinor: summary.netBalanceMinor,
+      createdAt: new Date().toISOString(),
+    };
+    store.ledger.unshift(entry);
+    return { duplicate: false, entry };
+  }
+
+  // Public minimal read for board client (only charge % & account label, no sensitive ledger)
+  app.get('/api/platform/system-credit/public', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const store = loadSystemCreditStore();
+    res.json({
+      accountName: store.config.accountName,
+      accountId: store.config.accountId,
+      systemChargeBps: store.config.systemChargeBps,
+      autoCollectStakes: store.config.autoCollectStakes,
+      autoCreditCharges: store.config.autoCreditCharges,
+    });
+  });
+
+  // Admin full read (config + currency summaries + ledger)
+  app.get('/api/platform/system-credit', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to view System Credit Account.' });
+      return;
+    }
+    const store = loadSystemCreditStore();
+    res.json(store);
+  });
+
+  // Admin update config
+  app.post('/api/platform/system-credit/config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to configure System Credit Account.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        accountName: z.string().trim().min(2).max(120).optional(),
+        accountId: z.string().trim().min(2).max(60).optional(),
+        defaultCurrency: z.string().trim().min(3).max(10).optional(),
+        systemChargeBps: z.number().int().min(0).max(5000).optional(),
+        autoCollectStakes: z.boolean().optional(),
+        autoCreditCharges: z.boolean().optional(),
+        minReserveMinor: z.number().int().min(0).max(1_000_000_000).optional(),
+        notes: z.string().trim().max(400).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid System Credit config.' });
+      return;
+    }
+    const store = loadSystemCreditStore();
+    const d = parsed.data;
+    store.config = {
+      ...store.config,
+      ...(d.accountName !== undefined ? { accountName: d.accountName } : {}),
+      ...(d.accountId !== undefined ? { accountId: d.accountId } : {}),
+      ...(d.defaultCurrency !== undefined ? { defaultCurrency: d.defaultCurrency.toUpperCase() } : {}),
+      ...(d.systemChargeBps !== undefined ? { systemChargeBps: d.systemChargeBps } : {}),
+      ...(d.autoCollectStakes !== undefined ? { autoCollectStakes: d.autoCollectStakes } : {}),
+      ...(d.autoCreditCharges !== undefined ? { autoCreditCharges: d.autoCreditCharges } : {}),
+      ...(d.minReserveMinor !== undefined ? { minReserveMinor: d.minReserveMinor } : {}),
+      ...(d.notes !== undefined ? { notes: d.notes } : {}),
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email || caller.uid,
+    };
+    ensureSystemCreditSummary(store, store.config.defaultCurrency);
+    saveSystemCreditStore(store);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'SYSTEM_CREDIT_CONFIG_UPDATED',
+      targetType: 'CONFIG',
+      targetId: store.config.accountId,
+      summary: `Updated System Credit Account "${store.config.accountName}" (${(store.config.systemChargeBps / 100).toFixed(2)}% charge).`,
+    });
+    res.json(store);
+  });
+
+  // Admin manual credit / debit adjustment
+  app.post('/api/platform/system-credit/adjust', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller || (!caller.isAdmin && !callerHasPermission(caller, 'manage_config'))) {
+      res.status(403).json({ error: 'Admin authorization required to adjust System Credit Account.' });
+      return;
+    }
+    const parsed = z
+      .object({
+        direction: z.enum(['credit', 'debit']),
+        currency: z.string().trim().min(3).max(10).default('USD'),
+        amountMinor: z.number().int().min(1).max(100_000_000_00),
+        note: z.string().trim().min(2).max(240),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment payload.' });
+      return;
+    }
+    const store = loadSystemCreditStore();
+    const { direction, currency, amountMinor, note } = parsed.data;
+    const type = direction === 'credit' ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT';
+    const { entry } = appendSystemCreditEntry(store, {
+      idempotencyKey: `admin_adj_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      type,
+      currency,
+      amountMinor,
+      actorUid: caller.uid,
+      note,
+    });
+    saveSystemCreditStore(store);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: direction === 'credit' ? 'SYSTEM_CREDIT_MANUAL_ADD' : 'SYSTEM_CREDIT_MANUAL_DEBIT',
+      targetType: 'TREASURY',
+      targetId: store.config.accountId,
+      summary: `${direction.toUpperCase()} ${amountMinor} ${currency.toUpperCase()} — ${note}`,
+    });
+    res.json({ ok: true, entry, state: store });
+  });
+
+  // Idempotent round event hook (stake collected into system board account, charge credited, prize disbursed)
+  app.post('/api/platform/system-credit/record', async (req, res) => {
+    const parsed = z
+      .object({
+        idempotencyKey: z.string().trim().min(6).max(160),
+        type: z.enum(['STAKE_COLLECTED', 'SYSTEM_CHARGE_CREDIT', 'PRIZE_DISBURSED']),
+        currency: z.string().trim().min(3).max(10).default('USD'),
+        amountMinor: z.number().int().min(1).max(50_000_000_00),
+        roomId: z.string().trim().max(120).optional(),
+        cycle: z.number().int().min(0).max(10_000_000).optional(),
+        note: z.string().trim().max(240).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid system credit record payload.' });
+      return;
+    }
+    const caller = await resolveAuthCaller(req);
+    const store = loadSystemCreditStore();
+    if (parsed.data.type === 'STAKE_COLLECTED' && !store.config.autoCollectStakes) {
+      res.json({ ok: true, skipped: true, reason: 'autoCollectStakes disabled' });
+      return;
+    }
+    if (parsed.data.type === 'SYSTEM_CHARGE_CREDIT' && !store.config.autoCreditCharges) {
+      res.json({ ok: true, skipped: true, reason: 'autoCreditCharges disabled' });
+      return;
+    }
+    const { duplicate, entry } = appendSystemCreditEntry(store, {
+      idempotencyKey: parsed.data.idempotencyKey,
+      type: parsed.data.type,
+      currency: parsed.data.currency,
+      amountMinor: parsed.data.amountMinor,
+      roomId: parsed.data.roomId,
+      cycle: parsed.data.cycle,
+      actorUid: caller?.uid || 'ROUND_BOT',
+      note:
+        parsed.data.note ||
+        `${parsed.data.type} for room ${parsed.data.roomId || 'unknown'} cycle #${parsed.data.cycle ?? 0}`,
+    });
+    if (!duplicate) {
+      saveSystemCreditStore(store);
+    }
+    res.json({ ok: true, duplicate, entry });
+  });
+
   // Unknown API route handler
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
@@ -6836,6 +8030,7 @@ async function createServer() {
 </body>
 </html>`);
   });
+
 
   const httpServer = http.createServer(app);
   const isProd =

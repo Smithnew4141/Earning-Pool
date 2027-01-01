@@ -20,7 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Bell, Check, CheckCircle2, ClipboardList, Coins, KeyRound, Music, Palette, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { Bell, Check, CheckCircle2, ClipboardList, Coins, Gamepad2, KeyRound, Landmark, Megaphone, Music, Palette, Pencil, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sliders, Sparkles, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import {
   AdminCustomizerDrawer,
   AdminLayoutProvider,
@@ -29,7 +29,9 @@ import {
   useAdminLayout,
 } from './AdminLayoutCustomizer';
 import { AdminActivityLogPanel } from './AdminActivityLogPanel';
+import { AdminAnimationsPanel } from './AdminAnimationsPanel';
 import { AdminCacheCleanerCard } from './AdminCacheCleanerCard';
+import { AdminFreeModePanel } from './AdminFreeModePanel';
 import { AdminGlobalSearch, type AdminSearchTarget, type UserContactInfo } from './AdminGlobalSearch';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminMerchantPanel } from './AdminMerchantPanel';
@@ -37,7 +39,9 @@ import { AdminMusicPanel } from './AdminMusicPanel';
 import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminP2PPanel } from './AdminP2PPanel';
 import { AdminPoliciesPanel } from './AdminPoliciesPanel';
+import { AdminPopupsPanel } from './AdminPopupsPanel';
 import { AdminReferralsPanel } from './AdminReferralsPanel';
+import { AdminSystemCreditPanel } from './AdminSystemCreditPanel';
 import { AdminThemesPanel } from './AdminThemesPanel';
 import { NotificationBell } from './NotificationBell';
 import { ConfigurationBarsPanel } from './ConfigurationBarsPanel';
@@ -111,6 +115,9 @@ export type AdminTab =
   | 'p2p'
   | 'support'
   | 'customize'
+  | 'popups'
+  | 'free_mode'
+  | 'system_credit'
   | 'config'
   | 'notifications'
   | 'activity_log'
@@ -205,6 +212,9 @@ export function AdminPanel({
           userPermissions.includes('manage_music') ||
           userPermissions.includes('manage_themes'),
       },
+      { id: 'popups', label: 'Ads & Alerts', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      { id: 'free_mode', label: 'Free Mode', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
+      { id: 'system_credit', label: 'System Credit', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
       { id: 'config', label: 'Configuration', allowed: isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config') },
       {
         id: 'notifications',
@@ -377,7 +387,7 @@ export function AdminPanel({
   const [telemetryFilter, setTelemetryFilter] = useState('');
 
   const [backendOnlyUids, setBackendOnlyUids] = useState<Set<string>>(() => new Set());
-  const [customizeSubTab, setCustomizeSubTab] = useState<'themes' | 'music'>('themes');
+  const [customizeSubTab, setCustomizeSubTab] = useState<'themes' | 'music' | 'animations'>('themes');
   const [usersSubView, setUsersSubView] = useState<'accounts' | 'tracking'>('accounts');
   const [merchantsList, setMerchantsList] = useState<MerchantRecord[]>([]);
   const [merchantSearchSeed, setMerchantSearchSeed] = useState('');
@@ -2714,7 +2724,40 @@ export function AdminPanel({
           </CustomAdminElement>
         )}
 
-        {/* TAB: UNIFIED CUSTOMIZE (THEMES & MARGINS + CUSTOM MUSIC) */}
+        {/* TAB: ADS & ANNOUNCEMENTS POP-UPS */}
+        {tab === 'popups' && (
+          <CustomAdminElement id="tab-popups" label="Ads & Announcements Panel">
+            <AdminPopupsPanel
+              canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_config')}
+              adminSessionToken={adminSessionToken}
+              onNotify={onNotify}
+            />
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: DEDICATED FREE MODE / DEMO CURRENCY BACKEND PANEL */}
+        {tab === 'free_mode' && (
+          <CustomAdminElement id="tab-free-mode" label="Free Mode Panel">
+            <AdminFreeModePanel
+              canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_config')}
+              adminSessionToken={adminSessionToken}
+              onNotify={onNotify}
+            />
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: SYSTEM CREDIT ACCOUNT & BOARD ESCROW */}
+        {tab === 'system_credit' && (
+          <CustomAdminElement id="tab-system-credit" label="System Credit Account">
+            <AdminSystemCreditPanel
+              canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_config')}
+              adminSessionToken={adminSessionToken}
+              onNotify={onNotify}
+            />
+          </CustomAdminElement>
+        )}
+
+        {/* TAB: UNIFIED CUSTOMIZE (THEMES & MARGINS + CUSTOM MUSIC + BOARD ANIMATIONS) */}
         {tab === 'customize' && (
           <CustomAdminElement id="tab-customize" label="Customize Panel">
             <div className="space-y-5">
@@ -2747,6 +2790,20 @@ export function AdminPanel({
                     Custom Music
                   </button>
                 )}
+                {(isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes')) && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomizeSubTab('animations')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      customizeSubTab === 'animations'
+                        ? 'bg-sky-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Board Animations
+                  </button>
+                )}
               </div>
 
               {customizeSubTab === 'music' &&
@@ -2756,6 +2813,13 @@ export function AdminPanel({
                   adminEmailSessionActive={adminEmailSessionActive}
                   adminSessionToken={adminSessionToken}
                   onActivityChanged={() => void refreshActivityLogs()}
+                  onNotify={onNotify}
+                />
+              ) : customizeSubTab === 'animations' &&
+                (isAdmin || adminEmailSessionActive || userPermissions.includes('manage_themes')) ? (
+                <AdminAnimationsPanel
+                  canEdit={isAdmin || adminEmailSessionActive || hasPerm('manage_themes')}
+                  adminSessionToken={adminSessionToken}
                   onNotify={onNotify}
                 />
               ) : (
@@ -3125,6 +3189,15 @@ function AdminLayoutShell({
                   {label === 'Notifications' && (
                     <Bell className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
                   )}
+                  {label === 'Ads & Alerts' && (
+                    <Megaphone className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                  )}
+                  {label === 'Free Mode' && (
+                    <Gamepad2 className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                  )}
+                  {label === 'System Credit' && (
+                    <Landmark className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />
+                  )}
                   {label}
                 </button>
               );
@@ -3134,6 +3207,21 @@ function AdminLayoutShell({
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap justify-end">
             {searchSlot}
             {notificationSlot}
+            {(isAdmin || adminEmailSessionActive || userPermissions.includes('manage_config')) && (
+              <button
+                type="button"
+                onClick={() => setTab('free_mode')}
+                className={`px-3 py-2 text-xs font-bold rounded-lg border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  tab === 'free_mode'
+                    ? 'bg-amber-400 text-slate-950 border-amber-200 shadow-lg'
+                    : 'bg-amber-950/70 hover:bg-amber-900/70 text-amber-200 border-amber-500/60'
+                }`}
+                title="Open dedicated Free Version & Demo Currency backend panel"
+              >
+                <Gamepad2 className="w-3.5 h-3.5" />
+                <span>Free Mode Panel</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => ctx?.setEditMode(!editMode)}

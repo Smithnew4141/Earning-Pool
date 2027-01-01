@@ -24,6 +24,7 @@ import type { AuthModalTab, EmailOtpSession } from './components/AuthModal';
 import type { AdminTab } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingSupportButton } from './components/FloatingSupportButton';
+import { PlatformPopupOverlay } from './components/GameBoardOverlays';
 import { NotificationBell } from './components/NotificationBell';
 import { makeLocalSandboxRoom, PoolBoard } from './components/PoolBoard';
 
@@ -72,9 +73,12 @@ import {
   syncUserAccountAndTelemetry,
 } from './lib/ledgerEngine';
 import {
+  APPEARANCE_UPDATED_EVENT,
   captureReferralCodeFromUrl,
   clearPendingReferralCode,
+  fetchPlatformAppearance,
   fetchReferralChain,
+  getCachedAppearance,
 } from './lib/platformApi';
 import type {
   AdminPermissionKey,
@@ -86,6 +90,7 @@ import type {
   LedgerEntry,
   MediaPermissionState,
   PaymentMethodConfig,
+  PlatformAppearanceConfig,
   ReferralRecord,
   Room,
   SavedUserPaymentMethod,
@@ -226,6 +231,17 @@ function PlatformShell() {
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() => readIsPortraitMobile());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isSoundMuted());
+  const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
+
+  useEffect(() => {
+    void fetchPlatformAppearance().then(setAppearance).catch(() => {});
+    const onAppearance = (e: Event) => {
+      const detail = (e as CustomEvent<PlatformAppearanceConfig>).detail;
+      if (detail) setAppearance(detail);
+    };
+    window.addEventListener(APPEARANCE_UPDATED_EVENT, onAppearance);
+    return () => window.removeEventListener(APPEARANCE_UPDATED_EVENT, onAppearance);
+  }, []);
 
   // Auto-hide header on game board
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
@@ -294,30 +310,86 @@ function PlatformShell() {
 
   // Track viewport orientation for mobile landscape enforcement (User App only)
   useEffect(() => {
+    const getNativeFullscreenEl = (): Element | null => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        mozFullScreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
+      };
+      return (
+        doc.fullscreenElement ||
+        doc.webkitFullscreenElement ||
+        doc.mozFullScreenElement ||
+        doc.msFullscreenElement ||
+        null
+      );
+    };
     const handleResize = () => setIsPortraitMobile(readIsPortraitMobile());
-    const handleFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const handleFs = () => {
+      const activeNative = Boolean(getNativeFullscreenEl());
+      const activePseudo = document.documentElement.getAttribute('data-app-fullscreen') === 'true';
+      setIsFullscreen(activeNative || activePseudo);
+    };
+    const handleEscKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && document.documentElement.getAttribute('data-app-fullscreen') === 'true') {
+        document.documentElement.removeAttribute('data-app-fullscreen');
+        setIsFullscreen(false);
+        const ori = (screen as Screen & { orientation?: { unlock?: () => void } }).orientation;
+        ori?.unlock?.();
+      }
+    };
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', handleResize);
+    window.addEventListener('keydown', handleEscKey);
     document.addEventListener('fullscreenchange', handleFs);
+    document.addEventListener('webkitfullscreenchange', handleFs);
+    document.addEventListener('mozfullscreenchange', handleFs);
+    document.addEventListener('MSFullscreenChange', handleFs);
     return () => {
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
+      window.removeEventListener('keydown', handleEscKey);
       document.removeEventListener('fullscreenchange', handleFs);
+      document.removeEventListener('webkitfullscreenchange', handleFs);
+      document.removeEventListener('mozfullscreenchange', handleFs);
+      document.removeEventListener('MSFullscreenChange', handleFs);
     };
   }, []);
 
-  // Lock to landscape only on the Play game board; allow portrait mode on Profile & Admin
-  useEffect(() => {
-    const orientation = (screen as Screen & { orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void } }).orientation;
+  const applyOrientationMode = useCallback((target: 'landscape' | 'portrait') => {
+    if (typeof window === 'undefined') return;
+    const orientation = (
+      screen as Screen & { orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void } }
+    ).orientation;
     if (!orientation) return;
-    if (mode === 'user' && userTab === 'pools') {
-      orientation.lock?.('landscape').catch(() => {
-        // Browsers typically require fullscreen/gesture; CSS rotation handles fallback automatically.
-      });
-    } else {
-      orientation.unlock?.();
+    try {
+      if (target === 'landscape') {
+        orientation.lock?.('landscape').catch(() => {
+          // Browsers may require fullscreen/gesture; CSS rotation handles fallback automatically.
+        });
+      } else {
+        const p = orientation.lock?.('portrait');
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            orientation.unlock?.();
+          });
+        } else {
+          orientation.unlock?.();
+        }
+      }
+    } catch {
+      // ignore unsupported orientation lock errors
     }
-  }, [mode, userTab]);
+  }, []);
+
+  // Auto landscape on the Play game board; auto portrait on Profile & Admin
+  useEffect(() => {
+    if (mode === 'user' && userTab === 'pools') {
+      applyOrientationMode('landscape');
+    } else {
+      applyOrientationMode('portrait');
+    }
+  }, [mode, userTab, applyOrientationMode]);
 
   const scheduleHeaderHide = useCallback(() => {
     if (hideTimerRef.current) {
@@ -352,19 +424,84 @@ function PlatformShell() {
   }, [scheduleHeaderHide]);
 
   const toggleFullscreen = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        if (userTab === 'pools') {
-          const orientation = (screen as Screen & { orientation?: { lock?: (m: string) => Promise<void> } }).orientation;
-          orientation?.lock?.('landscape').catch(() => {});
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      mozFullScreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+      mozCancelFullScreen?: () => Promise<void> | void;
+      msExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      mozRequestFullScreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const orientation = (screen as Screen & { orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void } }).orientation;
+
+    const nativeActive = Boolean(
+      doc.fullscreenElement ||
+        doc.webkitFullscreenElement ||
+        doc.mozFullScreenElement ||
+        doc.msFullscreenElement
+    );
+    const pseudoActive = rootEl.getAttribute('data-app-fullscreen') === 'true';
+
+    if (!nativeActive && !pseudoActive) {
+      let enteredNative = false;
+      try {
+        if (typeof rootEl.requestFullscreen === 'function') {
+          await rootEl.requestFullscreen();
+          enteredNative = true;
+        } else if (typeof rootEl.webkitRequestFullscreen === 'function') {
+          await rootEl.webkitRequestFullscreen();
+          enteredNative = true;
+        } else if (typeof rootEl.mozRequestFullScreen === 'function') {
+          await rootEl.mozRequestFullScreen();
+          enteredNative = true;
+        } else if (typeof rootEl.msRequestFullscreen === 'function') {
+          await rootEl.msRequestFullscreen();
+          enteredNative = true;
         }
-      } else {
-        await document.exitFullscreen();
+      } catch {
+        enteredNative = false;
+      }
+
+      if (!enteredNative) {
+        // Fallback immersive CSS fullscreen (works seamlessly in Android APK WebView, iOS Safari & iframes)
+        rootEl.setAttribute('data-app-fullscreen', 'true');
+        try {
+          window.scrollTo(0, 1);
+        } catch {
+          // ignore scroll errors
+        }
+      }
+      setIsFullscreen(true);
+      if (userTab === 'pools') {
+        orientation?.lock?.('landscape').catch(() => {});
+      }
+      notify('ok', enteredNative ? 'Fullscreen enabled.' : 'Immersive fullscreen mode enabled.');
+      return;
+    }
+
+    try {
+      if (nativeActive) {
+        if (typeof doc.exitFullscreen === 'function') {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        } else if (typeof doc.mozCancelFullScreen === 'function') {
+          await doc.mozCancelFullScreen();
+        } else if (typeof doc.msExitFullscreen === 'function') {
+          await doc.msExitFullscreen();
+        }
       }
     } catch {
-      // Fullscreen may be restricted inside some sandboxed iframes
+      // ignore exit failure and clear pseudo fullscreen
     }
+    rootEl.removeAttribute('data-app-fullscreen');
+    setIsFullscreen(false);
+    orientation?.unlock?.();
   };
 
   const switchMode = (next: 'user' | 'admin', targetAdminTab?: AdminTab) => {
@@ -452,10 +589,12 @@ function PlatformShell() {
       }
     };
     window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { once: true, passive: true });
     window.addEventListener('keydown', onFirstGesture, { once: true });
     document.addEventListener('click', onDocClick, false);
     return () => {
       window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
       document.removeEventListener('click', onDocClick, false);
       stopBackgroundAmbience();
@@ -1206,7 +1345,10 @@ function PlatformShell() {
         <div className="ep-header-inner w-full h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
-            onClick={() => setUserTab('pools')}
+            onClick={() => {
+              applyOrientationMode('landscape');
+              setUserTab('pools');
+            }}
             className="ep-header-brand font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FDE08D] whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
           >
             <img
@@ -1220,7 +1362,10 @@ function PlatformShell() {
           <nav className="ep-header-nav flex items-center gap-1.5 sm:gap-2 shrink-0" aria-label="Main navigation">
             <button
               type="button"
-              onClick={() => setUserTab('pools')}
+              onClick={() => {
+                applyOrientationMode('landscape');
+                setUserTab('pools');
+              }}
               className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                 isBoard
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
@@ -1234,6 +1379,7 @@ function PlatformShell() {
             <button
               type="button"
               onClick={() => {
+                applyOrientationMode('portrait');
                 if (!fbUser && !emailSession) {
                   handleRequireAuth();
                 } else {
@@ -1288,6 +1434,18 @@ function PlatformShell() {
       {/* Main Content */}
       {isBoard ? (
         <main className="relative flex-1 w-full h-full min-h-0 overflow-hidden bg-[#07060A]">
+          {isFullscreen && !headerVisible && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label="Exit Fullscreen"
+              title="Exit Fullscreen"
+              className="fixed top-2 right-2 z-[75] px-2.5 py-1.5 rounded-full bg-black/75 hover:bg-black border border-[#C5912C]/70 text-[#FDE08D] text-[10px] font-bold flex items-center gap-1 shadow-lg cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>Exit</span>
+            </button>
+          )}
           {isGeoBlocked && (
             <div className="fixed top-14 left-1/2 -translate-x-1/2 z-30 bg-red-950/90 border border-red-700 rounded-xl px-4 py-2 text-xs text-red-100 font-medium shadow-xl">
               Real-money pool operations are restricted in your jurisdiction ({privateInfo?.country}).
@@ -1319,11 +1477,17 @@ function PlatformShell() {
             onGoToDeposit={handleGoToDeposit}
             tutorialActive={tutorialNeeded}
             onCompleteTutorial={handleCompleteTutorial}
+            onRequestLandscape={() => applyOrientationMode('landscape')}
           />
         </main>
       ) : (
         <main className="flex-1 w-full min-h-0 overflow-y-auto bg-[#07060A]">
-          <div className="ep-mobile-shell max-w-5xl mx-auto px-2.5 sm:px-5 pt-[52px] sm:pt-[62px] pb-3 sm:pb-5 space-y-2 sm:space-y-2.5 overflow-x-hidden">
+          <div
+            className="ep-mobile-shell max-w-5xl mx-auto px-2.5 sm:px-5 pb-3 sm:pb-5 space-y-2 sm:space-y-2.5 overflow-x-hidden"
+            style={{
+              paddingTop: `${(isPortraitMobile ? 48 : 56) + (userTab === 'profile' ? Math.max(0, Math.min(160, Math.round(appearance.profileTopMarginPx ?? 12))) : 6)}px`,
+            }}
+          >
             {fbUser && !isAccountVerified && fbUser.email && (
               <div className="bg-amber-950/60 border border-amber-500/45 rounded-xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
                 <div className="space-y-0.5 max-w-xl">
@@ -1559,6 +1723,12 @@ function PlatformShell() {
           />
         </Suspense>
       )}
+      <PlatformPopupOverlay
+        surface="global"
+        isFreeMode={!hasRealDeposit}
+        currentUid={uid}
+        currentAccountId={profile?.accountId || null}
+      />
     </div>
   );
 }

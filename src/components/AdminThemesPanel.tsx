@@ -163,6 +163,7 @@ export function AdminThemesPanel({
           buttonGapPx: cfg.buttonGapPx,
           buttonRowGapPx: cfg.buttonRowGapPx,
           bottomSafeMarginPx: cfg.bottomSafeMarginPx,
+          profileTopMarginPx: cfg.profileTopMarginPx ?? 12,
           roleToggles: cfg.roleToggles,
           boardCharacter: charCfg,
         },
@@ -191,7 +192,7 @@ export function AdminThemesPanel({
   ];
 
   const sliders: Array<{
-    key: 'outerRailPaddingPx' | 'innerBezelPaddingPx' | 'boardOuterMarginPx' | 'buttonGapPx' | 'buttonRowGapPx' | 'bottomSafeMarginPx';
+    key: 'outerRailPaddingPx' | 'innerBezelPaddingPx' | 'boardOuterMarginPx' | 'buttonGapPx' | 'buttonRowGapPx' | 'bottomSafeMarginPx' | 'profileTopMarginPx';
     label: string;
     min: number;
     max: number;
@@ -202,6 +203,7 @@ export function AdminThemesPanel({
     { key: 'buttonGapPx', label: 'Button Horizontal Gap (px)', min: 6, max: 32 },
     { key: 'buttonRowGapPx', label: 'Button Row Vertical Gap (px)', min: 6, max: 32 },
     { key: 'bottomSafeMarginPx', label: 'Bottom Screen Margin (px)', min: 6, max: 48 },
+    { key: 'profileTopMarginPx', label: 'Profile Top Margin Gap (px)', min: 0, max: 160 },
   ];
 
   if (loading) {
@@ -387,22 +389,28 @@ export function AdminThemesPanel({
             Margin & Border Thickness Controls
           </h3>
           <div className="space-y-4">
-            {sliders.map((s) => (
+            {sliders.map((s) => {
+              const sliderVal =
+                s.key === 'profileTopMarginPx'
+                  ? (cfg.profileTopMarginPx ?? 12)
+                  : cfg[s.key];
+              return (
               <div key={s.key} className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">{s.label}</span>
-                  <span className="font-mono font-bold text-emerald-300">{cfg[s.key]}px</span>
+                  <span className="font-mono font-bold text-emerald-300">{sliderVal}px</span>
                 </div>
                 <input
                   type="range"
                   min={s.min}
                   max={s.max}
-                  value={cfg[s.key]}
+                  value={sliderVal}
                   onChange={(e) => setCfg((p) => ({ ...p, [s.key]: Number(e.target.value) }))}
                   className="w-full accent-emerald-500 cursor-pointer"
                 />
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

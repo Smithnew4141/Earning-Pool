@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownUp, Check, ChevronRight, Crown, Layers, Lock, Plus, Table2, X } from 'lucide-react';
+import { ArrowDownUp, Check, ChevronRight, Crown, Layers, Lock, Play, Plus, Table2, X } from 'lucide-react';
 import {
+  getCountdownAudioConfig,
   sfxAnnouncement,
   sfxApplause,
   sfxBallClack,
@@ -32,6 +33,7 @@ import {
   preloadWinnerVfxAssets,
   WinnerVfxExplosionOverlay,
 } from './WinnerVfxCanvas';
+import { BoardCustomAnimationsLayer, PlatformPopupOverlay } from './GameBoardOverlays';
 import { GameplayCoachStrip, type TutorialStepId } from './GameplayTutorial';
 import { PoolBall } from './PoolBall';
 import {
@@ -47,11 +49,30 @@ import {
 import {
   APPEARANCE_UPDATED_EVENT,
   FELT_THEME_STYLES,
+  fetchGameModesConfig,
   fetchPlatformAppearance,
+  fetchRoomPresence,
+  GAME_MODES_UPDATED_EVENT,
   getCachedAppearance,
+  getCachedGameModes,
+  notifyPresenceRoundEnd,
+  PRESENCE_UPDATED_EVENT,
   RAIL_THEME_STYLES,
+  recordSystemCreditEvent,
+  sendPresenceHeartbeat,
+  sendPresenceOfflineBeacon,
 } from '../lib/platformApi';
-import type { CurrencyCode, DrawRecord, PlatformAppearanceConfig, Room, SlabConfig, SystemFlags, Wallet } from '../types/platform';
+import type {
+  CurrencyCode,
+  DrawRecord,
+  GameModeConfig,
+  PlatformAppearanceConfig,
+  PlayerPresenceEntry,
+  Room,
+  SlabConfig,
+  SystemFlags,
+  Wallet,
+} from '../types/platform';
 import vipAvatar1 from '../assets/images/vip/avatar_1.jpg';
 import vipAvatar2 from '../assets/images/vip/avatar_2.jpg';
 import vipAvatar3 from '../assets/images/vip/avatar_3.jpg';
@@ -126,6 +147,7 @@ interface PoolBoardProps {
   onGoToDeposit?: () => void;
   tutorialActive?: boolean;
   onCompleteTutorial?: () => void;
+  onRequestLandscape?: () => void;
 }
 
 // Symmetrical elliptically anchored seat positions keeping all avatars & balls cleanly visible inside mobile & desktop screens
@@ -321,6 +343,7 @@ export function PoolBoard({
   onGoToDeposit,
   tutorialActive = false,
   onCompleteTutorial,
+  onRequestLandscape,
 }: PoolBoardProps) {
   const currencySlabs = useMemo(
     () => slabs.filter((s) => s.currency === currency).sort((a, b) => a.slabNumber - b.slabNumber),
@@ -355,10 +378,30 @@ export function PoolBoard({
   const [dismissedLiveRoomIds, setDismissedLiveRoomIds] = useState<string[]>([]);
   const [settleRetryTick, setSettleRetryTick] = useState<number>(0);
   const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
+  const [gameModes, setGameModes] = useState<GameModeConfig>(() => getCachedGameModes());
+  const [presenceMap, setPresenceMap] = useState<Record<string, PlayerPresenceEntry>>({});
+  const [playModeArmed, setPlayModeArmed] = useState<boolean>(false);
+  const SEAT_PICK_WINDOW_SEC = 15;
+  const [seatPickDeadlineMs, setSeatPickDeadlineMs] = useState<number | null>(null);
+  const [seatExpiredRoomIds, setSeatExpiredRoomIds] = useState<string[]>([]);
+  const collectedStakeRoomsRef = useRef<Set<string>>(new Set());
+  const systemCreditSettledRoomsRef = useRef<Set<string>>(new Set());
+  const lastBallLockTickSecRef = useRef<number | null>(null);
 
   // Eagerly preload celebration girl PNGs so mobile APK & web show them instantly on win
   useEffect(() => {
     preloadWinnerVfxAssets();
+  }, []);
+
+  // Keep Free/Premium game mode settings synced in real time
+  useEffect(() => {
+    void fetchGameModesConfig().then(setGameModes).catch(() => {});
+    const onModes = (e: Event) => {
+      const detail = (e as CustomEvent<GameModeConfig>).detail;
+      if (detail) setGameModes(detail);
+    };
+    window.addEventListener(GAME_MODES_UPDATED_EVENT, onModes);
+    return () => window.removeEventListener(GAME_MODES_UPDATED_EVENT, onModes);
   }, []);
 
   // Live practical first-time user walkthrough state (zero dimmed popup — runs directly on the real board)
@@ -583,13 +626,13 @@ export function PoolBoard({
         setShatterActive(true);
         setBoardShakeActive(true);
         sfxBoardBomb();
-        sfxSettle();
+        const tNoWinSettleSfx = setTimeout(() => sfxSettle(), 380);
         const tShakeEnd = setTimeout(() => setBoardShakeActive(false), 660);
         const tNoWinPopup = setTimeout(() => setShowWinnerPopup(true), 950);
         const tNoWinPopupHide = setTimeout(() => setShowWinnerPopup(false), 3950);
         const tShatterEnd = setTimeout(() => setShatterActive(false), 6200);
-        payoutTimersRef.current.push(tShakeEnd, tNoWinPopup, tNoWinPopupHide, tShatterEnd);
-      }, 450);
+        payoutTimersRef.current.push(tNoWinSettleSfx, tShakeEnd, tNoWinPopup, tNoWinPopupHide, tShatterEnd);
+      }, 500);
       payoutTimersRef.current.push(tNoWinArrive, tNoWinBlast);
       return;
     }
@@ -618,8 +661,17 @@ export function PoolBoard({
         setBoardShakeActive(false);
       }, 660);
 
-      const tClapsAndFanfare = setTimeout(() => {
+      const tClaps = setTimeout(() => {
         sfxApplause(2.6);
+      }, 220);
+
+      const tWinStinger = setTimeout(() => {
+        if (info.isMe) sfxWin();
+        else sfxSettle();
+      }, 340);
+
+      // Voice congratulation enters clearly after the fanfare stinger peaks so it is never drowned out
+      const tVoiceAnnounce = setTimeout(() => {
         const myWinner = info.winners.find((w) => w.isMe);
         const payoutMinorVal = myWinner ? myWinner.payoutMinor : info.payoutMinor;
         const spokenAmt = formatSpokenAmount(payoutMinorVal, currency);
@@ -631,9 +683,7 @@ export function PoolBoard({
           spokenNames,
           { minor: payoutMinorVal, currency }
         );
-        if (info.isMe) sfxWin();
-        else sfxSettle();
-      }, 540);
+      }, 900);
 
       // Show compact Winner Result Popup briefly (3.5s) so users see their amount without blocking the page
       const tPopup = setTimeout(() => {
@@ -648,7 +698,15 @@ export function PoolBoard({
         setShatterActive(false);
       }, 6200);
 
-      payoutTimersRef.current.push(tShakeEnd, tClapsAndFanfare, tPopup, tPopupHide, tShatterEnd);
+      payoutTimersRef.current.push(
+        tShakeEnd,
+        tClaps,
+        tWinStinger,
+        tVoiceAnnounce,
+        tPopup,
+        tPopupHide,
+        tShatterEnd
+      );
     }, 3450);
 
     payoutTimersRef.current.push(tFly, tArrive, tCelebrateStart);
@@ -723,6 +781,17 @@ export function PoolBoard({
     isLiveActivelyCelebrating,
   ]);
 
+  // If the user transitions from demo/unfunded into funded mode while cached demo bots sit on the table,
+  // immediately clear those bots so the player enters an empty board (0/6 seats).
+  const prevHasRealDepositRef = useRef<boolean>(hasRealDeposit);
+  useEffect(() => {
+    const wasFunded = prevHasRealDepositRef.current;
+    prevHasRealDepositRef.current = hasRealDeposit;
+    if (!wasFunded && hasRealDeposit && selectedSlab && demoRoom && demoRoom.seatCount > 0 && !demoRoom.seatUids.includes(uid || '')) {
+      onUpdateDemoRoomRef.current(selectedSlab.slabId, makeLocalSandboxRoom(selectedSlab, 0, demoRoom.cycle));
+    }
+  }, [hasRealDeposit, selectedSlab, demoRoom, uid]);
+
   const fallbackDemoRoom = useMemo(() => {
     if (!selectedSlab) return null;
     return demoRoom || makeLocalSandboxRoom(selectedSlab, !hasRealDeposit ? 4 : 0);
@@ -780,6 +849,97 @@ export function PoolBoard({
 
   const myEffectiveUid = uid || 'demo_you';
   const isSeated = Boolean(activeRoom && activeRoom.seatUids.includes(myEffectiveUid));
+  const currentRoundKey = activeRoom ? `${activeRoom.roomId}_c${activeRoom.cycle}` : '';
+  const myPresence = presenceMap[myEffectiveUid];
+  const isLockedOutForCurrentRound = Boolean(
+    activeRoom &&
+      (activeRoom.status === 'WAITING' || activeRoom.status === 'LOCKED_20S') &&
+      myPresence?.lockedUntilRoundEnds &&
+      myPresence.roundKey === currentRoundKey
+  );
+
+  // Presence heartbeat, unexpected-exit offline beacon, and SSE refresh
+  useEffect(() => {
+    if (!activeRoom || !uid) return;
+    const roomId = activeRoom.roomId;
+    const roundKey = `${activeRoom.roomId}_c${activeRoom.cycle}`;
+    const activeStatus = activeRoom.status === 'WAITING' || activeRoom.status === 'LOCKED_20S';
+
+    const syncPresence = async () => {
+      try {
+        const list = await fetchRoomPresence(roomId);
+        const next: Record<string, PlayerPresenceEntry> = {};
+        for (const entry of list) next[entry.uid] = entry;
+        setPresenceMap(next);
+      } catch {
+        // non-fatal
+      }
+    };
+
+    if (!activeStatus) {
+      void notifyPresenceRoundEnd(roomId, roundKey);
+      return;
+    }
+
+    const sendBeat = () => {
+      if (document.hidden) return;
+      void sendPresenceHeartbeat({
+        uid,
+        displayName,
+        roomId,
+        roundKey,
+        isSeated,
+      })
+        .then((res) => {
+          if (res.entry) {
+            setPresenceMap((prev) => ({ ...prev, [uid]: res.entry! }));
+          }
+        })
+        .catch(() => {});
+    };
+
+    sendBeat();
+    void syncPresence();
+    const timer = window.setInterval(() => {
+      sendBeat();
+      void syncPresence();
+    }, 6_000);
+
+    const markOffline = () => {
+      if (!isSeated) return;
+      sendPresenceOfflineBeacon({
+        uid,
+        roomId,
+        roundKey,
+        isSeated: true,
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        markOffline();
+      } else {
+        void syncPresence();
+      }
+    };
+
+    const onPresenceEvent = () => {
+      void syncPresence();
+    };
+
+    window.addEventListener('pagehide', markOffline);
+    window.addEventListener('beforeunload', markOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener(PRESENCE_UPDATED_EVENT, onPresenceEvent);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', markOffline);
+      window.removeEventListener('beforeunload', markOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener(PRESENCE_UPDATED_EVENT, onPresenceEvent);
+    };
+  }, [activeRoom?.roomId, activeRoom?.cycle, activeRoom?.status, uid, displayName, isSeated]);
   const activeRoomId = activeRoom?.roomId || null;
   const activeRoomStatus = activeRoom?.status || null;
   const activeRoomSeatCount = activeRoom?.seatCount ?? 0;
@@ -935,16 +1095,20 @@ export function PoolBoard({
   useEffect(() => {
     const status = activeRoom?.status || null;
     if (status === 'LOCKED_20S' && prevStatusRef.current !== 'LOCKED_20S') {
+      // Reserve opening second so the lock harp glissando rings cleanly without overlapping the first bell tick
+      lastTickSecRef.current = remainingSec ?? 20;
       sfxLockCountdown();
     }
     prevStatusRef.current = status;
-  }, [activeRoom?.status]);
+  }, [activeRoom?.status, remainingSec]);
 
   useEffect(() => {
     if (activeRoom?.status === 'LOCKED_20S' && remainingSec !== null) {
-      if (remainingSec > 0 && remainingSec <= 10 && lastTickSecRef.current !== remainingSec) {
+      const hbThreshold = getCountdownAudioConfig().thresholdSec || 5;
+      // Full countdown timing: first 15s (20 -> 6) play Bell tune only; final 5s (5 -> 1) play Bell + Heartbeat both
+      if (remainingSec > 0 && remainingSec <= 20 && lastTickSecRef.current !== remainingSec) {
         lastTickSecRef.current = remainingSec;
-        sfxTick(remainingSec <= 5, false, remainingSec);
+        sfxTick(remainingSec <= hbThreshold, false, remainingSec);
       }
       return;
     }
@@ -963,11 +1127,31 @@ export function PoolBoard({
 
   const handleJoin = async () => {
     if (!selectedSlab) return;
+    setPlayModeArmed(false);
+    setSeatPickDeadlineMs(null);
+    if (activeRoom && seatExpiredRoomIds.includes(activeRoom.roomId)) {
+      setShowTablePicker(null);
+      onNotify(
+        'err',
+        'Seat selection expired (15s) for this room. Wait for the round to finish or click Next Room.'
+      );
+      return;
+    }
+    if (isLockedOutForCurrentRound) {
+      setShowTablePicker(null);
+      onNotify(
+        'err',
+        'You exited this round unexpectedly and cannot rejoin until the current round concludes.'
+      );
+      return;
+    }
     if (!hasPlayableRealFunds) {
       setShowTablePicker(null);
       onNotify(
         'err',
-        'No real balance available — deposit funds to play. Watching live demo mode.'
+        gameModes.freeModeEnabled
+          ? 'No real balance available — deposit funds for Premium play. Watching Free Mode.'
+          : 'Free Mode is currently disabled by Admin. Deposit real funds to play Premium tables.'
       );
       return;
     }
@@ -1141,6 +1325,32 @@ export function PoolBoard({
         if (isMe && callerSeatSettled) {
           nextPoolAfterSettle = effectivePoolBalanceRef.current + draw.winnerPayoutMinor;
           persistPoolBalance(nextPoolAfterSettle);
+        }
+        // Record system charge & prize payout in System Credit Account (idempotent)
+        if (!systemCreditSettledRoomsRef.current.has(settleRoomKey)) {
+          systemCreditSettledRoomsRef.current.add(settleRoomKey);
+          if (draw.houseRakeMinor > 0) {
+            void recordSystemCreditEvent({
+              idempotencyKey: `charge_${settleRoomKey}`,
+              type: 'SYSTEM_CHARGE_CREDIT',
+              currency: activeRoom.currency,
+              amountMinor: draw.houseRakeMinor,
+              roomId: activeRoom.roomId,
+              cycle: activeRoom.cycle,
+              note: `Deducted system charge for room ${activeRoom.roomId} cycle #${activeRoom.cycle}`,
+            });
+          }
+          if (draw.winnerPayoutMinor > 0) {
+            void recordSystemCreditEvent({
+              idempotencyKey: `prize_${settleRoomKey}`,
+              type: 'PRIZE_DISBURSED',
+              currency: activeRoom.currency,
+              amountMinor: draw.winnerPayoutMinor,
+              roomId: activeRoom.roomId,
+              cycle: activeRoom.cycle,
+              note: `Prize paid to ${authoritativeWinner[0].name} (Ball #${winningBallNumber})`,
+            });
+          }
         }
         triggerPayoutSequence({
           name: authoritativeWinner[0].name,
@@ -1587,7 +1797,14 @@ export function PoolBoard({
       }
       persistPoolBalance(effectivePoolBalanceMinor + minor);
       setShowAddToPoolModal(false);
-      onNotify('ok', `Transferred ${formatMinor(minor, currency, false)} from Main Balance to Pool.`);
+      // Show a completely empty board (0/6 seats) right after funds are added
+      if (selectedSlab && (!isSeated || usingDemoTable)) {
+        onUpdateDemoRoom(slabKey, makeLocalSandboxRoom(selectedSlab, 0, currentTableNumber));
+      }
+      onNotify(
+        'ok',
+        `Added ${formatMinor(minor, currency, false)} to your board fund. Pick a Slab, Table, and click PLAY!`
+      );
       return;
     }
 
@@ -1705,9 +1922,9 @@ export function PoolBoard({
     }, 60);
     ballTimersRef.current.push(launchId);
 
-    // Subtle secondary deal clacks matching the staggered flight
+    // Subtle secondary deal clacks synchronized right as each staggered flight launches
     flights.slice(1, 4).forEach((f) => {
-      const sfxId = setTimeout(() => sfxBallDeal(), f.delayMs + 120);
+      const sfxId = setTimeout(() => sfxBallDeal(), f.delayMs + 40);
       ballTimersRef.current.push(sfxId);
     });
 
@@ -1813,6 +2030,108 @@ export function PoolBoard({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userBallPhase, selectionSecLeft, tutorialActive, tutStep]);
+
+  // Play Bell tune first, then synchronized Heartbeat + Bell during the final seconds of the 15s ball-lock window
+  useEffect(() => {
+    if (userBallPhase !== 'selecting' || selectionSecLeft === null) {
+      lastBallLockTickSecRef.current = null;
+      return;
+    }
+    const hbThreshold = getCountdownAudioConfig().thresholdSec || 5;
+    if (
+      selectionSecLeft > 0 &&
+      lastBallLockTickSecRef.current !== selectionSecLeft
+    ) {
+      lastBallLockTickSecRef.current = selectionSecLeft;
+      sfxTick(selectionSecLeft <= hbThreshold, false, selectionSecLeft);
+    }
+  }, [userBallPhase, selectionSecLeft]);
+
+  const seatPickSecLeft =
+    playModeArmed && seatPickDeadlineMs !== null
+      ? Math.max(0, Math.ceil((seatPickDeadlineMs - nowMs) / 1000))
+      : null;
+  const isCurrentRoomSeatExpired = Boolean(
+    activeRoom && seatExpiredRoomIds.includes(activeRoom.roomId)
+  );
+
+  // Enforce 15-second seat-selection countdown: lock user out of that room & auto-fill empty seats with bots
+  useEffect(() => {
+    if (!playModeArmed || seatPickSecLeft !== 0) return;
+    const roomSnapshot = activeRoomRef.current;
+    setPlayModeArmed(false);
+    setSeatPickDeadlineMs(null);
+    if (!roomSnapshot || roomSnapshot.status !== 'WAITING') return;
+    if (!roomSnapshot.seatUids.includes(myEffectiveUid)) {
+      setSeatExpiredRoomIds((prev) =>
+        prev.includes(roomSnapshot.roomId) ? prev : [...prev, roomSnapshot.roomId]
+      );
+      onNotifyRef.current(
+        'err',
+        'Seat selection expired (15s). Empty seats are being filled by bots — wait for this match to finish or click Next Room.'
+      );
+      const needed = POOL_SEATS - roomSnapshot.seatCount;
+      if (needed > 0 && !robotBusyRef.current) {
+        robotBusyRef.current = true;
+        if (usingDemoTableRef.current || !uid) {
+          onUpdateDemoRoomRef.current(
+            slabKeyRef.current,
+            appendLocalRobotSeats(roomSnapshot, needed)
+          );
+          robotBusyRef.current = false;
+        } else {
+          void addRobotSeatsToRoom({
+            room: roomSnapshot,
+            count: needed,
+            serverTimeOffsetMs: serverTimeOffsetRef.current,
+          })
+            .catch(() => {})
+            .finally(() => {
+              robotBusyRef.current = false;
+            });
+        }
+      }
+    }
+  }, [playModeArmed, seatPickSecLeft, myEffectiveUid, uid]);
+
+  // Clear seat-lockout for rooms that finish or get cancelled
+  useEffect(() => {
+    if (
+      activeRoom &&
+      (activeRoom.status === 'SETTLED' || activeRoom.status === 'CANCELLED_REFUND') &&
+      seatExpiredRoomIds.includes(activeRoom.roomId)
+    ) {
+      setSeatExpiredRoomIds((prev) => prev.filter((id) => id !== activeRoom.roomId));
+    }
+  }, [activeRoom?.roomId, activeRoom?.status, seatExpiredRoomIds]);
+
+  // When a room transitions to LOCKED_20S, record board stake collection into System Credit Account (live mode)
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'LOCKED_20S' || usingDemoTable || !uid) return;
+    const roundKey = `${activeRoom.roomId}_c${activeRoom.cycle}`;
+    if (collectedStakeRoomsRef.current.has(roundKey)) return;
+    collectedStakeRoomsRef.current.add(roundKey);
+    const totalPotMinor = activeRoom.seatCount * activeRoom.stakeMinor;
+    if (totalPotMinor > 0) {
+      void recordSystemCreditEvent({
+        idempotencyKey: `stake_${roundKey}`,
+        type: 'STAKE_COLLECTED',
+        currency: activeRoom.currency,
+        amountMinor: totalPotMinor,
+        roomId: activeRoom.roomId,
+        cycle: activeRoom.cycle,
+        note: `Collected ${activeRoom.seatCount} seats × ${activeRoom.stakeMinor} minor for room ${activeRoom.roomId}`,
+      });
+    }
+  }, [activeRoom?.roomId, activeRoom?.cycle, activeRoom?.status, activeRoom?.seatCount, activeRoom?.stakeMinor, activeRoom?.currency, usingDemoTable, uid]);
+
+  // Reset seat-selection arming once seated, switching tables/slabs, or when round locks/settles
+  useEffect(() => {
+    if (isSeated || activeRoom?.status === 'LOCKED_20S' || activeRoom?.status === 'SETTLED') {
+      setPlayModeArmed(false);
+      setSeatPickDeadlineMs(null);
+    }
+  }, [isSeated, activeRoom?.status, slabKey]);
 
   // Reset practical walkthrough state & prepare a fresh practice board whenever tutorial activates
   useEffect(() => {
@@ -2062,6 +2381,9 @@ export function PoolBoard({
           boardShakeActive ? 'ep-board-shake' : ''
         }`}
       >
+        {/* Custom Admin Board Animations Layer */}
+        <BoardCustomAnimationsLayer />
+
         {/* Soft Under-Table Ambient Shadow & Ground Glow */}
         <div
           className="absolute inset-x-[8%] top-[21.5%] bottom-[4.5%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
@@ -2361,37 +2683,68 @@ export function PoolBoard({
               ? getBotMainWalletMinor(seatName, currency, roomIdx)
               : 0;
 
-              const canClickOpenSeat = isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated;
-              const highlightOpenSeat = Boolean(tutorialActive && tutStep === 'join' && !tutJoined && canClickOpenSeat);
+              const isSeatOffline = Boolean(
+                seatUid && presenceMap[seatUid]?.status === 'offline'
+              );
+              const isSeatAvailable = isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated;
+              const isTutOpenSeat = Boolean(tutorialActive && tutStep === 'join' && !tutJoined && isSeatAvailable);
+              const canClickOpenSeat = isSeatAvailable && (playModeArmed || isTutOpenSeat);
+              const highlightOpenSeat = Boolean(isTutOpenSeat || (playModeArmed && isSeatAvailable));
               return (
               <button
                 key={slot.label}
                 type="button"
                 onClick={() => {
-                  if (canClickOpenSeat) {
-                    if (tutorialActive) {
-                      handleTutorialJoin();
-                    } else {
-                      void handleJoin();
-                    }
+                  if (!isSeatAvailable) return;
+                  if (isCurrentRoomSeatExpired && !isTutOpenSeat) {
+                    onNotify(
+                      'err',
+                      'Seat selection expired (15s) for this room. Wait for this match to finish or click Next Room.'
+                    );
+                    return;
+                  }
+                  if (!playModeArmed && !isTutOpenSeat) {
+                    onNotify('ok', 'Observer mode: Click the PLAY button below first to choose a seat.');
+                    return;
+                  }
+                  if (tutorialActive) {
+                    handleTutorialJoin();
+                  } else {
+                    void handleJoin();
                   }
                 }}
-                disabled={busy !== null || !canClickOpenSeat}
+                disabled={busy !== null || !isSeatAvailable}
                 className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[72px] sm:w-[106px] md:w-[120px] flex flex-col items-center transition-transform active:scale-95 ${
-                  canClickOpenSeat ? 'cursor-pointer' : 'cursor-default'
-                } ${highlightOpenSeat ? 'rounded-2xl ep-tut-pulse' : ''}`}
+                  canClickOpenSeat
+                    ? 'cursor-pointer'
+                    : isSeatAvailable
+                    ? 'cursor-not-allowed opacity-90'
+                    : 'cursor-default'
+                } ${highlightOpenSeat ? 'rounded-2xl ep-tut-pulse' : ''} ${
+                  isSeatOffline ? 'opacity-75 grayscale-[35%]' : ''
+                }`}
               >
-                {(isWinner || isMe) && seatUid && (
-                  <div className="relative z-20 -mb-1.5">
-                    <span
-                      className={`inline-block px-1.5 py-[1px] sm:py-0.5 rounded-full text-[6.5px] sm:text-[8.5px] font-black tracking-wider uppercase shadow-md border ${
-                        isWinner
-                          ? 'bg-gradient-to-b from-[#FDE047] to-[#EAB308] text-slate-950 border-[#FEF9C3]'
-                          : 'bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 border-emerald-200'
-                      }`}
-                    >
-                      {isWinner ? 'WINNER' : 'YOU'}
-                    </span>
+                {(isWinner || isMe || isSeatOffline || (playModeArmed && isSeatAvailable)) && (
+                  <div className="relative z-20 -mb-1.5 flex items-center gap-0.5">
+                    {isSeatOffline && seatUid ? (
+                      <span className="inline-block px-1.5 py-[1px] sm:py-0.5 rounded-full text-[6.5px] sm:text-[8.5px] font-black tracking-wider uppercase shadow-md border bg-gradient-to-b from-rose-500 to-red-700 text-white border-rose-200">
+                        OFFLINE
+                      </span>
+                    ) : seatUid && (isWinner || isMe) ? (
+                      <span
+                        className={`inline-block px-1.5 py-[1px] sm:py-0.5 rounded-full text-[6.5px] sm:text-[8.5px] font-black tracking-wider uppercase shadow-md border ${
+                          isWinner
+                            ? 'bg-gradient-to-b from-[#FDE047] to-[#EAB308] text-slate-950 border-[#FEF9C3]'
+                            : 'bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 border-emerald-200'
+                        }`}
+                      >
+                        {isWinner ? 'WINNER' : 'YOU'}
+                      </span>
+                    ) : playModeArmed && isSeatAvailable ? (
+                      <span className="inline-block px-1.5 py-[1px] sm:py-0.5 rounded-full text-[6.5px] sm:text-[8px] font-black tracking-wider uppercase shadow-md border bg-gradient-to-b from-emerald-300 to-emerald-500 text-slate-950 border-emerald-100">
+                        SIT HERE
+                      </span>
+                    ) : null}
                   </div>
                 )}
 
@@ -2515,7 +2868,7 @@ export function PoolBoard({
                 }`}
               >
                 <div className="text-[8.5px] sm:text-[10.5px] font-bold text-white leading-tight truncate">
-                  {isMe ? 'YOU' : seatName ? seatName.split(' ')[0] : 'Join'}
+                  {isMe ? 'YOU' : seatName ? seatName.split(' ')[0] : playModeArmed ? 'Sit Here' : 'Open'}
                 </div>
                 <div
                   className={`text-[7.5px] sm:text-[9.5px] font-mono tabular-nums font-bold leading-tight truncate ${
@@ -2531,8 +2884,23 @@ export function PoolBoard({
         })()}
       </div>
 
+      {/* Board-scoped Advertisement / Announcement Pop-ups (dismissible with X) */}
+      <PlatformPopupOverlay surface="board" isFreeMode={!hasPlayableRealFunds} currentUid={uid} />
+
       {/* SLEEK RESPONSIVE CONTROL DOCK — SINGLE ROW IN LANDSCAPE, COMPACT 2 ROWS IN PORTRAIT */}
       <div className="ep-dock-wrap relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-2 pt-1 pb-1">
+        {playModeArmed && !isSeated && !isLockedOrSpinning && (
+          <div className="mb-1.5 px-3 py-1 rounded-full bg-emerald-950/95 border border-emerald-400/80 text-emerald-200 text-[10px] sm:text-xs font-bold shadow-lg flex items-center gap-2">
+            <span>Tap any highlighted open seat to join the game</span>
+            <button
+              type="button"
+              onClick={() => setPlayModeArmed(false)}
+              className="text-rose-300 hover:text-rose-200 font-extrabold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         {/* Table / Slab Selector Popover */}
         {showTablePicker && (
           <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(92vw,370px)] max-h-[220px] overflow-y-auto bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/80 rounded-2xl p-3 shadow-2xl space-y-2">
@@ -2609,8 +2977,23 @@ export function PoolBoard({
           </div>
         )}
 
+        {/* Live 15s Seat-Selection Countdown / Lockout Status Pill */}
+        {(playModeArmed && seatPickSecLeft !== null) ? (
+          <div className="mb-1.5 flex justify-center pointer-events-none">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-950/95 border border-amber-400/80 text-amber-200 text-[10px] sm:text-xs font-extrabold shadow-lg tabular-nums">
+              Select an open seat · {seatPickSecLeft}s left
+            </span>
+          </div>
+        ) : isCurrentRoomSeatExpired ? (
+          <div className="mb-1.5 flex justify-center pointer-events-none">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/95 border border-rose-400/80 text-rose-200 text-[10px] sm:text-xs font-extrabold shadow-lg">
+              15s seat timer expired — wait for round end or click Next Room
+            </span>
+          </div>
+        ) : null}
+
         <div className="ep-dock-rows max-w-full overflow-x-auto no-scrollbar py-0.5">
-          {/* Group 1: Add to Pool / Pool Balance + Slab */}
+          {/* Group 1: Add Fund / Pool Balance + Slab */}
           <div data-tutorial="dock-pool" className="ep-dock-group flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -2632,7 +3015,7 @@ export function PoolBoard({
                 setTransferAmountInput(String(minPoolTransferMajor));
                 setShowAddToPoolModal(true);
               }}
-              aria-label={effectivePoolBalanceMinor > 0 ? 'Pool Balance' : 'Add to Pool'}
+              aria-label={effectivePoolBalanceMinor > 0 ? 'Board Fund Balance' : 'Add Fund'}
               className={`ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-extrabold tracking-wide flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95 hover:brightness-110 ${
                 effectivePoolBalanceMinor > 0
                   ? 'bg-gradient-to-b from-emerald-500 to-teal-700 text-white font-mono tabular-nums'
@@ -2646,7 +3029,7 @@ export function PoolBoard({
               ) : (
                 <>
                   <Plus className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
-                  <span>Add to Pool</span>
+                  <span>Add Fund</span>
                 </>
               )}
             </button>
@@ -2699,8 +3082,11 @@ export function PoolBoard({
               const isUrgentLock = isSelectingBall && selectionSecLeft !== null && selectionSecLeft <= 4;
               const isTutJoinTarget = Boolean(tutorialActive && tutStep === 'join' && !tutJoined);
               const isTutLockTarget = Boolean(tutorialActive && tutStep === 'lock' && !tutLockedBall);
+              const showPlayButton =
+                !isSeated && !isSelectingBall && !isBallLocked && !isLockedOrSpinning && !isTutJoinTarget;
               const isDisabledLock =
                 !isTutJoinTarget &&
+                !showPlayButton &&
                 (busy === 'join' ||
                   isBallLocked ||
                   (!isSelectingBall && isSeated && isLockedOrSpinning));
@@ -2716,6 +3102,46 @@ export function PoolBoard({
                     }
                     if (isSelectingBall) {
                       handleLockUserBall();
+                      return;
+                    }
+                    if (showPlayButton) {
+                      if (isCurrentRoomSeatExpired) {
+                        onNotify(
+                          'err',
+                          'Seat selection expired (15s) for this room. Wait for this match to finish or click Next Room.'
+                        );
+                        return;
+                      }
+                      if (isLockedOutForCurrentRound) {
+                        onNotify(
+                          'err',
+                          'You exited this round unexpectedly and cannot rejoin until the current round concludes.'
+                        );
+                        return;
+                      }
+                      if (!hasPlayableRealFunds) {
+                        onNotify(
+                          'err',
+                          gameModes.freeModeEnabled
+                            ? 'Deposit real funds for Premium play — watching Free Mode.'
+                            : 'Free Mode is currently disabled by Admin. Deposit real funds to play.'
+                        );
+                        return;
+                      }
+                      onRequestLandscape?.();
+                      setPlayModeArmed((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          setSeatPickDeadlineMs(Date.now() + SEAT_PICK_WINDOW_SEC * 1000);
+                          onNotify(
+                            'ok',
+                            `Select any open seat within ${SEAT_PICK_WINDOW_SEC}s! Empty seats will auto-fill with bots.`
+                          );
+                        } else {
+                          setSeatPickDeadlineMs(null);
+                        }
+                        return next;
+                      });
                       return;
                     }
                     if (!hasPlayableRealFunds) {
@@ -2750,10 +3176,22 @@ export function PoolBoard({
                     void handleJoin();
                   }}
                   disabled={isDisabledLock}
-                  aria-label={isBallLocked ? `Ball ${userBallNumber} locked` : 'Lock selected ball number'}
+                  aria-label={
+                    isBallLocked
+                      ? `Ball ${userBallNumber} locked`
+                      : showPlayButton
+                      ? playModeArmed
+                        ? 'Cancel seat selection'
+                        : 'Play and select a seat'
+                      : 'Lock selected ball number'
+                  }
                   className={`ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase active:scale-95 transition-all cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed flex items-center justify-center gap-1 whitespace-nowrap ${
                     isBallLocked
                       ? 'bg-emerald-950/90 border border-emerald-400/70 text-emerald-300'
+                      : showPlayButton && playModeArmed
+                      ? 'bg-gradient-to-b from-amber-400 via-amber-500 to-orange-600 text-slate-950 shadow-[0_0_18px_rgba(251,191,36,0.55)] hover:brightness-110'
+                      : showPlayButton
+                      ? 'bg-gradient-to-b from-emerald-300 via-emerald-500 to-teal-700 text-slate-950 shadow-[0_0_20px_rgba(52,211,153,0.55)] hover:brightness-110'
                       : isUrgentLock
                       ? 'bg-gradient-to-b from-rose-500 to-red-700 text-white shadow-[0_0_16px_rgba(251,113,133,0.5)] hover:brightness-110'
                       : 'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 text-slate-950 shadow-[0_0_14px_rgba(52,211,153,0.35)] hover:brightness-105'
@@ -2764,6 +3202,25 @@ export function PoolBoard({
                       <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
                       <span>Locked #{userBallNumber}</span>
                     </>
+                  ) : showPlayButton ? (
+                    playModeArmed ? (
+                      <>
+                        <X className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                        <span className="tabular-nums">
+                          Pick Seat{seatPickSecLeft !== null ? ` (${seatPickSecLeft}s)` : ''}
+                        </span>
+                      </>
+                    ) : isCurrentRoomSeatExpired ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>Expired</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+                        <span>Play</span>
+                      </>
+                    )
                   ) : (
                     <>
                       <Lock className="w-3 h-3 shrink-0 stroke-[2.6]" />
@@ -2796,7 +3253,7 @@ export function PoolBoard({
             title: tutAddPoolDone ? 'Wallet Ready!' : 'Add Money First',
             instruction: tutAddPoolDone
               ? 'Great! Tap Next to choose your stake slab.'
-              : 'Tap the glowing Add to Pool button to deposit funds in your wallet first.',
+              : 'Tap the glowing Add Fund button to deposit funds in your wallet first.',
           },
           slab: {
             n: 3,
@@ -2995,13 +3452,13 @@ export function PoolBoard({
         );
       })()}
 
-      {/* ADD TO POOL TRANSFER POPUP MODAL — VIEWPORT-SAFE FOR PORTRAIT, LANDSCAPE & APK */}
+      {/* ADD FUND TRANSFER POPUP MODAL — VIEWPORT-SAFE FOR PORTRAIT, LANDSCAPE & APK */}
       {showAddToPoolModal && (
         <div
           className="ep-modal-backdrop absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
-          aria-label="Add to Pool Transfer"
+          aria-label="Add Fund Transfer"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowAddToPoolModal(false);
           }}
@@ -3014,8 +3471,8 @@ export function PoolBoard({
                   <ArrowDownUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FDE047]" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-sm font-extrabold text-white leading-tight truncate">Add to Pool</h2>
-                  <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">Transfer between Main &amp; Pool balance</p>
+                  <h2 className="text-sm font-extrabold text-white leading-tight truncate">Add Fund</h2>
+                  <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">Transfer Main balance to board or deposit new funds</p>
                 </div>
               </div>
               <button

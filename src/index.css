@@ -1471,3 +1471,169 @@ body {
   animation: ep-tut-bar-in 260ms ease-out forwards;
 }
 
+/* =========================================================================
+   Custom Admin Board Animations
+   ========================================================================= */
+@keyframes epAnimPulseOrb {
+  0%, 100% { transform: scale(0.88); filter: brightness(0.95); }
+  50% { transform: scale(1.14); filter: brightness(1.22); }
+}
+@keyframes epAnimRotatingRing {
+  0% { transform: rotate(0deg) scale(0.96); }
+  50% { transform: rotate(180deg) scale(1.04); }
+  100% { transform: rotate(360deg) scale(0.96); }
+}
+@keyframes epAnimFloatingSpark {
+  0%, 100% { transform: translateY(0px) scale(0.94); }
+  50% { transform: translateY(-18px) scale(1.08); }
+}
+@keyframes epAnimGlowWave {
+  0% { transform: scale(0.45); opacity: 0.95; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+@keyframes epAnimNeonFrame {
+  0%, 100% { filter: brightness(0.9); transform: scale(0.98); }
+  50% { filter: brightness(1.35); transform: scale(1.02); }
+}
+@keyframes epAnimStarTwinkle {
+  0%, 100% { transform: scale(0.76) rotate(0deg); opacity: 0.72; }
+  50% { transform: scale(1.16) rotate(22deg); opacity: 1; }
+}
+@keyframes epAnimBadgeBounce {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+
+.ep-anim-pulse-orb { animation: epAnimPulseOrb 3s ease-in-out infinite; will-change: transform; }
+.ep-anim-rotating-ring { animation: epAnimRotatingRing 6s linear infinite; will-change: transform; }
+.ep-anim-floating-spark { animation: epAnimFloatingSpark 3.4s ease-in-out infinite; will-change: transform; }
+.ep-anim-glow-wave { animation: epAnimGlowWave 2.8s ease-out infinite; will-change: transform, opacity; }
+.ep-anim-neon-frame { animation: epAnimNeonFrame 2.4s ease-in-out infinite; will-change: transform, filter; }
+.ep-anim-star-twinkle { animation: epAnimStarTwinkle 2.2s ease-in-out infinite; will-change: transform, opacity; }
+.ep-anim-badge-bounce { animation: epAnimBadgeBounce 2s ease-in-out infinite; will-change: transform; }
+
+@keyframes epPopupZoomIn {
+  0% { opacity: 0; transform: scale(0.84); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes epPopupSlideUp {
+  0% { opacity: 0; transform: translateY(28px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes epPopupPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.028); }
+}
+@keyframes epPopupFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+@keyframes epPopupGlow {
+  0%, 100% { filter: brightness(1) drop-shadow(0 0 12px rgba(250, 204, 21, 0.35)); }
+  50% { filter: brightness(1.08) drop-shadow(0 0 26px rgba(250, 204, 21, 0.78)); }
+}
+@keyframes epPopupBounce {
+  0% { opacity: 0; transform: scale(0.75) translateY(20px); }
+  65% { opacity: 1; transform: scale(1.04) translateY(-4px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.ep-popup-anim-zoom { animation: epPopupZoomIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ep-popup-anim-slide { animation: epPopupSlideUp 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ep-popup-anim-pulse { animation: epPopupZoomIn 260ms ease-out both, epPopupPulse 2.4s ease-in-out 260ms infinite; }
+.ep-popup-anim-float { animation: epPopupZoomIn 260ms ease-out both, epPopupFloat 3.1s ease-in-out 260ms infinite; }
+.ep-popup-anim-glow { animation: epPopupZoomIn 260ms ease-out both, epPopupGlow 2.4s ease-in-out 260ms infinite; }
+.ep-popup-anim-bounce { animation: epPopupBounce 460ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* =========================================================================
+   CSS Pseudo-Fullscreen Fallback (for APK WebView, iOS Safari & iframes)
+   ========================================================================= */
+html[data-app-fullscreen='true'],
+html[data-app-fullscreen='true'] body {
+  width: 100vw !important;
+  height: 100dvh !important;
+  height: -webkit-fill-available !important;
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html[data-app-fullscreen='true'] #root {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-height: -webkit-fill-available !important;
+  z-index: 9990;
+  background: #07060a;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+html[data-app-fullscreen='true'] #root > div {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+html[data-app-fullscreen='true'] main.overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+  overflow-y: auto !important;
+}
+
+/* =========================================================================
+   Glossy 3D Pool-Ball Social Media Icons
+   ========================================================================= */
+.ep-social-ball {
+  position: relative;
+  border-radius: 9999px;
+  aspect-ratio: 1 / 1;
+  width: 100%;
+  max-width: 44px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    inset -4px -5px 10px rgba(0, 0, 0, 0.58),
+    inset 3px 3px 7px rgba(255, 255, 255, 0.35),
+    0 5px 10px rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+  transition: transform 160ms ease, filter 160ms ease;
+}
+.ep-social-ball::before {
+  content: '';
+  position: absolute;
+  top: 10%;
+  left: 16%;
+  width: 44%;
+  height: 28%;
+  border-radius: 9999px;
+  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0) 78%);
+  transform: rotate(-28deg);
+  pointer-events: none;
+}
+.ep-social-ball:hover {
+  transform: translateY(-2px) scale(1.08);
+  filter: brightness(1.12);
+}
+.ep-social-ball:active {
+  transform: scale(0.94);
+}
+.ep-social-ball-inner {
+  position: relative;
+  z-index: 1;
+  width: 62%;
+  height: 62%;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f1f5f9 68%, #cbd5e1 100%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+

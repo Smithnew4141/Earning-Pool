@@ -4,7 +4,12 @@
 // - Admin-uploaded custom audio tracks for every component (synced from /api/audio/config)
 // - Built-in Web Audio synth fallback for every component whenever no custom audio is uploaded
 
-import type { AudioGlobalConfig, AudioSlotConfig, AudioSlotKey } from '../types/platform';
+import type {
+  AudioGlobalConfig,
+  AudioSlotConfig,
+  AudioSlotKey,
+  CountdownAudioConfig,
+} from '../types/platform';
 import { AUDIO_SLOT_META } from '../types/platform';
 import { resolveApiUrl } from './appRuntime';
 import { getSavedSiteLanguage } from './languages';
@@ -867,8 +872,125 @@ export function stopBackgroundAmbience(): void {
   bgStarted = false;
 }
 
+const DEFAULT_COUNTDOWN_CONFIG: CountdownAudioConfig = {
+  enabled: true,
+  thresholdSec: 5, // Final 5s play Bell + Heartbeat together; earlier seconds play Bell only
+  heartbeatEnabled: true,
+  bellEnabled: true,
+  heartbeatVolume: 0.92,
+  bellVolume: 0.78,
+  style: 'heartbeat_bell',
+  bpmStart: 68,
+  bpmEnd: 132,
+  updatedAt: '',
+};
+
+export function getCountdownAudioConfig(): CountdownAudioConfig {
+  const cfg = globalAudioConfig?.countdownConfig;
+  if (!cfg) return { ...DEFAULT_COUNTDOWN_CONFIG };
+  return {
+    enabled: typeof cfg.enabled === 'boolean' ? cfg.enabled : true,
+    thresholdSec:
+      typeof cfg.thresholdSec === 'number' && Number.isFinite(cfg.thresholdSec)
+        ? Math.max(1, Math.min(20, Math.round(cfg.thresholdSec)))
+        : 5,
+    heartbeatEnabled: typeof cfg.heartbeatEnabled === 'boolean' ? cfg.heartbeatEnabled : true,
+    bellEnabled: typeof cfg.bellEnabled === 'boolean' ? cfg.bellEnabled : true,
+    heartbeatVolume:
+      typeof cfg.heartbeatVolume === 'number' && Number.isFinite(cfg.heartbeatVolume)
+        ? Math.max(0, Math.min(1, cfg.heartbeatVolume))
+        : 0.92,
+    bellVolume:
+      typeof cfg.bellVolume === 'number' && Number.isFinite(cfg.bellVolume)
+        ? Math.max(0, Math.min(1, cfg.bellVolume))
+        : 0.72,
+    style:
+      cfg.style === 'intense_heartbeat' || cfg.style === 'classic_bell' || cfg.style === 'heartbeat_bell'
+        ? cfg.style
+        : 'heartbeat_bell',
+    bpmStart:
+      typeof cfg.bpmStart === 'number' && Number.isFinite(cfg.bpmStart)
+        ? Math.max(50, Math.min(120, Math.round(cfg.bpmStart)))
+        : 68,
+    bpmEnd:
+      typeof cfg.bpmEnd === 'number' && Number.isFinite(cfg.bpmEnd)
+        ? Math.max(80, Math.min(180, Math.round(cfg.bpmEnd)))
+        : 132,
+    updatedAt: typeof cfg.updatedAt === 'string' ? cfg.updatedAt : '',
+  };
+}
+
+let speechUnlocked = false;
+let activeUtteranceRef: SpeechSynthesisUtterance | null = null;
+let speakStartTimer: number | null = null;
+let speakFallbackTimer: number | null = null;
+let ttsAudioEl: HTMLAudioElement | null = null;
+let ttsAudioUnlocked = false;
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function ensureTtsAudioElement(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!ttsAudioEl) {
+    const el = new Audio();
+    el.preload = 'auto';
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+    ttsAudioEl = el;
+  }
+  return ttsAudioEl;
+}
+
+export function unlockSpeechSynthesis(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    ensureSpeechVoicesWarmed();
+    if (!speechUnlocked && 'speechSynthesis' in window) {
+      speechUnlocked = true;
+      const synth = window.speechSynthesis;
+      synth.resume?.();
+      // Silent primer inside user gesture unlocks async speechSynthesis on iOS Safari/WKWebView & mobile Chrome
+      const primer = new SpeechSynthesisUtterance(' ');
+      primer.volume = 0;
+      primer.rate = 10;
+      primer.lang = 'en-US';
+      activeUtteranceRef = primer;
+      primer.onend = () => {
+        if (activeUtteranceRef === primer) activeUtteranceRef = null;
+      };
+      primer.onerror = () => {
+        if (activeUtteranceRef === primer) activeUtteranceRef = null;
+      };
+      synth.speak(primer);
+    }
+  } catch {
+    // ignore speech primer failures
+  }
+
+  try {
+    const el = ensureTtsAudioElement();
+    if (el && !ttsAudioUnlocked) {
+      ttsAudioUnlocked = true;
+      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 0;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          el.pause();
+          el.currentTime = 0;
+        }).catch(() => {
+          ttsAudioUnlocked = false;
+        });
+      }
+    }
+  } catch {
+    ttsAudioUnlocked = false;
+  }
+}
+
 export function unlockAndStartAudio(): void {
   try {
+    unlockSpeechSynthesis();
     const ctx = ensureGraph();
     if (!ctx) return;
     if (!bgStarted) {
@@ -888,37 +1010,155 @@ function slotGainScale(slot: AudioSlotKey): number {
   return adminVol * userSlotVol;
 }
 
+function playServerTtsFallback(text: string, activeLang: string, vol: number): void {
+  try {
+    const el = ensureTtsAudioElement();
+    if (!el || muted) return;
+    const trimmed = text.replace(/\s+/g, ' ').trim().slice(0, 180);
+    if (!trimmed) return;
+    const ttsUrl = resolveApiUrl(
+      `/api/tts?lang=${encodeURIComponent(activeLang)}&text=${encodeURIComponent(trimmed)}`
+    );
+    el.pause();
+    el.src = ttsUrl;
+    el.volume = Math.max(0.15, Math.min(1, vol));
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Silent graceful fallback if device blocks autoplay or offline
+      });
+    }
+  } catch {
+    // ignore fallback errors
+  }
+}
+
 function speakCongratulations(text: string, volScale = 1, langOverride?: string): void {
   if (
     muted ||
     !prefs.sfxEnabled ||
     prefs.voiceAnnouncementEnabled === false ||
-    typeof window === 'undefined' ||
-    !('speechSynthesis' in window)
+    typeof window === 'undefined'
   ) {
     return;
   }
+
+  const activeLang = normalizeAnnouncementLang(langOverride || getSavedSiteLanguage());
+  const finalVol = Math.max(0.18, Math.min(1, 0.94 * prefs.sfxVolume * volScale));
+
+  if (speakStartTimer !== null) {
+    window.clearTimeout(speakStartTimer);
+    speakStartTimer = null;
+  }
+  if (speakFallbackTimer !== null) {
+    window.clearTimeout(speakFallbackTimer);
+    speakFallbackTimer = null;
+  }
+
+  // Always support server TTS fallback if speechSynthesis is missing (e.g. restricted Android APK WebView)
+  if (!('speechSynthesis' in window) || typeof window.SpeechSynthesisUtterance !== 'function') {
+    playServerTtsFallback(text, activeLang, finalVol);
+    return;
+  }
+
   try {
     ensureSpeechVoicesWarmed();
     const synth = window.speechSynthesis;
-    const activeLang = normalizeAnnouncementLang(langOverride || getSavedSiteLanguage());
     const preferredVoiceURI = prefs.voiceByLang?.[activeLang];
+
+    let usedFallback = false;
+    const triggerFallback = () => {
+      if (usedFallback || muted) return;
+      usedFallback = true;
+      if (speakFallbackTimer !== null) {
+        window.clearTimeout(speakFallbackTimer);
+        speakFallbackTimer = null;
+      }
+      playServerTtsFallback(text, activeLang, finalVol);
+    };
 
     const speakNow = () => {
       try {
-        synth.cancel();
+        synth.resume?.();
+        const voices = synth.getVoices();
+        // If no local voices are installed at all on this WebView/OS, go directly to server TTS fallback
+        if (voices.length === 0) {
+          triggerFallback();
+          return;
+        }
         const utter = new SpeechSynthesisUtterance(text);
         const { voice, bcp47 } = resolveBestVoiceForLanguage(activeLang, preferredVoiceURI);
+        // For non-English where no matching local voice exists, server TTS gives real native pronunciation
+        if (!voice && activeLang !== 'en') {
+          triggerFallback();
+          return;
+        }
         utter.lang = bcp47;
         utter.rate = 0.96;
-        utter.pitch = 1.04;
-        utter.volume = Math.max(0.1, Math.min(1, 0.92 * prefs.sfxVolume * volScale));
+        utter.pitch = 1.03;
+        utter.volume = finalVol;
         if (voice) {
           utter.voice = voice;
         }
+
+        let started = false;
+        utter.onstart = () => {
+          started = true;
+          if (speakFallbackTimer !== null) {
+            window.clearTimeout(speakFallbackTimer);
+            speakFallbackTimer = null;
+          }
+        };
+        utter.onend = () => {
+          if (activeUtteranceRef === utter) activeUtteranceRef = null;
+        };
+        utter.onerror = () => {
+          if (activeUtteranceRef === utter) activeUtteranceRef = null;
+          if (!started) triggerFallback();
+        };
+
+        // Keep strong module reference so iOS Safari/WKWebView never garbage-collects mid-speech
+        activeUtteranceRef = utter;
         synth.speak(utter);
+        // Kick resume again for Android Chrome / iOS paused queue quirk
+        window.setTimeout(() => {
+          try {
+            if (synth.paused) synth.resume();
+          } catch {
+            // ignore
+          }
+        }, 40);
+
+        // Watchdog: if engine never starts speaking within 850ms, fall back to /api/tts MP3
+        speakFallbackTimer = window.setTimeout(() => {
+          if (!started) {
+            try {
+              synth.cancel();
+            } catch {
+              // ignore
+            }
+            triggerFallback();
+          }
+        }, 850);
       } catch {
-        // ignore speech synthesis errors gracefully
+        triggerFallback();
+      }
+    };
+
+    // Only cancel when actually speaking/pending, and wait 75ms before speak() to fix iOS/Android drop bug
+    const scheduleSpeak = () => {
+      if (synth.speaking || synth.pending) {
+        try {
+          synth.cancel();
+        } catch {
+          // ignore
+        }
+        speakStartTimer = window.setTimeout(() => {
+          speakStartTimer = null;
+          speakNow();
+        }, 75);
+      } else {
+        speakNow();
       }
     };
 
@@ -929,21 +1169,22 @@ function speakCongratulations(text: string, volScale = 1, langOverride?: string)
         if (spoken) return;
         spoken = true;
         synth.removeEventListener?.('voiceschanged', onVoices);
-        speakNow();
+        scheduleSpeak();
       };
       synth.addEventListener?.('voiceschanged', onVoices);
-      window.setTimeout(() => {
+      speakStartTimer = window.setTimeout(() => {
+        speakStartTimer = null;
         if (spoken) return;
         spoken = true;
         synth.removeEventListener?.('voiceschanged', onVoices);
-        speakNow();
-      }, 240);
+        scheduleSpeak();
+      }, 320);
       return;
     }
 
-    speakNow();
+    scheduleSpeak();
   } catch {
-    // ignore speech errors gracefully
+    playServerTtsFallback(text, activeLang, finalVol);
   }
 }
 
@@ -998,11 +1239,151 @@ export function sfxLockCountdown(): void {
   gliss.forEach((f, idx) => playHarpNote(f, 1.25, 0.062, idx * 0.048, 'sfx', s));
 }
 
+function playHeartbeatLubDub(params: {
+  delay?: number;
+  gainScale: number;
+  intensity: number; // 0..1 rises as countdown approaches 0
+  doublePulse?: boolean;
+}): void {
+  const baseDelay = params.delay ?? 0;
+  const g = params.gainScale;
+  const t = Math.max(0, Math.min(1, params.intensity));
+  const lubVol = (0.28 + t * 0.16) * g;
+  const dubVol = (0.2 + t * 0.14) * g;
+  const gapSec = 0.19 - t * 0.045; // tightens slightly as tension climbs
+
+  // "Lub" — deep sub-chest thump
+  playVoice({
+    freq: 84 + t * 14,
+    endFreq: 40,
+    duration: 0.14,
+    type: 'sine',
+    volume: lubVol,
+    delay: baseDelay,
+    attack: 0.006,
+    filterFreq: 190,
+    filterEndFreq: 75,
+    bus: 'sfx',
+  });
+  playVoice({
+    freq: 148 + t * 18,
+    endFreq: 56,
+    duration: 0.085,
+    type: 'triangle',
+    volume: lubVol * 0.42,
+    delay: baseDelay,
+    attack: 0.004,
+    filterFreq: 260,
+    bus: 'sfx',
+  });
+
+  // "Dub" — crisp follow-up beat
+  playVoice({
+    freq: 70 + t * 12,
+    endFreq: 35,
+    duration: 0.125,
+    type: 'sine',
+    volume: dubVol,
+    delay: baseDelay + gapSec,
+    attack: 0.006,
+    filterFreq: 165,
+    filterEndFreq: 68,
+    bus: 'sfx',
+  });
+
+  if (params.doublePulse && t > 0.65) {
+    // Extra tension pulse during final critical seconds
+    const secondOffset = 0.5;
+    playVoice({
+      freq: 88,
+      endFreq: 42,
+      duration: 0.12,
+      type: 'sine',
+      volume: lubVol * 0.78,
+      delay: baseDelay + secondOffset,
+      attack: 0.005,
+      filterFreq: 185,
+      bus: 'sfx',
+    });
+  }
+}
+
+export function playCountdownBeat(
+  secRemaining: number,
+  override?: Partial<CountdownAudioConfig>
+): void {
+  const cfg = { ...getCountdownAudioConfig(), ...(override || {}) };
+  if (!cfg.enabled) return;
+
+  const s = slotGainScale('countdown') || 0.85;
+  const heartbeatThreshold = Math.max(1, Math.min(20, cfg.thresholdSec || 5));
+  const clamped = Math.max(1, Math.round(secRemaining));
+  const inHeartbeatPhase = clamped <= heartbeatThreshold;
+
+  // Bell phase (seconds 20 -> 6, or > threshold): clean ticking Bell tune only
+  if (!inHeartbeatPhase) {
+    if (cfg.bellEnabled) {
+      const progress = Math.max(0, Math.min(1, (20 - clamped) / Math.max(1, 20 - heartbeatThreshold)));
+      const bellFreq = 587.33 * (1 + progress * 0.09);
+      const bellVol = (0.058 + progress * 0.018) * cfg.bellVolume;
+      playBellNote(bellFreq, 0.52, bellVol, 0, 'sfx', s);
+    }
+    return;
+  }
+
+  // Final phase (seconds 5 -> 1, or <= threshold): synchronized Heartbeat + Bell BOTH tunes
+  const intensity = 1 - (clamped - 1) / Math.max(1, heartbeatThreshold - 1); // 0 at 5s -> 1 at 1s
+  const useHeartbeat = cfg.heartbeatEnabled && cfg.style !== 'classic_bell';
+  const useBell = cfg.bellEnabled;
+
+  // Synchronized downbeat: heartbeat "lub" hits at t=0 right with the metallic bell chime
+  if (useHeartbeat) {
+    playHeartbeatLubDub({
+      delay: 0,
+      gainScale: s * cfg.heartbeatVolume,
+      intensity,
+      doublePulse: cfg.style === 'intense_heartbeat',
+    });
+  }
+
+  if (useBell) {
+    const semitoneLift = Math.min(5, Math.max(0, heartbeatThreshold - clamped)) * 0.06;
+    const baseBellFreq = cfg.style === 'classic_bell' ? 659.25 : 698.46;
+    const bellFreq = baseBellFreq * (1 + semitoneLift);
+    const bellVol = (0.088 + intensity * 0.018) * cfg.bellVolume;
+    playBellNote(bellFreq, 0.92, bellVol, 0, 'sfx', s);
+    // Final second gets a bright double-ring bell climax
+    if (clamped === 1) {
+      playBellNote(bellFreq * 1.25, 1.15, bellVol * 0.95, 0.18, 'sfx', s);
+    }
+  }
+}
+
+export function previewCountdownHeartbeatBell(
+  override?: Partial<CountdownAudioConfig>
+): void {
+  if (muted) setSoundMuted(false);
+  unlockAndStartAudio();
+  const cfg = { ...getCountdownAudioConfig(), ...(override || {}) };
+  // Demonstrates first-phase Bell-only beats (8, 7, 6) followed by final synchronized Heartbeat + Bell (5, 3, 1)
+  const previewSecs = [8, 7, 5, 3, 1];
+  previewSecs.forEach((sec, idx) => {
+    window.setTimeout(() => {
+      playCountdownBeat(sec, { ...cfg, enabled: true });
+    }, idx * 860);
+  });
+}
+
 export function sfxTick(urgent = false, isFilling = false, secRemaining?: number): void {
   if (tryPlayCustomSfx('countdown')) return;
   const s = slotGainScale('countdown');
   if (isFilling) {
     playBellNote(440, 0.68, 0.042, 0, 'sfx', s);
+    return;
+  }
+  const cdCfg = getCountdownAudioConfig();
+  if (cdCfg.enabled && typeof secRemaining === 'number' && secRemaining > 0) {
+    playCountdownBeat(secRemaining);
     return;
   }
   if (urgent) {

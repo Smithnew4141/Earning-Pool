@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  HeartPulse,
   Link2,
   Music,
   Play,
   RotateCcw,
+  Save,
   Square,
   Upload,
   Volume2,
@@ -13,15 +15,19 @@ import {
 import {
   applyGlobalAudioConfig,
   fetchGlobalAudioConfig,
+  getCountdownAudioConfig,
   previewAudioSlot,
+  previewCountdownHeartbeatBell,
   stopPreviewAudio,
 } from '../lib/audio';
-import { fetchWithAdminAuth } from '../lib/platformApi';
+import { fetchWithAdminAuth, saveCountdownAudioConfig } from '../lib/platformApi';
 import {
   AUDIO_SLOT_META,
   type AudioGlobalConfig,
   type AudioSlotConfig,
   type AudioSlotKey,
+  type CountdownAudioConfig,
+  type CountdownAudioStyle,
 } from '../types/platform';
 
 interface AdminMusicPanelProps {
@@ -45,6 +51,8 @@ export function AdminMusicPanel({
   const [playingSlot, setPlayingSlot] = useState<AudioSlotKey | null>(null);
   const [urlDrafts, setUrlDrafts] = useState<Partial<Record<AudioSlotKey, string>>>({});
   const [volDrafts, setVolDrafts] = useState<Partial<Record<AudioSlotKey, number>>>({});
+  const [countdownDraft, setCountdownDraft] = useState<CountdownAudioConfig>(() => getCountdownAudioConfig());
+  const [savingCountdown, setSavingCountdown] = useState(false);
   const fileInputsRef = useRef<Partial<Record<AudioSlotKey, HTMLInputElement | null>>>({});
 
   const canWrite = isAdmin || adminEmailSessionActive;
@@ -56,6 +64,9 @@ export function AdminMusicPanel({
       .then((cfg) => {
         if (!active || !cfg) return;
         setConfig(cfg);
+        if (cfg.countdownConfig) {
+          setCountdownDraft(cfg.countdownConfig);
+        }
         const vols: Partial<Record<AudioSlotKey, number>> = {};
         const urls: Partial<Record<AudioSlotKey, string>> = {};
         for (const meta of AUDIO_SLOT_META) {
@@ -83,6 +94,9 @@ export function AdminMusicPanel({
   const applyServerConfig = (next: AudioGlobalConfig) => {
     setConfig(next);
     applyGlobalAudioConfig(next);
+    if (next.countdownConfig) {
+      setCountdownDraft(next.countdownConfig);
+    }
     const vols: Partial<Record<AudioSlotKey, number>> = {};
     for (const meta of AUDIO_SLOT_META) {
       if (next.slots[meta.key]) {
@@ -90,6 +104,36 @@ export function AdminMusicPanel({
       }
     }
     setVolDrafts(vols);
+  };
+
+  const handleSaveCountdownConfig = async () => {
+    if (!canWrite) {
+      onNotify('err', 'Admin sign-in is required to update countdown audio settings.');
+      return;
+    }
+    setSavingCountdown(true);
+    try {
+      const next = await saveCountdownAudioConfig(
+        {
+          enabled: countdownDraft.enabled,
+          thresholdSec: Math.max(1, Math.min(20, Math.round(countdownDraft.thresholdSec))),
+          heartbeatEnabled: countdownDraft.heartbeatEnabled,
+          bellEnabled: countdownDraft.bellEnabled,
+          heartbeatVolume: countdownDraft.heartbeatVolume,
+          bellVolume: countdownDraft.bellVolume,
+          style: countdownDraft.style,
+          bpmStart: Math.max(50, Math.min(120, Math.round(countdownDraft.bpmStart))),
+          bpmEnd: Math.max(80, Math.min(180, Math.round(countdownDraft.bpmEnd))),
+        },
+        adminSessionToken
+      );
+      applyServerConfig(next);
+      onNotify('ok', 'Countdown heartbeat & bell settings saved.');
+    } catch (err) {
+      onNotify('err', err instanceof Error ? err.message : 'Failed to save countdown audio.');
+    } finally {
+      setSavingCountdown(false);
+    }
   };
 
   const handleUploadFile = async (slot: AudioSlotKey, file: File) => {
@@ -398,6 +442,156 @@ export function AdminMusicPanel({
         </div>
       ) : (
         <>
+          <section className="rounded-2xl border border-rose-500/45 bg-gradient-to-br from-[#231016] via-slate-900 to-slate-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 flex items-center justify-center shrink-0">
+                  <HeartPulse className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Countdown Audio: Bell (First 15s) + Heartbeat &amp; Bell (Final 5s)
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Plays a crisp bell tune during the first 15 seconds, then adds the synchronized lub-dub heartbeat with the bell during the final seconds.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => previewCountdownHeartbeatBell(countdownDraft)}
+                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-xs font-bold text-rose-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Preview Beat</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canWrite || savingCountdown}
+                  onClick={() => void handleSaveCountdownConfig()}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingCountdown ? 'Saving...' : 'Save Settings'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-1">
+              <label className="block space-y-1 text-xs text-slate-300">
+                <span>Effect Style</span>
+                <select
+                  value={countdownDraft.style}
+                  onChange={(e) =>
+                    setCountdownDraft((p) => ({
+                      ...p,
+                      style: e.target.value as CountdownAudioStyle,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-rose-400"
+                >
+                  <option value="heartbeat_bell">Synchronized Heartbeat + Bell</option>
+                  <option value="intense_heartbeat">Intense Double-Pulse + Bell</option>
+                  <option value="classic_bell">Classic Bell Only</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1 text-xs text-slate-300">
+                <span>Start Heartbeat + Bell At Last (seconds)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={countdownDraft.thresholdSec}
+                  onChange={(e) =>
+                    setCountdownDraft((p) => ({
+                      ...p,
+                      thresholdSec: Math.max(1, Math.min(20, Number(e.target.value) || 5)),
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-mono outline-none focus:border-rose-400"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-200">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={countdownDraft.enabled}
+                    onChange={(e) => setCountdownDraft((p) => ({ ...p, enabled: e.target.checked }))}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span>Enabled</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={countdownDraft.heartbeatEnabled}
+                    onChange={(e) =>
+                      setCountdownDraft((p) => ({ ...p, heartbeatEnabled: e.target.checked }))
+                    }
+                    className="accent-rose-400 w-4 h-4"
+                  />
+                  <span>Heartbeat</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={countdownDraft.bellEnabled}
+                    onChange={(e) => setCountdownDraft((p) => ({ ...p, bellEnabled: e.target.checked }))}
+                    className="accent-amber-400 w-4 h-4"
+                  />
+                  <span>Bell</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="flex items-center gap-3 text-xs text-slate-300">
+                <span className="w-28 shrink-0">Heartbeat Volume</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={countdownDraft.heartbeatVolume}
+                  onChange={(e) =>
+                    setCountdownDraft((p) => ({
+                      ...p,
+                      heartbeatVolume: parseFloat(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-rose-400 cursor-pointer"
+                />
+                <span className="font-mono text-[11px] text-white w-9 text-right">
+                  {Math.round(countdownDraft.heartbeatVolume * 100)}%
+                </span>
+              </label>
+
+              <label className="flex items-center gap-3 text-xs text-slate-300">
+                <span className="w-28 shrink-0">Bell Volume</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={countdownDraft.bellVolume}
+                  onChange={(e) =>
+                    setCountdownDraft((p) => ({
+                      ...p,
+                      bellVolume: parseFloat(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-amber-400 cursor-pointer"
+                />
+                <span className="font-mono text-[11px] text-white w-9 text-right">
+                  {Math.round(countdownDraft.bellVolume * 100)}%
+                </span>
+              </label>
+            </div>
+          </section>
+
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300 px-1">
               Background Music Soundtrack

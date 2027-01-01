@@ -9,11 +9,16 @@ import {
   ADMIN_LAYOUT_UPDATED_EVENT,
   fetchAdminLayout,
   fetchApkConfig,
+  fetchBoardAnimations,
+  fetchGameModesConfig,
   fetchPlatformAppearance,
   fetchPlatformPolicies,
+  fetchPlatformPopups,
   fetchReferralRates,
   MERCHANTS_UPDATED_EVENT,
   NOTIFICATIONS_UPDATED_EVENT,
+  PRESENCE_UPDATED_EVENT,
+  SYSTEM_CREDIT_UPDATED_EVENT,
 } from './platformApi';
 
 type RealtimeTopic =
@@ -24,6 +29,11 @@ type RealtimeTopic =
   | 'admin_layout'
   | 'merchants'
   | 'notifications'
+  | 'animations'
+  | 'popups'
+  | 'game_modes'
+  | 'presence'
+  | 'system_credit'
   | 'config';
 
 interface RealtimePayload {
@@ -45,6 +55,11 @@ const TOPICS: RealtimeTopic[] = [
   'admin_layout',
   'merchants',
   'notifications',
+  'animations',
+  'popups',
+  'game_modes',
+  'presence',
+  'system_credit',
   'config',
 ];
 
@@ -80,6 +95,25 @@ async function refreshTopic(topic: RealtimeTopic): Promise<void> {
           window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
         }
         break;
+      case 'animations':
+        await fetchBoardAnimations();
+        break;
+      case 'popups':
+        await fetchPlatformPopups();
+        break;
+      case 'game_modes':
+        await fetchGameModesConfig();
+        break;
+      case 'presence':
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(PRESENCE_UPDATED_EVENT));
+        }
+        break;
+      case 'system_credit':
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(SYSTEM_CREDIT_UPDATED_EVENT));
+        }
+        break;
       case 'config':
         await Promise.allSettled([
           fetchGlobalAudioConfig(true),
@@ -87,6 +121,9 @@ async function refreshTopic(topic: RealtimeTopic): Promise<void> {
           fetchPlatformPolicies(),
           fetchReferralRates(),
           fetchApkConfig(),
+          fetchBoardAnimations(),
+          fetchPlatformPopups(),
+          fetchGameModesConfig(),
         ]);
         break;
     }
