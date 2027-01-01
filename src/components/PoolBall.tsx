@@ -94,8 +94,8 @@ export function PoolBall({
       aria-label={
         robotic
           ? isHidden
-            ? 'Robotic mystery pool ball'
-            : `Robotic winning pool ball ${meta.number}`
+            ? 'Robotic pool ball'
+            : `Robotic pool ball ${meta.number}`
           : isHidden
           ? 'Hidden pool ball'
           : `Pool ball ${meta.number}`
@@ -132,8 +132,8 @@ export function PoolBall({
           }`}
           style={innerStyle}
         >
-          {/* Classic curved horizontal stripe for balls 9–15 (only when revealed) */}
-          {!isHidden && meta.striped && (
+          {/* Classic curved horizontal stripe for balls 9–15 (only when revealed and non-robotic) */}
+          {!isHidden && !robotic && meta.striped && (
             <div
               className="absolute inset-x-0 top-1/2 -translate-y-1/2"
               style={{
@@ -241,75 +241,34 @@ interface DollarBillNoteProps {
 }
 
 /**
- * High-detail authentic-style US $100 dollar banknote graphic used for the
- * Host's animated money-chain payout stream to winner seat(s).
+ * Authentic original US $1 Federal Reserve Note image (cropped precisely from its
+ * source canvas so zero white padding appears) used for Host prize payouts.
  */
-export function DollarBillNote({ width = 46, className = '' }: DollarBillNoteProps) {
-  const height = Math.round(width * 0.48);
+export function DollarBillNote({ width = 58, className = '' }: DollarBillNoteProps) {
+  // Source image /assets/aistudio/image_0b55ab1f.png is 720x720 with the bill at 707x302+6+209
+  const height = Math.round(width * (302 / 707));
   return (
-    <svg
-      viewBox="0 0 120 58"
-      width={width}
-      height={height}
-      className={`shrink-0 select-none ${className}`}
+    <div
+      className={`relative shrink-0 select-none overflow-hidden rounded-[2px] bg-[#dfe4d3] ${className}`}
       style={{
-        filter: 'drop-shadow(0 3px 6px rgba(0,0,0,0.65)) drop-shadow(0 0 8px rgba(16,185,129,0.45))',
+        width: `${width}px`,
+        height: `${height}px`,
+        boxShadow: '0 4px 12px rgba(0,0,0,0.72), 0 0 0 0.75px rgba(212,175,55,0.48)',
       }}
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id="epBillPaper" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#EEF5E5" />
-          <stop offset="48%" stopColor="#D7E8C9" />
-          <stop offset="100%" stopColor="#B8D4A7" />
-        </linearGradient>
-        <linearGradient id="epBillInk" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#1E5E35" />
-          <stop offset="100%" stopColor="#0E381D" />
-        </linearGradient>
-      </defs>
-
-      {/* Outer crisp banknote paper edge */}
-      <rect x="1" y="1" width="118" height="56" rx="4" fill="url(#epBillPaper)" stroke="#14532D" strokeWidth="1.5" />
-
-      {/* Ornate engraved outer emerald frame */}
-      <rect x="4.5" y="4.5" width="111" height="49" rx="2.5" fill="none" stroke="url(#epBillInk)" strokeWidth="2.8" />
-      <rect x="8.5" y="8.5" width="103" height="41" rx="1.5" fill="none" stroke="#2F7A4A" strokeWidth="0.9" strokeDasharray="3 1.5" />
-
-      {/* Corner rosette ovals with 100 denomination */}
-      <ellipse cx="16.5" cy="14" rx="8.5" ry="5" fill="#14532D" />
-      <text x="16.5" y="16.8" textAnchor="middle" fill="#EEF5E5" fontSize="8" fontWeight="900" fontFamily="Georgia, serif">100</text>
-
-      <ellipse cx="103.5" cy="14" rx="8.5" ry="5" fill="#14532D" />
-      <text x="103.5" y="16.8" textAnchor="middle" fill="#EEF5E5" fontSize="8" fontWeight="900" fontFamily="Georgia, serif">100</text>
-
-      <ellipse cx="16.5" cy="44" rx="8.5" ry="5" fill="#14532D" />
-      <text x="16.5" y="46.8" textAnchor="middle" fill="#EEF5E5" fontSize="8" fontWeight="900" fontFamily="Georgia, serif">100</text>
-
-      <ellipse cx="103.5" cy="44" rx="8.5" ry="5" fill="#14532D" />
-      <text x="103.5" y="46.8" textAnchor="middle" fill="#EEF5E5" fontSize="8" fontWeight="900" fontFamily="Georgia, serif">100</text>
-
-      {/* Left Federal seal */}
-      <circle cx="31" cy="29" r="7" fill="none" stroke="#1F6E3D" strokeWidth="1.2" strokeDasharray="1.8 1.2" />
-      <text x="31" y="32" textAnchor="middle" fill="#14532D" fontSize="8.5" fontWeight="900" fontFamily="Georgia, serif">$</text>
-
-      {/* Right green Treasury seal */}
-      <circle cx="89" cy="29" r="7.2" fill="#22A152" fillOpacity="0.28" stroke="#15803D" strokeWidth="1.3" />
-      <circle cx="89" cy="29" r="4.5" fill="none" stroke="#14532D" strokeWidth="0.8" />
-      <text x="89" y="32" textAnchor="middle" fill="#0F4A26" fontSize="8" fontWeight="900" fontFamily="Georgia, serif">$</text>
-
-      {/* Center engraved portrait oval */}
-      <ellipse cx="60" cy="29" rx="16.5" ry="20.5" fill="#E3EED8" stroke="#14532D" strokeWidth="2.2" />
-      <ellipse cx="60" cy="29" rx="13.8" ry="17.6" fill="none" stroke="#2F7A4A" strokeWidth="0.9" />
-      {/* Bold classic dollar emblem inside center portrait */}
-      <text x="60" y="36.5" textAnchor="middle" fill="#0F4523" fontSize="22" fontWeight="900" fontFamily="Georgia, serif">$</text>
-
-      {/* Subtle engraved serial marks */}
-      <line x1="25" y1="13" x2="40" y2="13" stroke="#15803D" strokeWidth="1.2" opacity="0.7" />
-      <line x1="80" y1="45" x2="95" y2="45" stroke="#15803D" strokeWidth="1.2" opacity="0.7" />
-
-      {/* Glossy diagonal sheen across bill */}
-      <path d="M22 2 L44 2 L24 56 L6 56 Z" fill="#FFFFFF" opacity="0.22" />
-    </svg>
+      <img
+        src="/assets/aistudio/image_0b55ab1f.png"
+        alt="One Dollar Bill"
+        draggable={false}
+        className="absolute max-w-none pointer-events-none select-none"
+        style={{
+          width: `${(720 / 707) * 100}%`,
+          height: `${(720 / 302) * 100}%`,
+          left: `${-(6 / 707) * 100}%`,
+          top: `${-(209 / 302) * 100}%`,
+        }}
+      />
+    </div>
   );
 }

@@ -666,6 +666,18 @@ export interface RoleToggleSettings {
   userCanReferUsers: boolean;
 }
 
+export type BoardCharacterAnimationStyle = 'float' | 'bounce' | 'sway' | 'pulse' | 'spin' | 'none';
+
+export interface BoardCharacterConfig {
+  enabled: boolean;
+  label: string;
+  images: string[];
+  randomizeImage: boolean;
+  changeIntervalSec: number;
+  animationStyle: BoardCharacterAnimationStyle;
+  showCaption: boolean;
+}
+
 export interface PlatformAppearanceConfig {
   feltTheme: BoardFeltTheme;
   railTheme: BoardRailTheme;
@@ -678,6 +690,7 @@ export interface PlatformAppearanceConfig {
   buttonRowGapPx: number;
   bottomSafeMarginPx: number;
   roleToggles: RoleToggleSettings;
+  boardCharacter?: BoardCharacterConfig;
   updatedAt: string;
 }
 
@@ -686,6 +699,7 @@ export interface ReferralTierRates {
   moderatorToEditorPct: number;
   editorToUserPct: number;
   userToUserPct: number;
+  shareRewardUsd?: number;
   updatedByRole: 'ADMIN' | 'MODERATOR' | 'EDITOR';
   updatedAt: string;
 }

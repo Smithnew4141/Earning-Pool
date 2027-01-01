@@ -70,47 +70,47 @@ export function WinnersView({
   }, [currencyDraws]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-2 sm:space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onBackToProfile}
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back to Profile</span>
         </button>
         <button
           type="button"
           onClick={onPlayNow}
-          className="min-h-[40px] px-4 py-1.5 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-black cursor-pointer hover:brightness-105"
+          className="min-h-[34px] px-3 py-1 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-[11px] font-black cursor-pointer hover:brightness-105"
         >
           Open Game Board
         </button>
       </div>
 
-      <section className="rounded-3xl overflow-hidden border border-[#C5912C]/45 bg-[#0F1014] shadow-xl">
-        <div className="px-5 py-4 bg-gradient-to-r from-[#0E3F2C] via-[#12261E] to-[#171410] border-b border-[#C5912C]/35 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] flex items-center justify-center shadow-md">
-              <Trophy className="w-5 h-5 text-slate-950" />
+      <section className="rounded-2xl overflow-hidden border border-[#C5912C]/45 bg-[#0F1014] shadow-xl">
+        <div className="px-3 py-2.5 sm:px-4 sm:py-3 bg-gradient-to-r from-[#0E3F2C] via-[#12261E] to-[#171410] border-b border-[#C5912C]/35 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-b from-[#FDE047] to-[#CA8A04] flex items-center justify-center shadow-md shrink-0">
+              <Trophy className="w-4 h-4 text-slate-950" />
             </div>
             <div>
-              <h2 className="text-base font-extrabold text-[#FFF7DC] leading-tight">Winner Board</h2>
-              <p className="text-[11px] text-[#E5C15E] font-medium">{currency} verified round payouts</p>
+              <h2 className="text-sm sm:text-base font-extrabold text-[#FFF7DC] leading-tight">Winner Board</h2>
+              <p className="text-[10px] text-[#E5C15E] font-medium">{currency} verified round payouts</p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#090A0D] border border-[#C5912C]/40 text-[11px] font-mono tabular-nums font-bold text-[#F5D377]">
-            <Flame className="w-3.5 h-3.5 text-amber-400" />
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#090A0D] border border-[#C5912C]/40 text-[11px] font-mono tabular-nums font-bold text-[#F5D377]">
+            <Flame className="w-3 h-3 text-amber-400" />
             {currencyDraws.length}
           </span>
         </div>
 
-        <div className="p-2.5 bg-[#0B0C0F] border-b border-slate-800/80 grid grid-cols-2 gap-1.5">
+        <div className="p-1.5 bg-[#0B0C0F] border-b border-slate-800/80 grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => setBoardTab('leaders')}
-            className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               boardTab === 'leaders'
                 ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
                 : 'text-slate-300 hover:bg-white/5'
@@ -121,7 +121,7 @@ export function WinnersView({
           <button
             type="button"
             onClick={() => setBoardTab('recent')}
-            className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               boardTab === 'recent'
                 ? 'bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950'
                 : 'text-slate-300 hover:bg-white/5'
@@ -133,13 +133,13 @@ export function WinnersView({
 
         {boardTab === 'leaders' ? (
           topWinners.length === 0 ? (
-            <div className="px-5 py-10 text-center space-y-2">
-              <Crown className="w-8 h-8 text-[#EAB308]/50 mx-auto" />
-              <p className="text-sm font-semibold text-white">No {currency} winners yet</p>
-              <p className="text-xs text-slate-400">Open the board from Play to compete in 6-seat pools.</p>
+            <div className="px-4 py-8 text-center space-y-1.5">
+              <Crown className="w-7 h-7 text-[#EAB308]/50 mx-auto" />
+              <p className="text-xs sm:text-sm font-semibold text-white">No {currency} winners yet</p>
+              <p className="text-[11px] text-slate-400">Open the board from Play to compete in 6-seat pools.</p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80">
+            <div className="divide-y divide-slate-800/80 max-h-[calc(100dvh-210px)] overflow-y-auto">
               {topWinners.map((w, idx) => {
                 const isTop1 = idx === 0;
                 const isTop2 = idx === 1;
@@ -148,13 +148,13 @@ export function WinnersView({
                 return (
                   <div
                     key={w.uid}
-                    className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                    className={`px-3 py-2 flex items-center justify-between gap-2.5 ${
                       isTop1 ? 'bg-[#EAB308]/10' : isTop2 ? 'bg-slate-400/5' : isTop3 ? 'bg-amber-700/10' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className={`w-9 h-9 rounded-full flex items-center justify-center font-black text-xs shrink-0 ${
+                        className={`w-7 h-7 rounded-full flex items-center justify-center font-black text-[10px] shrink-0 ${
                           isTop1
                             ? 'bg-gradient-to-b from-[#FEF08A] to-[#CA8A04] text-slate-950'
                             : isTop2
@@ -165,21 +165,21 @@ export function WinnersView({
                         }`}
                       >
                         {isTop1 ? (
-                          <Crown className="w-4 h-4 fill-slate-950" />
+                          <Crown className="w-3.5 h-3.5 fill-slate-950" />
                         ) : isTop2 || isTop3 ? (
-                          <Medal className="w-4 h-4" />
+                          <Medal className="w-3.5 h-3.5" />
                         ) : (
                           `#${idx + 1}`
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-bold text-white truncate">{w.name}</span>
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs sm:text-sm font-bold text-white truncate">{w.name}</span>
                           {isCurrentUser && <span className="text-[10px] font-bold text-emerald-300">(You)</span>}
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono tabular-nums flex items-center gap-2">
-                          <span className="inline-flex items-center gap-1">
-                            <Award className="w-3 h-3 text-[#EAB308]" />
+                        <div className="text-[10px] text-slate-400 font-mono tabular-nums flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-0.5">
+                            <Award className="w-2.5 h-2.5 text-[#EAB308]" />
                             {w.wins} {w.wins === 1 ? 'win' : 'wins'}
                           </span>
                           <span>·</span>
@@ -188,10 +188,10 @@ export function WinnersView({
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="text-sm font-extrabold font-mono tabular-nums text-emerald-400">
+                      <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-emerald-400 leading-tight">
                         +{formatMinor(w.totalWonMinor, currency, false)}
                       </div>
-                      <div className="text-[10px] font-semibold text-[#E5C15E]/80">Total Won</div>
+                      <div className="text-[9px] font-semibold text-[#E5C15E]/80">Total Won</div>
                     </div>
                   </div>
                 );
@@ -199,34 +199,34 @@ export function WinnersView({
             </div>
           )
         ) : recentDraws.length === 0 ? (
-          <div className="px-5 py-10 text-center text-sm text-slate-400">
+          <div className="px-4 py-8 text-center text-xs text-slate-400">
             No completed {currency} rounds yet.
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-slate-800/80 max-h-[calc(100dvh-210px)] overflow-y-auto">
             {recentDraws.map((d) => (
               <button
                 key={d.drawId}
                 type="button"
                 onClick={() => setVerifiedDraw(d)}
-                className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-white/5 transition-colors cursor-pointer"
+                className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2.5 text-left hover:bg-white/5 transition-colors cursor-pointer"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-full bg-[#0C3F2B] border border-emerald-400/50 flex items-center justify-center text-xs font-extrabold text-emerald-200 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-full bg-[#0C3F2B] border border-emerald-400/50 flex items-center justify-center text-[11px] font-extrabold text-emerald-200 shrink-0">
                     {d.slabNumber}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">{d.winnerName}</div>
-                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    <div className="text-xs sm:text-sm font-bold text-white truncate">{d.winnerName}</div>
+                    <div className="text-[10px] text-slate-400 font-mono tabular-nums">
                       {new Date(d.settledAt).toLocaleTimeString()} · Proof {d.proofDigest.slice(0, 8)}
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-sm font-extrabold font-mono tabular-nums text-emerald-400">
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-emerald-400">
                     +{formatMinor(d.winnerPayoutMinor, d.currency, false)}
                   </span>
-                  <ChevronRight className="w-4 h-4 text-[#E5C15E]" />
+                  <ChevronRight className="w-3.5 h-3.5 text-[#E5C15E]" />
                 </div>
               </button>
             ))}

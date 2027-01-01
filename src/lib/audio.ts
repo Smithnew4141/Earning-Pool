@@ -902,20 +902,49 @@ export function sfxSpinStart(): void {
   notes.forEach((f, idx) => playHarpNote(f, 0.82, 0.058, idx * 0.052, 'sfx', s));
 }
 
-export function sfxAnnouncement(winnerName?: string, isMe = false): void {
-  if (tryPlayCustomSfx('winnerAnnouncement')) return;
+export function sfxAnnouncement(
+  winnerName?: string,
+  isMe = false,
+  winningAmountText?: string,
+  winnerNamesList?: string[]
+): void {
+  const usedCustom = tryPlayCustomSfx('winnerAnnouncement');
   const s = slotGainScale('winnerAnnouncement');
-  playBellNote(523.25, 1.2, 0.072, 0, 'sfx', s);
-  playBellNote(659.25, 1.25, 0.068, 0.07, 'sfx', s);
-  playBellNote(783.99, 1.35, 0.074, 0.14, 'sfx', s);
-  playHarpNote(1046.5, 1.5, 0.06, 0.2, 'sfx', s);
-  playHarpNote(1318.51, 1.4, 0.05, 0.26, 'sfx', s);
+  if (!usedCustom) {
+    playBellNote(523.25, 1.2, 0.072, 0, 'sfx', s);
+    playBellNote(659.25, 1.25, 0.068, 0.07, 'sfx', s);
+    playBellNote(783.99, 1.35, 0.074, 0.14, 'sfx', s);
+    playHarpNote(1046.5, 1.5, 0.06, 0.2, 'sfx', s);
+    playHarpNote(1318.51, 1.4, 0.05, 0.26, 'sfx', s);
+  }
 
-  const phrase = isMe
-    ? 'Congratulations! You won!'
-    : winnerName
-    ? `Congratulations to ${winnerName.split(' ')[0]}!`
-    : 'Congratulations!';
+  const cleanAmt = winningAmountText ? winningAmountText.trim() : '';
+  const hasMultiple = Array.isArray(winnerNamesList) && winnerNamesList.length > 1;
+  let phrase = 'Congratulations!';
+
+  if (hasMultiple) {
+    const names = winnerNamesList!.map((n) => n.trim()).filter(Boolean);
+    const spokenNames =
+      names.length <= 2
+        ? names.join(' and ')
+        : `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+    phrase = cleanAmt
+      ? `${cleanAmt} each won by ${spokenNames}!`
+      : `Congratulations to ${spokenNames}!`;
+  } else if (isMe) {
+    const safeMe = winnerName && winnerName !== 'YOU' ? winnerName.trim() : 'You';
+    phrase = cleanAmt
+      ? `${cleanAmt} won by ${safeMe}!`
+      : `Congratulations ${safeMe}!`;
+  } else if (winnerName) {
+    const spokenWinner = winnerName.trim();
+    phrase = cleanAmt
+      ? `${cleanAmt} won by ${spokenWinner}!`
+      : `Congratulations to ${spokenWinner}!`;
+  } else if (cleanAmt) {
+    phrase = `Win amount ${cleanAmt}!`;
+  }
+
   speakCongratulations(phrase, s);
 }
 
@@ -1073,4 +1102,62 @@ export function sfxBallLock(): void {
   }
 }
 
+export function sfxBoardBomb(): void {
+  try {
+    if (muted || !prefs.sfxEnabled) return;
+    const s = slotGainScale('winnerFanfare');
+    // Deep punchy detonation boom
+    playVoice({ freq: 165, endFreq: 28, duration: 0.78, type: 'sine', volume: 0.24, attack: 0.004, reverbMix: 0.45, gainScale: s });
+    playVoice({ freq: 92, endFreq: 22, duration: 0.65, type: 'triangle', volume: 0.14, attack: 0.003, filterFreq: 380, reverbMix: 0.35, gainScale: s });
+    // Layered blast crackle & shockwave rumble
+    playFilteredNoise({ duration: 0.52, volume: 0.2, delay: 0.0, centerFreq: 420, q: 0.7, filterType: 'lowpass', reverbMix: 0.48, gainScale: s });
+    playFilteredNoise({ duration: 0.28, volume: 0.16, delay: 0.015, centerFreq: 1350, q: 0.9, filterType: 'bandpass', reverbMix: 0.35, gainScale: s });
+    // Secondary crisp firework pops
+    playFilteredNoise({ duration: 0.14, volume: 0.09, delay: 0.18, centerFreq: 2800, q: 1.4, filterType: 'highpass', reverbMix: 0.38, gainScale: s });
+    playVoice({ freq: 140, endFreq: 44, duration: 0.32, type: 'sine', volume: 0.11, delay: 0.22, attack: 0.003, reverbMix: 0.4, gainScale: s });
+    playFilteredNoise({ duration: 0.22, volume: 0.075, delay: 0.28, centerFreq: 3600, q: 1.2, filterType: 'highpass', reverbMix: 0.42, gainScale: s });
+  } catch {
+    // ignore SFX errors
+  }
+}
 
+export function sfxApplause(durationSec = 2.2): void {
+  try {
+    if (muted || !prefs.sfxEnabled) return;
+    const s = slotGainScale('winnerFanfare');
+    const clapCount = 46;
+    for (let i = 0; i < clapCount; i++) {
+      const tNorm = i / Math.max(1, clapCount - 1);
+      // Natural swell: rises quickly then gently trails off
+      const envelope = tNorm < 0.25 ? 0.55 + tNorm * 1.8 : Math.max(0.18, 1 - (tNorm - 0.25) * 0.95);
+      const jitter = Math.random() * 0.045;
+      const delay = tNorm * durationSec + jitter;
+      const freq = 1050 + Math.random() * 1750;
+      const dur = 0.036 + Math.random() * 0.052;
+      const vol = (0.042 + Math.random() * 0.042) * envelope;
+      playFilteredNoise({
+        duration: dur,
+        volume: vol,
+        delay,
+        centerFreq: freq,
+        q: 1.6 + Math.random() * 1.4,
+        filterType: 'bandpass',
+        reverbMix: 0.32,
+        gainScale: s,
+      });
+    }
+    // Warm soft cheering bed under the applause
+    playFilteredNoise({
+      duration: durationSec * 0.88,
+      volume: 0.026,
+      delay: 0.06,
+      centerFreq: 860,
+      q: 0.8,
+      filterType: 'bandpass',
+      reverbMix: 0.48,
+      gainScale: s,
+    });
+  } catch {
+    // ignore SFX errors
+  }
+}

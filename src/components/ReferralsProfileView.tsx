@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -10,8 +11,12 @@ import {
   Copy,
   Download,
   FileText,
+  Gift,
   Globe,
   LogOut,
+  Mail,
+  MapPin,
+  MessageSquare,
   Music,
   Play,
   RefreshCw,
@@ -42,6 +47,7 @@ import {
 } from '../lib/appRuntime';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatMinor, isHighUnitCurrency } from '../lib/config';
+import { getWorldCurrency, WORLD_CURRENCIES } from '../lib/globalPayments';
 import {
   applySiteLanguage,
   getSavedSiteLanguage,
@@ -65,6 +71,7 @@ import {
   type AudioGlobalConfig,
   type AudioSlotKey,
   type CurrencyCode,
+  type CurrencyConfig,
   type PlatformPoliciesConfig,
   type ReferralRecord,
   type ReferralTierRates,
@@ -246,61 +253,61 @@ export function ReferralsView({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-2 sm:space-y-2.5">
       <button
         type="button"
         onClick={onBackToProfile}
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer"
+        className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer"
       >
-        <ArrowLeft className="w-4 h-4" />
+        <ArrowLeft className="w-3.5 h-3.5" />
         <span>Back to Profile</span>
       </button>
 
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <div className="lg:col-span-7 bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6 space-y-5">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-2 sm:gap-3 items-stretch">
+        <div className="lg:col-span-7 bg-[#0F1014] border border-[#C5912C]/40 rounded-2xl p-3 sm:p-4 space-y-2.5">
           <div>
-            <h2 className="text-lg font-extrabold text-white">5% Referral Bonus</h2>
-            <p className="text-sm text-slate-400 mt-1">
+            <h2 className="text-sm sm:text-base font-extrabold text-white leading-tight">5% Referral Bonus</h2>
+            <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
               Confirmed first deposits credit 5% to your locked referral bonus balance.
             </p>
           </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-              <span>Your referral link (includes APK link &amp; code)</span>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-400">
+              <span className="truncate">Your referral link (Web + APK + Code)</span>
               {activeReferralCode && (
-                <span className="font-mono font-bold text-emerald-300 notranslate" translate="no">
+                <span className="font-mono font-bold text-emerald-300 shrink-0 notranslate" translate="no">
                   {activeReferralCode}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <code className="flex-1 text-xs font-mono bg-[#07060A] border border-slate-800 rounded-xl px-3.5 py-3 truncate text-slate-200">
+            <div className="flex items-center gap-1.5">
+              <code className="flex-1 text-[11px] font-mono bg-[#07060A] border border-slate-800 rounded-xl px-2.5 py-2 truncate text-slate-200">
                 {referralDisplayText}
               </code>
               <button
                 type="button"
                 disabled={!referralInviteText && hasSignedInIdentity}
                 onClick={() => void handleCopy()}
-                className="min-h-[44px] px-3.5 py-2 text-xs font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                className="min-h-[34px] px-2.5 py-1.5 text-[11px] font-semibold bg-slate-800 border border-slate-700 rounded-xl text-white hover:bg-slate-700 cursor-pointer flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
-                {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
               <button
                 type="button"
                 disabled={!referralInviteText && hasSignedInIdentity}
                 onClick={() => void handleShare()}
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold bg-emerald-500/15 border border-emerald-500/45 rounded-xl text-emerald-300 hover:bg-emerald-500/25 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                className="min-h-[34px] px-2.5 py-1.5 text-[11px] font-bold bg-emerald-500/15 border border-emerald-500/45 rounded-xl text-emerald-300 hover:bg-emerald-500/25 cursor-pointer flex items-center gap-1 shrink-0 disabled:opacity-50"
                 title="Share Referral & APK Link"
               >
-                <Share2 className="w-4 h-4" />
+                <Share2 className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Share</span>
               </button>
             </div>
             {referralApkUrl && (
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="shrink-0">APK Link:</span>
+              <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                <Download className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span className="shrink-0">APK:</span>
                 <a
                   href={referralApkUrl}
                   download="EarningPool.apk"
@@ -313,12 +320,12 @@ export function ReferralsView({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          <div className="grid grid-cols-2 gap-2 pt-0.5">
             <button
               type="button"
               onClick={handleCreditTestBonus}
               disabled={busy !== null}
-              className="min-h-[46px] px-4 py-2 text-xs font-semibold bg-amber-500/10 text-amber-200 border border-amber-400/30 rounded-xl hover:bg-amber-500/20 cursor-pointer disabled:opacity-50"
+              className="min-h-[36px] px-2.5 py-1.5 text-[11px] font-semibold bg-amber-500/10 text-amber-200 border border-amber-400/30 rounded-xl hover:bg-amber-500/20 cursor-pointer disabled:opacity-50"
             >
               {busy === 'credit' ? 'Crediting...' : 'Test 5% Bonus Lock'}
             </button>
@@ -326,40 +333,40 @@ export function ReferralsView({
               type="button"
               onClick={handleUnlock}
               disabled={busy !== null || !canUnlock}
-              className="min-h-[46px] px-4 py-2 text-xs font-bold bg-emerald-400 text-slate-950 rounded-xl hover:bg-emerald-300 cursor-pointer disabled:opacity-40"
+              className="min-h-[36px] px-2.5 py-1.5 text-[11px] font-bold bg-emerald-400 text-slate-950 rounded-xl hover:bg-emerald-300 cursor-pointer disabled:opacity-40"
             >
               {busy === 'unlock' ? 'Unlocking...' : 'Unlock to Withdrawable'}
             </button>
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-[#0F1014] border border-[#2C2D33] rounded-3xl p-5 sm:p-6 space-y-5">
-          <div>
-            <div className="text-xs font-medium text-slate-400">Locked Bonus ({currency})</div>
-            <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
+        <div className="lg:col-span-5 bg-[#0F1014] border border-[#2C2D33] rounded-2xl p-3 sm:p-4 space-y-2.5 flex flex-col justify-center">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-400">Locked Bonus ({currency})</span>
+            <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-400">
               {formatMinor(wallet?.lockedRefBonusMinor ?? 0, currency)}
-            </div>
+            </span>
           </div>
-          <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-1 gap-2.5">
             <div>
-              <div className="flex justify-between text-xs mb-1.5">
+              <div className="flex justify-between text-[10px] mb-1">
                 <span className="text-slate-300">Rounds played</span>
                 <span className="font-mono tabular-nums text-white">
                   {poolsPlayed} / {flags.referralMinPools}
                 </span>
               </div>
-              <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
                 <div className="h-full bg-amber-400 transition-all" style={{ width: `${poolProgress}%` }} />
               </div>
             </div>
             <div>
-              <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-slate-300">Turnover threshold</span>
-                <span className="font-mono tabular-nums text-white">
+              <div className="flex justify-between text-[10px] mb-1">
+                <span className="text-slate-300">Turnover</span>
+                <span className="font-mono tabular-nums text-white truncate ml-1">
                   {formatMinor(turnover, currency, false)} / {formatMinor(flags.referralMinTurnoverMinor, currency, false)}
                 </span>
               </div>
-              <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
                 <div className="h-full bg-emerald-400 transition-all" style={{ width: `${turnoverProgress}%` }} />
               </div>
             </div>
@@ -367,37 +374,37 @@ export function ReferralsView({
         </div>
       </section>
 
-      <section className="bg-[#0F1014] border border-[#2C2D33] rounded-3xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-white">Referred Accounts</h3>
-          <span className="text-xs font-mono tabular-nums text-slate-400">{referrals.length} total</span>
+      <section className="bg-[#0F1014] border border-[#2C2D33] rounded-2xl overflow-hidden">
+        <div className="px-3 py-2 sm:px-4 sm:py-2.5 border-b border-slate-800 flex items-center justify-between">
+          <h3 className="text-xs sm:text-sm font-semibold text-white">Referred Accounts</h3>
+          <span className="text-[11px] font-mono tabular-nums text-slate-400">{referrals.length} total</span>
         </div>
         {referrals.length === 0 ? (
-          <div className="px-5 py-10 text-center text-sm text-slate-400">
+          <div className="px-3 py-5 text-center text-xs text-slate-400">
             No referred users yet. Share your link to earn 5% bonuses.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-[#07060A] text-xs font-medium text-slate-400 border-b border-slate-800">
+          <div className="overflow-x-auto max-h-[38vh] overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#07060A] text-[10px] font-medium text-slate-400 border-b border-slate-800 sticky top-0">
                 <tr>
-                  <th className="px-5 py-3">User</th>
-                  <th className="px-4 py-3">Currency</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Locked Bonus</th>
-                  <th className="px-5 py-3 text-right">Risk</th>
+                  <th className="px-3 py-2">User</th>
+                  <th className="px-2.5 py-2">Cur</th>
+                  <th className="px-2.5 py-2">Status</th>
+                  <th className="px-2.5 py-2 text-right">Locked Bonus</th>
+                  <th className="px-3 py-2 text-right">Risk</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
                 {referrals.map((r) => (
                   <tr key={r.referralId}>
-                    <td className="px-5 py-3 font-medium text-white">{r.referredDisplayName}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-300">{r.currency}</td>
-                    <td className="px-4 py-3 text-xs text-slate-300">{r.status}</td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-emerald-400">
+                    <td className="px-3 py-2 font-medium text-white whitespace-nowrap">{r.referredDisplayName}</td>
+                    <td className="px-2.5 py-2 font-mono text-[11px] text-slate-300">{r.currency}</td>
+                    <td className="px-2.5 py-2 text-[11px] text-slate-300">{r.status}</td>
+                    <td className="px-2.5 py-2 text-right font-mono tabular-nums text-emerald-400">
                       {formatMinor(r.bonusAmountMinor, r.currency, false)}
                     </td>
-                    <td className="px-5 py-3 text-right text-xs text-slate-400">
+                    <td className="px-3 py-2 text-right text-[11px] text-slate-400 whitespace-nowrap">
                       {r.deviceRiskFlag ? 'Shared device' : 'Clear'}
                     </td>
                   </tr>
@@ -415,6 +422,8 @@ interface ProfileViewProps {
   profile: UserProfile | null;
   privateInfo: UserPrivateInfo | null;
   currency: CurrencyCode;
+  currencies?: CurrencyConfig[];
+  onChangeCurrency?: (code: CurrencyCode) => void;
   wallet: Wallet | null;
   demoCreditsMinor: number;
   isAdmin: boolean;
@@ -422,6 +431,7 @@ interface ProfileViewProps {
   userPermissions?: AdminPermissionKey[];
   onOpenDeposit: () => void;
   onOpenWithdraw: () => void;
+  onOpenP2P?: () => void;
   onOpenAdmin: () => void;
   onOpenAdminTab?: (tab: AdminMaintenanceTab) => void;
   onSignOut: () => void;
@@ -437,6 +447,8 @@ export function ProfileView({
   profile,
   privateInfo,
   currency,
+  currencies = [],
+  onChangeCurrency,
   wallet,
   demoCreditsMinor,
   isAdmin,
@@ -444,6 +456,7 @@ export function ProfileView({
   userPermissions = [],
   onOpenDeposit,
   onOpenWithdraw,
+  onOpenP2P,
   onOpenAdmin,
   onOpenAdminTab,
   onSignOut,
@@ -461,6 +474,7 @@ export function ProfileView({
   const [audioPrefs, setAudioPrefs] = useState<UserAudioPrefs>(() => getUserAudioPrefs());
   const [globalAudioCfg, setGlobalAudioCfg] = useState<AudioGlobalConfig | null>(() => getGlobalAudioConfig());
   const [showMoreAudio, setShowMoreAudio] = useState(false);
+  const [showMusicModal, setShowMusicModal] = useState(false);
   const [previewingSlot, setPreviewingSlot] = useState<AudioSlotKey | null>(null);
 
   useEffect(() => {
@@ -478,6 +492,25 @@ export function ProfileView({
       window.removeEventListener('ep-audio-prefs-updated', onAudioPrefs);
       stopPreviewAudio();
     };
+  }, []);
+
+  const [savedCountry, setSavedCountry] = useState<string>(() => {
+    try {
+      return (localStorage.getItem('ep_selected_country_v1') || '').trim();
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    const onCountryChange = (e: Event) => {
+      const next = (e as CustomEvent<string>).detail;
+      if (typeof next === 'string' && next.trim()) {
+        setSavedCountry(next.trim());
+      }
+    };
+    window.addEventListener('ep-country-change', onCountryChange);
+    return () => window.removeEventListener('ep-country-change', onCountryChange);
   }, []);
 
   useEffect(() => {
@@ -551,6 +584,54 @@ export function ProfileView({
   const referralInviteText = buildReferralInviteMessage(activeReferralCode);
   const referralDisplayText =
     referralUrl || (hasSignedInIdentity ? 'Generating referral link...' : 'Sign in to get your link');
+  const countryOptions: SearchableOption[] = useMemo(() => {
+    const seen = new Set<string>();
+    const out: SearchableOption[] = [];
+    for (const c of WORLD_CURRENCIES) {
+      if (c.region === 'Crypto') continue;
+      if (seen.has(c.country)) continue;
+      seen.add(c.country);
+      out.push({
+        value: c.country,
+        badge: c.code,
+        label: c.country,
+        sublabel: `${c.code} — ${c.name} (${c.symbol})`,
+        searchText: `${c.country} ${c.code} ${c.name} ${c.region}`,
+      });
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
+  }, []);
+
+  const handleSelectCountry = (countryName: string) => {
+    setSavedCountry(countryName);
+    try {
+      localStorage.setItem('ep_selected_country_v1', countryName);
+      window.dispatchEvent(new CustomEvent('ep-country-change', { detail: countryName }));
+    } catch {
+      // ignore storage errors
+    }
+    const match = WORLD_CURRENCIES.find((c) => c.country === countryName && c.region !== 'Crypto');
+    if (match && onChangeCurrency) {
+      const core = currencies.find((c) => c.code === match.code);
+      if (core) onChangeCurrency(core.code);
+    }
+    onNotify('ok', `Country set to ${countryName}.`);
+  };
+
+  const displayCountry =
+    savedCountry ||
+    (privateInfo?.country || '').trim() ||
+    getWorldCurrency(currency).country ||
+    'United States';
+  const shareRewardAmt = Number.isFinite(Number(refRates.shareRewardUsd))
+    ? Math.max(0, Number(refRates.shareRewardUsd))
+    : 20;
+  const formattedShareReward =
+    shareRewardAmt % 1 === 0 ? String(shareRewardAmt) : shareRewardAmt.toFixed(2);
+  const shareUrlForSocial = referralUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const shareTextForSocial =
+    referralInviteText ||
+    `Play Earning Pool & win $${formattedShareReward} by sharing! ${shareUrlForSocial}`;
 
   const copyText = async (text: string, which: 'id' | 'ref') => {
     if (which === 'ref' && !text) {
@@ -614,62 +695,58 @@ export function ProfileView({
   }, [profile?.uid, profile?.referralCode, emailSessionUser?.uid, emailSessionToken]);
 
   return (
-    <div className="space-y-5 pb-16">
-      {/* SIMPLIFIED USER PROFILE: Username · Language · Sign In/Out · User ID · Total Balance · Referral Link · Deposit & Withdraw */}
-      <section className="bg-gradient-to-br from-[#0F3325] via-[#0F1815] to-[#0F1014] border border-[#C5912C]/55 rounded-3xl p-5 sm:p-7 space-y-6 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#FFF7DC] flex flex-wrap items-center gap-2">
-              <span className="notranslate" translate="no">
+    <div className="space-y-2 sm:space-y-2.5 pb-1">
+      {/* COMPACT SINGLE-SCREEN PROFILE CARD */}
+      <section className="bg-gradient-to-br from-[#0F3325] via-[#0F1815] to-[#0F1014] border border-[#C5912C]/55 rounded-2xl p-2.5 sm:p-4 space-y-2 sm:space-y-3 shadow-xl">
+        {/* Row 1: Identity + Sign Out / Sign In */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base sm:text-xl font-extrabold text-[#FFF7DC] leading-tight flex flex-wrap items-center gap-1.5">
+              <span className="truncate notranslate" translate="no">
                 {profile ? profile.displayName : emailSessionUser ? emailSessionUser.displayName : 'Guest Player'}
               </span>
               {profile?.isSystemAccount && (
                 <span
-                  className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-md border ${
+                  className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
                     profile.systemAccountStatus === 'APPROVED'
                       ? 'bg-emerald-950 text-emerald-300 border-emerald-600/60'
                       : 'bg-amber-950 text-amber-300 border-amber-600/60'
                   }`}
                 >
-                  System Account · {profile.systemAccountStatus || 'PENDING'}
+                  System · {profile.systemAccountStatus || 'PENDING'}
                 </span>
               )}
             </h2>
             {(profile || emailSessionUser) && (
-              <p className="text-xs text-slate-300 mt-0.5 truncate notranslate" translate="no">
+              <p className="text-[10.5px] sm:text-xs text-slate-300 truncate notranslate" translate="no">
                 {profile ? privateInfo?.email || privateInfo?.phone || '' : emailSessionUser?.email || ''}
               </p>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <a
-              href={apkDownloadUrl}
-              download="EarningPool.apk"
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-950/75 hover:bg-emerald-900/80 border border-emerald-500/50 hover:border-emerald-400 text-xs font-bold text-emerald-200 flex items-center gap-1.5 cursor-pointer transition-colors shadow whitespace-nowrap shrink-0"
-              title="Download Earning Pool Android APK"
-            >
-              <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Download APK</span>
-            </a>
-
-            <div className="w-[156px] sm:w-[172px]">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="shrink-0">
               <SearchableSelect
-                value={selectedLang}
-                options={languageOptions}
-                onChange={(code) => void handleSelectLanguage(code)}
-                dropdownTitle={`Languages (${GOOGLE_TRANSLATE_LANGUAGES.length})`}
-                searchPlaceholder="Search English, বাংলা, हिन्दी, العربية..."
-                ariaLabel="Select site language"
+                value={displayCountry}
+                options={countryOptions}
+                onChange={handleSelectCountry}
+                ariaLabel="Select country"
+                dropdownTitle="Select Country"
+                searchPlaceholder="Search country..."
                 align="right"
                 noTranslateButton
-                noTranslateDropdown
-                prefix={
-                  <Globe
-                    className={`w-3.5 h-3.5 text-sky-400 shrink-0 ${langBusy ? 'animate-spin' : ''}`}
-                  />
+                maxPopupWidth={248}
+                buttonDisplay={
+                  <span
+                    className="inline-flex items-center gap-1 max-w-[104px] sm:max-w-[144px] truncate notranslate"
+                    translate="no"
+                    title={displayCountry}
+                  >
+                    <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span className="truncate">{displayCountry}</span>
+                  </span>
                 }
-                buttonClassName="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0B1117]/95 border border-[#C5912C]/55 hover:border-[#EAB308] text-xs font-bold text-[#FFF7DC] flex items-center justify-between gap-1.5 cursor-pointer transition-colors shadow"
+                buttonClassName="min-h-[30px] sm:min-h-[34px] px-2 py-1 rounded-lg bg-[#0A2218]/95 border border-emerald-500/45 hover:border-emerald-400 text-[10.5px] sm:text-xs font-bold text-emerald-200 flex items-center justify-between gap-1 cursor-pointer transition-colors"
               />
             </div>
 
@@ -677,16 +754,16 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={onSignOut}
-                className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[#1A1314] border border-red-500/40 text-xs font-bold text-red-300 hover:bg-red-950/60 cursor-pointer flex items-center gap-1.5"
+                className="shrink-0 min-h-[30px] sm:min-h-[34px] px-2.5 sm:px-3 rounded-lg bg-[#1A1314] border border-red-500/45 text-[11px] font-bold text-red-300 hover:bg-red-950/60 cursor-pointer flex items-center gap-1"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3 h-3" />
                 <span>Sign Out</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => onRequireAuth()}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-black hover:brightness-105 cursor-pointer"
+                className="shrink-0 min-h-[30px] sm:min-h-[34px] px-3.5 rounded-lg bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-[11px] font-black hover:brightness-105 cursor-pointer"
               >
                 Sign In
               </button>
@@ -694,457 +771,598 @@ export function ProfileView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-5 border-t border-white/10">
+        {/* Row 2: APK Download + Language Switcher (Side by Side) */}
+        <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+          <a
+            href={apkDownloadUrl}
+            download="EarningPool.apk"
+            className="min-h-[32px] sm:min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-950/75 hover:bg-emerald-900/80 border border-emerald-500/50 hover:border-emerald-400 text-[11px] font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow whitespace-nowrap"
+            title="Download Earning Pool Android APK"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Download APK</span>
+          </a>
+
+          <div className="min-w-0">
+            <SearchableSelect
+              value={selectedLang}
+              options={languageOptions}
+              onChange={(code) => void handleSelectLanguage(code)}
+              dropdownTitle={`Languages (${GOOGLE_TRANSLATE_LANGUAGES.length})`}
+              searchPlaceholder="Search English, বাংলা, हिन्दी, العربية..."
+              ariaLabel="Select site language"
+              align="right"
+              noTranslateButton
+              noTranslateDropdown
+              prefix={
+                <Globe
+                  className={`w-3.5 h-3.5 text-sky-400 shrink-0 ${langBusy ? 'animate-spin' : ''}`}
+                />
+              }
+              buttonClassName="w-full min-h-[32px] sm:min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B1117]/95 border border-[#C5912C]/55 hover:border-[#EAB308] text-[11px] font-bold text-[#FFF7DC] flex items-center justify-between gap-1 cursor-pointer transition-colors shadow"
+            />
+          </div>
+        </div>
+
+        {/* Row 3: User ID + Total Balance + Referral Link */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-1.5 sm:gap-2 pt-2 border-t border-white/10">
           {/* USER ID */}
-          <div className="bg-[#07060A]/80 border border-slate-800 rounded-2xl p-4 space-y-1.5">
-            <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">User ID</div>
-            <div className="flex items-center justify-between gap-2">
-              <code className="text-xs font-mono font-bold text-white truncate notranslate" translate="no">{userId}</code>
+          <div className="bg-[#07060A]/80 border border-slate-800 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-0.5 min-w-0">
+            <div className="text-[9.5px] font-semibold text-slate-400 uppercase tracking-wider leading-none">
+              User ID
+            </div>
+            <div className="flex items-center justify-between gap-1">
+              <code className="text-[11px] font-mono font-bold text-white truncate notranslate" translate="no">
+                {userId}
+              </code>
               <button
                 type="button"
                 onClick={() => void copyText(userId, 'id')}
-                className="p-1.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer shrink-0"
+                className="p-1 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer shrink-0"
                 aria-label="Copy User ID"
               >
-                {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
               </button>
             </div>
           </div>
 
           {/* TOTAL BALANCE */}
-          <div className="bg-[#07060A]/80 border border-emerald-500/35 rounded-2xl p-4 space-y-1">
-            <div className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider">
-              Total Balance (<span className="notranslate" translate="no">{currency}</span>)
+          <div className="bg-[#07060A]/80 border border-emerald-500/35 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-0.5 min-w-0 flex flex-col justify-center">
+            <div className="text-[9.5px] font-semibold text-emerald-300 uppercase tracking-wider leading-none truncate">
+              Balance (<span className="notranslate" translate="no">{currency}</span>)
             </div>
-            <div className="text-xl font-extrabold font-mono tabular-nums text-[#FFF7DC] notranslate" translate="no">
+            <div className="text-sm sm:text-base font-extrabold font-mono tabular-nums text-[#FFF7DC] leading-tight truncate notranslate" translate="no">
               {formatMinor(totalBalanceMinor, currency)}
             </div>
           </div>
 
           {/* REFERRAL LINK */}
-          <div className="bg-[#07060A]/80 border border-[#C5912C]/40 rounded-2xl p-4 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-[11px] font-semibold text-[#F5D377] uppercase tracking-wider">
-                Referral Link
-              </div>
-              {activeReferralCode && (
-                <span className="text-[10px] font-mono font-bold text-emerald-300 notranslate" translate="no">
-                  {activeReferralCode}
+          <div className="col-span-2 md:col-span-1 bg-[#07060A]/80 border border-[#C5912C]/40 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-0.5 min-w-0">
+            <div className="flex items-center justify-between gap-1.5 leading-none">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[9.5px] font-semibold text-[#F5D377] uppercase tracking-wider shrink-0">
+                  Referral
                 </span>
-              )}
+                {activeReferralCode && (
+                  <span className="text-[9.5px] font-mono font-bold text-emerald-300 truncate notranslate" translate="no">
+                    {activeReferralCode}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center justify-between gap-1">
               <code
                 onClick={() => void copyText(referralInviteText, 'ref')}
                 title={referralInviteText || referralDisplayText}
-                className="text-xs font-mono text-slate-200 truncate notranslate cursor-pointer select-all"
+                className="text-[11px] font-mono text-slate-200 truncate notranslate cursor-pointer select-all"
                 translate="no"
               >
                 {referralDisplayText}
               </code>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  disabled={!referralInviteText && hasSignedInIdentity}
-                  onClick={() => void copyText(referralInviteText, 'ref')}
-                  className="p-1.5 rounded-lg bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer disabled:opacity-50"
-                  aria-label="Copy Referral Link, APK Link & Code"
-                  title={copiedRef ? 'Copied!' : 'Copy Referral Link + APK Link + Code'}
-                >
-                  {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={!referralInviteText && hasSignedInIdentity}
-                  onClick={() => void handleShareReferral()}
-                  className="p-1.5 rounded-lg bg-emerald-950/75 border border-emerald-500/45 text-emerald-300 hover:bg-emerald-900/80 cursor-pointer disabled:opacity-50"
-                  aria-label="Share Referral Link & APK"
-                  title="Share Referral Link + APK Link + Code"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={!referralInviteText && hasSignedInIdentity}
+                onClick={() => void copyText(referralInviteText, 'ref')}
+                className="p-1 rounded-md bg-[#241B0A] border border-[#C5912C]/50 text-[#FDE08D] hover:bg-[#33270F] cursor-pointer disabled:opacity-50 shrink-0"
+                aria-label="Copy Referral Link & Code"
+                title={copiedRef ? 'Copied!' : 'Copy Referral Link & Code'}
+              >
+                {copiedRef ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              </button>
             </div>
-            {referralApkUrl && (
-              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
-                <span className="truncate">Copy/Share sends Web + APK + Code</span>
-                <a
-                  href={referralApkUrl}
-                  download="EarningPool.apk"
-                  className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap shrink-0 underline underline-offset-2"
-                >
-                  <Download className="w-2.5 h-2.5" />
-                  <span>APK</span>
-                </a>
-              </div>
-            )}
           </div>
         </div>
 
-        {/* DEPOSIT & WITHDRAW ACTION BUTTONS */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+        {/* Row 4: DEPOSIT & WITHDRAW (Side by Side) */}
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
             type="button"
             onClick={onOpenDeposit}
-            className="min-h-[52px] px-6 py-3 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-600 hover:brightness-105 text-slate-950 text-sm font-black shadow-lg shadow-emerald-950/50 cursor-pointer flex items-center justify-center gap-2 transition-all"
+            className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 hover:brightness-105 text-slate-950 text-xs sm:text-sm font-black shadow-md shadow-emerald-950/50 cursor-pointer flex items-center justify-center gap-1.5 transition-all"
           >
-            <ArrowDownLeft className="w-5 h-5" />
+            <ArrowDownLeft className="w-4 h-4 stroke-[2.5]" />
             <span>Deposit</span>
           </button>
           <button
             type="button"
             onClick={onOpenWithdraw}
-            className="min-h-[52px] px-6 py-3 rounded-2xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] hover:brightness-105 text-slate-950 text-sm font-black shadow-lg shadow-amber-950/50 cursor-pointer flex items-center justify-center gap-2 transition-all"
+            className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] hover:brightness-105 text-slate-950 text-xs sm:text-sm font-black shadow-md shadow-amber-950/50 cursor-pointer flex items-center justify-center gap-1.5 transition-all"
           >
-            <ArrowUpRight className="w-5 h-5" />
+            <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
             <span>Withdraw</span>
           </button>
         </div>
       </section>
 
-      {/* AUTO JOIN NEXT ROUND (AVAILABLE FOR EVERY USER) */}
-      <section className="bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div
-              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                autoJoinEnabled
-                  ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
-                  : 'bg-slate-800/80 border-slate-700 text-slate-400'
-              }`}
-            >
-              <RefreshCw className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-base font-extrabold text-[#FFF7DC]">
-                  Auto Join Next Round
-                </h3>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
-                    autoJoinEnabled
-                      ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  {autoJoinEnabled ? 'ON' : 'OFF'}
-                </span>
-              </div>
-              <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
-                Automatically join the next pool table in the same slab after a round ends when your Pool Balance covers the stake.
-              </p>
-            </div>
-          </div>
+      {/* SINGLE COMPACT ACTION BAR: P2P · Music · Auto Join */}
+      <section className="grid grid-cols-3 gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          onClick={() => onOpenP2P?.()}
+          className="min-h-[40px] sm:min-h-[44px] px-2 py-1.5 rounded-xl bg-[#0F1014] hover:bg-[#171922] border border-[#C5912C]/50 hover:border-[#EAB308] text-xs sm:text-sm font-extrabold text-[#FDE08D] flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow"
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
+          <span>P2P</span>
+        </button>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoJoinEnabled}
-            aria-label="Toggle Auto Join Next Round"
-            onClick={() => onToggleAutoJoin?.(!autoJoinEnabled)}
-            className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+        <button
+          type="button"
+          onClick={() => setShowMusicModal(true)}
+          className="min-h-[40px] sm:min-h-[44px] px-2 py-1.5 rounded-xl bg-[#0F1014] hover:bg-[#141D1A] border border-emerald-500/45 hover:border-emerald-400 text-xs sm:text-sm font-extrabold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow"
+        >
+          <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>Music</span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoJoinEnabled}
+          onClick={() => onToggleAutoJoin?.(!autoJoinEnabled)}
+          className={`min-h-[40px] sm:min-h-[44px] px-2 py-1.5 rounded-xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow ${
+            autoJoinEnabled
+              ? 'bg-emerald-950/85 border-emerald-400/75 text-emerald-200'
+              : 'bg-[#0F1014] hover:bg-[#171922] border-slate-700 text-slate-300'
+          }`}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${autoJoinEnabled ? 'text-emerald-400' : 'text-slate-400'}`} />
+          <span className="truncate">Auto Join</span>
+          <span
+            className={`px-1 py-[1px] rounded text-[8.5px] font-mono font-bold border shrink-0 ${
               autoJoinEnabled
-                ? 'bg-emerald-500 border-emerald-400'
-                : 'bg-slate-800 border-slate-600'
+                ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                : 'bg-slate-900 border-slate-700 text-slate-400'
             }`}
           >
-            <span
-              className={`inline-block h-6 w-6 rounded-full bg-white shadow transition-transform ${
-                autoJoinEnabled ? 'translate-x-7' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
+            {autoJoinEnabled ? 'ON' : 'OFF'}
+          </span>
+        </button>
       </section>
 
-      {/* SEPARATE BACKGROUND MUSIC & OTHER MUSIC / SOUND CUSTOMIZATION */}
-      <section className="bg-[#0F1014] border border-[#C5912C]/40 rounded-3xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
-              <Music className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-extrabold text-[#FFF7DC]">Music &amp; Sound Settings</h3>
-              <p className="text-[11px] text-slate-400">
-                Customize Background Music and other game sounds separately
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              const reset = resetUserAudioPrefs();
-              setAudioPrefs(reset);
-              stopPreviewAudio();
-              setPreviewingSlot(null);
-              onNotify('ok', 'Audio preferences reset to default.');
-            }}
-            className="px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {/* Background Music Control */}
-          <div className="rounded-2xl bg-[#07060A]/85 border border-emerald-500/30 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Music className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Background Music</span>
-                </div>
-                <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                  {globalAudioCfg?.slots.backgroundMusic?.url
-                    ? globalAudioCfg.slots.backgroundMusic.fileName || 'Custom admin track'
-                    : 'Built-in studio lounge piano'}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (previewingSlot === 'backgroundMusic') {
-                      stopPreviewAudio();
-                      setPreviewingSlot(null);
-                    } else {
-                      setPreviewingSlot('backgroundMusic');
-                      previewAudioSlot('backgroundMusic');
-                    }
-                  }}
-                  aria-label="Preview background music"
-                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 flex items-center justify-center cursor-pointer"
-                >
-                  {previewingSlot === 'backgroundMusic' ? (
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = updateUserAudioPrefs({ bgEnabled: !audioPrefs.bgEnabled });
-                    setAudioPrefs(next);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
-                    audioPrefs.bgEnabled
-                      ? 'bg-emerald-950 border-emerald-500/60 text-emerald-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  {audioPrefs.bgEnabled ? 'ON' : 'OFF'}
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-2.5">
-              {audioPrefs.bgEnabled && audioPrefs.bgVolume > 0 ? (
-                <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              )}
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round(audioPrefs.bgVolume * 100)}
-                onChange={(e) => {
-                  const next = updateUserAudioPrefs({ bgVolume: Number(e.target.value) / 100 });
-                  setAudioPrefs(next);
-                }}
-                aria-label="Background Music Volume"
-                className="flex-1 accent-emerald-400 cursor-pointer"
-              />
-              <span className="text-[11px] font-mono text-white w-9 text-right">
-                {Math.round(audioPrefs.bgVolume * 100)}%
-              </span>
-            </div>
-          </div>
-
-          {/* Other Music & Game Effects Control */}
-          <div className="rounded-2xl bg-[#07060A]/85 border border-[#C5912C]/35 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5 text-[#FDE047]" />
-                  <span>Other Music &amp; Effects</span>
-                </div>
-                <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                  Clicks, seat joins, countdown, coins &amp; winner sounds
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = updateUserAudioPrefs({ sfxEnabled: !audioPrefs.sfxEnabled });
-                  setAudioPrefs(next);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 ${
-                  audioPrefs.sfxEnabled
-                    ? 'bg-amber-950/70 border-[#EAB308]/60 text-[#FDE08D]'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-              >
-                {audioPrefs.sfxEnabled ? 'ON' : 'OFF'}
-              </button>
-            </div>
-            <div className="flex items-center gap-2.5">
-              {audioPrefs.sfxEnabled && audioPrefs.sfxVolume > 0 ? (
-                <Volume2 className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              )}
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round(audioPrefs.sfxVolume * 100)}
-                onChange={(e) => {
-                  const next = updateUserAudioPrefs({ sfxVolume: Number(e.target.value) / 100 });
-                  setAudioPrefs(next);
-                }}
-                aria-label="Effects Volume"
-                className="flex-1 accent-[#EAB308] cursor-pointer"
-              />
-              <span className="text-[11px] font-mono text-white w-9 text-right">
-                {Math.round(audioPrefs.sfxVolume * 100)}%
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Expandable Per-Component Sound Customizer */}
-        <div className="pt-1">
-          <button
-            type="button"
-            onClick={() => setShowMoreAudio((v) => !v)}
-            className="text-xs font-semibold text-[#F5D377] hover:text-[#FEF08A] flex items-center gap-1 cursor-pointer"
-          >
-            {showMoreAudio ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            <span>{showMoreAudio ? 'Hide individual sound controls' : 'Customize each sound component'}</span>
-          </button>
-
-          {showMoreAudio && (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {AUDIO_SLOT_META.filter((m) => m.group === 'effects').map((meta) => {
-                const slotOverride = audioPrefs.slotOverrides[meta.key];
-                const enabled = slotOverride?.enabled !== false;
-                const vol = slotOverride?.volume ?? 1;
-                const hasCustom = Boolean(globalAudioCfg?.slots[meta.key]?.url);
-                return (
-                  <div
-                    key={meta.key}
-                    className="rounded-xl bg-[#07060A]/75 border border-slate-800 p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white truncate">{meta.label}</div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          {hasCustom ? 'Custom track active' : 'Studio sound'}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => previewAudioSlot(meta.key)}
-                          aria-label={`Preview ${meta.label}`}
-                          className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = updateUserSlotPref(meta.key, { enabled: !enabled });
-                            setAudioPrefs(next);
-                          }}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
-                            enabled
-                              ? 'bg-emerald-950/70 border-emerald-600/50 text-emerald-300'
-                              : 'bg-slate-900 border-slate-700 text-slate-500'
-                          }`}
-                        >
-                          {enabled ? 'ON' : 'OFF'}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={Math.round(vol * 100)}
-                        onChange={(e) => {
-                          const next = updateUserSlotPref(meta.key, { volume: Number(e.target.value) / 100 });
-                          setAudioPrefs(next);
-                        }}
-                        aria-label={`${meta.label} volume`}
-                        className="flex-1 accent-[#EAB308] cursor-pointer"
-                      />
-                      <span className="text-[10px] font-mono text-slate-300 w-8 text-right">
-                        {Math.round(vol * 100)}%
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Privacy & Policy Button (shows Game Policy, Bonus Structure, Org Hierarchy, Merchant Policy) */}
-      <section className="flex flex-wrap items-center gap-2.5">
+      {/* Bottom Compact Action Links Row: Privacy & Policy · Parent Code · Admin Console */}
+      <section className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={() => setShowPolicyModal(true)}
-          className="px-4 py-2.5 rounded-xl bg-[#0F1824] border border-sky-500/45 hover:border-sky-400 text-xs font-bold text-sky-200 cursor-pointer flex items-center gap-2"
+          className="min-h-[32px] px-3 py-1 rounded-xl bg-[#0F1824] border border-sky-500/45 hover:border-sky-400 text-[11px] font-bold text-sky-200 cursor-pointer flex items-center gap-1.5"
         >
-          <FileText className="w-4 h-4 text-sky-300" />
+          <FileText className="w-3.5 h-3.5 text-sky-300" />
           <span>Privacy &amp; Policy</span>
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="w-3 h-3" />
         </button>
         {directParentCode && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-[#11151F] border border-[#C5912C]/40 text-xs text-slate-300 flex items-center gap-2">
-            <span>Parent Code:</span>
+          <div className="min-h-[32px] px-2.5 py-1 rounded-xl bg-[#11151F] border border-[#C5912C]/40 text-[11px] text-slate-300 flex items-center gap-1.5">
+            <span>Parent:</span>
             <span className="font-mono font-bold text-[#FDE08D] notranslate" translate="no">
               {directParentCode}
             </span>
           </div>
         )}
+        {showStaffAccess && (
+          <>
+            {(isAdmin || adminEmailSessionActive) && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="min-h-[32px] px-3 py-1 rounded-xl bg-[#1D1708] border border-[#EAB308]/55 hover:bg-[#2A210B] text-[11px] font-bold text-[#FDE08D] cursor-pointer flex items-center gap-1.5"
+              >
+                <Shield className="w-3.5 h-3.5 text-[#FDE047]" />
+                <span>Admin Console</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            )}
+            {!isAdmin &&
+              !adminEmailSessionActive &&
+              onOpenAdminTab &&
+              ALL_ADMIN_PERMISSIONS.filter((p) => userPermissions.includes(p.key)).map((perm) => (
+                <button
+                  key={perm.key}
+                  type="button"
+                  onClick={() => onOpenAdminTab(PERMISSION_TO_TAB[perm.key])}
+                  className="min-h-[32px] px-2.5 py-1 rounded-xl bg-[#0B1422] border border-sky-500/45 hover:border-sky-400 text-[11px] font-semibold text-sky-200 cursor-pointer flex items-center gap-1"
+                >
+                  <Shield className="w-3 h-3 text-sky-300" />
+                  <span>{perm.label}</span>
+                </button>
+              ))}
+          </>
+        )}
       </section>
 
-      {/* Hidden from regular users — shown strictly to Admins / delegated staff */}
-      {showStaffAccess && (
-        <section className="flex flex-wrap items-center gap-2.5">
-          {(isAdmin || adminEmailSessionActive) && (
+      {/* Win $X by Share (centered) + APK Link + Social Media Share Bar */}
+      <section className="bg-gradient-to-r from-[#171308] via-[#0F1815] to-[#0F1014] border border-[#C5912C]/50 rounded-2xl p-2.5 sm:p-3 space-y-2">
+        <div className="relative flex items-center justify-center min-h-[28px]">
+          <div className="inline-flex items-center justify-center gap-1.5 px-14 min-w-0">
+            <div className="w-6 h-6 rounded-lg bg-[#EAB308]/20 border border-[#EAB308]/55 flex items-center justify-center shrink-0">
+              <Gift className="w-3.5 h-3.5 text-[#FDE047]" />
+            </div>
+            <span className="text-xs sm:text-sm font-extrabold text-[#FEF08A] text-center whitespace-nowrap">
+              Win ${formattedShareReward} by Share
+            </span>
+          </div>
+
+          <a
+            href={referralApkUrl || apkDownloadUrl}
+            download="EarningPool.apk"
+            className="absolute right-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-500/50 text-[10px] font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+            title="Download Earning Pool APK"
+          >
+            <Download className="w-3 h-3 text-emerald-400" />
+            <span>APK</span>
+          </a>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300 text-center">
+            Share with
+          </div>
+          <div className="grid grid-cols-8 gap-1.5">
+            {/* WhatsApp */}
+            <a
+              href={`https://wa.me/?text=${encodeURIComponent(shareTextForSocial)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Share on WhatsApp"
+              title="WhatsApp"
+              className="h-8 sm:h-9 rounded-xl bg-[#112A1B] hover:bg-[#194029] border border-[#25D366]/55 text-[#25D366] flex items-center justify-center transition-transform active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.52 14.07c-.23.65-1.34 1.24-1.85 1.32-.48.07-1.08.1-1.74-.11-.4-.13-.92-.3-1.58-.58-2.79-1.2-4.6-4.01-4.74-4.2-.14-.19-1.13-1.5-1.13-2.86 0-1.36.71-2.03.97-2.31.25-.28.55-.35.73-.35h.53c.17 0 .4-.06.62.48.23.56.78 1.91.85 2.05.07.14.11.3.02.49-.09.19-.14.3-.28.47-.14.16-.29.36-.42.49-.14.14-.28.29-.12.57.16.28.71 1.18 1.53 1.9 1.05.94 1.94 1.23 2.22 1.37.28.14.44.12.6-.07.16-.19.69-.8.87-1.08.18-.28.37-.23.62-.14.25.09 1.61.76 1.88.9.28.14.46.21.53.32.07.12.07.68-.16 1.33z" />
+              </svg>
+            </a>
+
+            {/* Facebook */}
+            <a
+              href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrlForSocial)}&quote=${encodeURIComponent(shareTextForSocial)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Share on Facebook"
+              title="Facebook"
+              className="h-8 sm:h-9 rounded-xl bg-[#0F1E3A] hover:bg-[#172E58] border border-[#1877F2]/60 text-[#4599FF] flex items-center justify-center transition-transform active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.55c0-.93.26-1.56 1.59-1.56h1.7V4.12c-.3-.04-1.3-.12-2.47-.12-2.45 0-4.12 1.49-4.12 4.23v2.37H7.44v3.2h2.76V22h3.3z" />
+              </svg>
+            </a>
+
+            {/* Telegram */}
+            <a
+              href={`https://t.me/share/url?url=${encodeURIComponent(shareUrlForSocial)}&text=${encodeURIComponent(shareTextForSocial)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Share on Telegram"
+              title="Telegram"
+              className="h-8 sm:h-9 rounded-xl bg-[#0D2333] hover:bg-[#14344B] border border-[#26A5E4]/55 text-[#38B6F0] flex items-center justify-center transition-transform active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+                <path d="M21.9 4.6a1 1 0 0 0-1.08-.14L2.9 11.44a1 1 0 0 0 .06 1.88l4.53 1.42 1.74 5.38a1 1 0 0 0 1.67.38l2.53-2.44 4.78 3.5a1 1 0 0 0 1.57-.6l3.2-15.16a1 1 0 0 0-1.08-1.2zM9.4 13.7l8.58-5.3-6.8 6.45-.25 3.12-1.53-4.27z" />
+              </svg>
+            </a>
+
+            {/* X / Twitter */}
+            <a
+              href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(shareTextForSocial)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Share on X"
+              title="X (Twitter)"
+              className="h-8 sm:h-9 rounded-xl bg-[#16181C] hover:bg-[#23272D] border border-slate-600/65 text-white flex items-center justify-center transition-transform active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+            </a>
+
+            {/* LinkedIn */}
+            <a
+              href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrlForSocial)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Share on LinkedIn"
+              title="LinkedIn"
+              className="h-8 sm:h-9 rounded-xl bg-[#0D1E2E] hover:bg-[#143049] border border-[#0A66C2]/65 text-[#4FA3F7] flex items-center justify-center transition-transform active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                <path d="M6.94 8.5a1.56 1.56 0 1 1 0-3.12 1.56 1.56 0 0 1 0 3.12zM5.6 9.8h2.68V19H5.6V9.8zm4.45 0h2.57v1.26h.04c.36-.68 1.24-1.4 2.55-1.4 2.72 0 3.23 1.79 3.23 4.12V19h-2.68v-4.58c0-1.09-.02-2.5-1.52-2.5-1.53 0-1.76 1.19-1.76 2.42V19h-2.53V9.8z" />
+              </svg>
+            </a>
+
+            {/* SMS */}
+            <a
+              href={`sms:?body=${encodeURIComponent(shareTextForSocial)}`}
+              aria-label="Share via SMS"
+              title="SMS"
+              className="h-8 sm:h-9 rounded-xl bg-[#10261F] hover:bg-[#193D32] border border-emerald-500/45 text-emerald-300 flex items-center justify-center transition-transform active:scale-95"
+            >
+              <MessageSquare className="w-4 h-4" />
+            </a>
+
+            {/* Email */}
+            <a
+              href={`mailto:?subject=${encodeURIComponent(`Join Earning Pool & Win $${formattedShareReward}`)}&body=${encodeURIComponent(shareTextForSocial)}`}
+              aria-label="Share via Email"
+              title="Email"
+              className="h-8 sm:h-9 rounded-xl bg-[#271C0B] hover:bg-[#3A2910] border border-[#EAB308]/50 text-[#FDE047] flex items-center justify-center transition-transform active:scale-95"
+            >
+              <Mail className="w-4 h-4" />
+            </a>
+
+            {/* More / Native Share */}
             <button
               type="button"
-              onClick={onOpenAdmin}
-              className="px-4 py-2.5 rounded-xl bg-[#1D1708] border border-[#EAB308]/55 hover:bg-[#2A210B] text-xs font-bold text-[#FDE08D] cursor-pointer flex items-center gap-2"
+              onClick={() => void handleShareReferral()}
+              aria-label="More share options"
+              title="More / Copy Link"
+              className="h-8 sm:h-9 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-emerald-200 flex items-center justify-center cursor-pointer transition-transform active:scale-95"
             >
-              <Shield className="w-4 h-4 text-[#FDE047]" />
-              <span>Admin Console</span>
-              <ChevronRight className="w-3.5 h-3.5" />
+              <Share2 className="w-4 h-4" />
             </button>
-          )}
-          {!isAdmin &&
-            !adminEmailSessionActive &&
-            onOpenAdminTab &&
-            ALL_ADMIN_PERMISSIONS.filter((p) => userPermissions.includes(p.key)).map((perm) => (
-              <button
-                key={perm.key}
-                type="button"
-                onClick={() => onOpenAdminTab(PERMISSION_TO_TAB[perm.key])}
-                className="px-3.5 py-2 rounded-xl bg-[#0B1422] border border-sky-500/45 hover:border-sky-400 text-xs font-semibold text-sky-200 cursor-pointer flex items-center gap-1.5"
-              >
-                <Shield className="w-3.5 h-3.5 text-sky-300" />
-                <span>{perm.label}</span>
-              </button>
-            ))}
-        </section>
+          </div>
+        </div>
+      </section>
+
+      {/* Music & Sound Centered Popup Modal */}
+      {showMusicModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Music and Sound Settings"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              stopPreviewAudio();
+              setPreviewingSlot(null);
+              setShowMusicModal(false);
+            }
+          }}
+        >
+          <div className="w-full max-w-md max-h-[85vh] overflow-y-auto bg-[#0F1014] border border-[#C5912C]/60 rounded-2xl p-3.5 sm:p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
+                  <Music className="w-4 h-4 text-emerald-400" />
+                </div>
+                <h3 className="text-sm font-extrabold text-[#FFF7DC] truncate">
+                  Music &amp; Sound
+                </h3>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const reset = resetUserAudioPrefs();
+                    setAudioPrefs(reset);
+                    stopPreviewAudio();
+                    setPreviewingSlot(null);
+                    onNotify('ok', 'Audio preferences reset to default.');
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPreviewAudio();
+                    setPreviewingSlot(null);
+                    setShowMusicModal(false);
+                  }}
+                  className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  aria-label="Close music dialog"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* Background Music Control */}
+              <div className="rounded-xl bg-[#07060A]/85 border border-emerald-500/30 p-2.5 space-y-2 min-w-0">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5 min-w-0 truncate">
+                    <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">BG Music</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (previewingSlot === 'backgroundMusic') {
+                          stopPreviewAudio();
+                          setPreviewingSlot(null);
+                        } else {
+                          setPreviewingSlot('backgroundMusic');
+                          previewAudioSlot('backgroundMusic');
+                        }
+                      }}
+                      aria-label="Preview background music"
+                      className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 flex items-center justify-center cursor-pointer"
+                    >
+                      {previewingSlot === 'backgroundMusic' ? (
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                      ) : (
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = updateUserAudioPrefs({ bgEnabled: !audioPrefs.bgEnabled });
+                        setAudioPrefs(next);
+                      }}
+                      className={`px-1.5 py-[1px] rounded text-[9.5px] font-bold border cursor-pointer ${
+                        audioPrefs.bgEnabled
+                          ? 'bg-emerald-950 border-emerald-500/60 text-emerald-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {audioPrefs.bgEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {audioPrefs.bgEnabled && audioPrefs.bgVolume > 0 ? (
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  )}
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(audioPrefs.bgVolume * 100)}
+                    onChange={(e) => {
+                      const next = updateUserAudioPrefs({ bgVolume: Number(e.target.value) / 100 });
+                      setAudioPrefs(next);
+                    }}
+                    aria-label="Background Music Volume"
+                    className="flex-1 min-w-0 accent-emerald-400 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono text-white w-8 text-right shrink-0">
+                    {Math.round(audioPrefs.bgVolume * 100)}%
+                  </span>
+                </div>
+              </div>
+
+              {/* Game Effects Control */}
+              <div className="rounded-xl bg-[#07060A]/85 border border-[#C5912C]/35 p-2.5 space-y-2 min-w-0">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5 min-w-0 truncate">
+                    <Volume2 className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
+                    <span className="truncate">Effects</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = updateUserAudioPrefs({ sfxEnabled: !audioPrefs.sfxEnabled });
+                      setAudioPrefs(next);
+                    }}
+                    className={`px-1.5 py-[1px] rounded text-[9.5px] font-bold border cursor-pointer shrink-0 ${
+                      audioPrefs.sfxEnabled
+                        ? 'bg-amber-950/70 border-[#EAB308]/60 text-[#FDE08D]'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {audioPrefs.sfxEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  {audioPrefs.sfxEnabled && audioPrefs.sfxVolume > 0 ? (
+                    <Volume2 className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  )}
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(audioPrefs.sfxVolume * 100)}
+                    onChange={(e) => {
+                      const next = updateUserAudioPrefs({ sfxVolume: Number(e.target.value) / 100 });
+                      setAudioPrefs(next);
+                    }}
+                    aria-label="Effects Volume"
+                    className="flex-1 min-w-0 accent-[#EAB308] cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono text-white w-8 text-right shrink-0">
+                    {Math.round(audioPrefs.sfxVolume * 100)}%
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowMoreAudio((v) => !v)}
+              className="w-full py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/15 border border-[#C5912C]/35 text-[11px] font-bold text-[#F5D377] flex items-center justify-center gap-1 cursor-pointer"
+            >
+              {showMoreAudio ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              <span>{showMoreAudio ? 'Hide Extra Sound Effects' : 'More Sound Effects'}</span>
+            </button>
+
+            {showMoreAudio && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {AUDIO_SLOT_META.filter((m) => m.group === 'effects').map((meta) => {
+                  const slotOverride = audioPrefs.slotOverrides[meta.key];
+                  const enabled = slotOverride?.enabled !== false;
+                  const vol = slotOverride?.volume ?? 1;
+                  return (
+                    <div
+                      key={meta.key}
+                      className="rounded-lg bg-[#07060A]/75 border border-slate-800 p-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-semibold text-white truncate">{meta.label}</span>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => previewAudioSlot(meta.key)}
+                            aria-label={`Preview ${meta.label}`}
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+                          >
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = updateUserSlotPref(meta.key, { enabled: !enabled });
+                              setAudioPrefs(next);
+                            }}
+                            className={`px-1.5 py-[1px] rounded text-[8.5px] font-bold border cursor-pointer ${
+                              enabled
+                                ? 'bg-emerald-950/70 border-emerald-600/50 text-emerald-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-500'
+                            }`}
+                          >
+                            {enabled ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(vol * 100)}
+                          onChange={(e) => {
+                            const next = updateUserSlotPref(meta.key, { volume: Number(e.target.value) / 100 });
+                            setAudioPrefs(next);
+                          }}
+                          aria-label={`${meta.label} volume`}
+                          className="flex-1 min-w-0 accent-[#EAB308] cursor-pointer"
+                        />
+                        <span className="text-[9px] font-mono text-slate-300 w-6 text-right">
+                          {Math.round(vol * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Privacy & Policy Modal */}

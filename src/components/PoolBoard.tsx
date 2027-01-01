@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownUp, ChevronRight, Layers, Play, Plus, Table2, X } from 'lucide-react';
+import { ArrowDownUp, Check, ChevronRight, Crown, Layers, Lock, Plus, Table2, X } from 'lucide-react';
 import {
   sfxAnnouncement,
+  sfxApplause,
   sfxBallClack,
   sfxBallDeal,
   sfxBallLock,
+  sfxBoardBomb,
   sfxCoinsArrive,
   sfxCoinsFly,
   sfxJoinSeat,
@@ -21,11 +23,13 @@ import {
   HostDollarChainOverlay,
   PoolBallMotionOverlay,
   RobotWinningBallOverlay,
-  SwipeBallControlBar,
+  SpinnableLockBall,
   type HostVisualState,
   type UserBallPhase,
   type WinnerSeatInfo,
 } from './BoardHostAndBalls';
+import { WinnerVfxExplosionOverlay } from './WinnerVfxCanvas';
+import { GameplayCoachStrip, type TutorialStepId } from './GameplayTutorial';
 import { PoolBall } from './PoolBall';
 import {
   addRobotSeatsToRoom,
@@ -117,16 +121,18 @@ interface PoolBoardProps {
   hasRealDeposit?: boolean;
   onOpenHowToPlay?: () => void;
   onGoToDeposit?: () => void;
+  tutorialActive?: boolean;
+  onCompleteTutorial?: () => void;
 }
 
-// Elliptically anchored seat positions hugging the walnut/gold oval rim closely
+// Symmetrical elliptically anchored seat positions keeping all avatars & balls cleanly visible inside mobile & desktop screens
 const SEAT_SLOTS = [
-  { label: 'Seat 1', xPct: 23, yPct: 22, posClass: 'top-[22%] left-[23%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 2', xPct: 77, yPct: 22, posClass: 'top-[22%] left-[77%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 3', xPct: 9, yPct: 54, posClass: 'top-[54%] left-[8.5%] sm:left-[9%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 4', xPct: 91, yPct: 54, posClass: 'top-[54%] left-[91.5%] sm:left-[91%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 5', xPct: 26, yPct: 86, posClass: 'top-[86%] left-[26%] -translate-x-1/2 -translate-y-1/2' },
-  { label: 'Seat 6', xPct: 74, yPct: 86, posClass: 'top-[86%] left-[74%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 1', xPct: 21, yPct: 27, posClass: 'top-[27%] left-[21%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 2', xPct: 79, yPct: 27, posClass: 'top-[27%] left-[79%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 3', xPct: 10.5, yPct: 56.5, posClass: 'top-[56.5%] left-[10.5%] sm:left-[9.5%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 4', xPct: 89.5, yPct: 56.5, posClass: 'top-[56.5%] left-[89.5%] sm:left-[90.5%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 5', xPct: 25, yPct: 87, posClass: 'top-[87%] left-[25%] -translate-x-1/2 -translate-y-1/2' },
+  { label: 'Seat 6', xPct: 75, yPct: 87, posClass: 'top-[87%] left-[75%] -translate-x-1/2 -translate-y-1/2' },
 ] as const;
 
 const AVATAR_SKIN_TONES = ['#F2C9A0', '#C68642', '#E8BEAC', '#A66E4E', '#F1C27D', '#D99E76'];
@@ -310,6 +316,8 @@ export function PoolBoard({
   onNotify,
   hasRealDeposit = false,
   onGoToDeposit,
+  tutorialActive = false,
+  onCompleteTutorial,
 }: PoolBoardProps) {
   const currencySlabs = useMemo(
     () => slabs.filter((s) => s.currency === currency).sort((a, b) => a.slabNumber - b.slabNumber),
@@ -333,6 +341,10 @@ export function PoolBoard({
   const [robotRevealBall, setRobotRevealBall] = useState<number | null>(null);
   const [payoutPhase, setPayoutPhase] = useState<'idle' | 'announce' | 'flying' | 'arrived'>('idle');
   const [coinsLaunched, setCoinsLaunched] = useState<boolean>(false);
+  const [shatterActive, setShatterActive] = useState<boolean>(false);
+  const [shatterKey, setShatterKey] = useState<number>(0);
+  const [boardShakeActive, setBoardShakeActive] = useState<boolean>(false);
+  const [showWinnerPopup, setShowWinnerPopup] = useState<boolean>(false);
   const [showTablePicker, setShowTablePicker] = useState<'table' | 'slab' | null>(null);
   const [showAddToPoolModal, setShowAddToPoolModal] = useState<boolean>(false);
   const [transferDir, setTransferDir] = useState<'toPool' | 'toMain'>('toPool');
@@ -340,6 +352,18 @@ export function PoolBoard({
   const [dismissedLiveRoomIds, setDismissedLiveRoomIds] = useState<string[]>([]);
   const [settleRetryTick, setSettleRetryTick] = useState<number>(0);
   const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
+
+  // Live practical first-time user walkthrough state (zero dimmed popup — runs directly on the real board)
+  const [tutStep, setTutStep] = useState<TutorialStepId>('welcome');
+  const [tutSlabDone, setTutSlabDone] = useState<boolean>(false);
+  const [tutJoined, setTutJoined] = useState<boolean>(false);
+  const [tutSpunBall, setTutSpunBall] = useState<boolean>(false);
+  const [tutLockedBall, setTutLockedBall] = useState<boolean>(false);
+  const [tutDrawDone, setTutDrawDone] = useState<boolean>(false);
+  const tutStepRef = useRef<TutorialStepId>(tutStep);
+  const tutActiveRef = useRef<boolean>(tutorialActive);
+  tutStepRef.current = tutStep;
+  tutActiveRef.current = tutorialActive;
 
   // Animated Girl Host + Authentic Pool Ball Swipe & 15s Lock state
   const BALL_LOCK_WINDOW_SEC = 15;
@@ -494,10 +518,32 @@ export function PoolBoard({
     };
   }, []);
 
+  const formatSpokenAmount = (minor: number, curr: CurrencyCode): string => {
+    const safeMinor = Math.max(0, Math.round(minor));
+    const whole = Math.floor(safeMinor / 100);
+    const cents = safeMinor % 100;
+    const unitNames: Record<string, { singular: string; plural: string; sub: string }> = {
+      USD: { singular: 'dollar', plural: 'dollars', sub: 'cents' },
+      BDT: { singular: 'taka', plural: 'taka', sub: 'paisa' },
+      EUR: { singular: 'euro', plural: 'euros', sub: 'cents' },
+      GBP: { singular: 'pound', plural: 'pounds', sub: 'pence' },
+      INR: { singular: 'rupee', plural: 'rupees', sub: 'paisa' },
+    };
+    const u = unitNames[curr];
+    if (u) {
+      const mainPart = `${whole} ${whole === 1 ? u.singular : u.plural}`;
+      return cents > 0 ? `${mainPart} and ${cents} ${u.sub}` : mainPart;
+    }
+    return cents > 0 ? `${whole}.${String(cents).padStart(2, '0')} ${curr}` : `${whole} ${curr}`;
+  };
+
   const clearPayoutSequence = () => {
     for (const id of payoutTimersRef.current) clearTimeout(id);
     payoutTimersRef.current = [];
     setCoinsLaunched(false);
+    setShatterActive(false);
+    setBoardShakeActive(false);
+    setShowWinnerPopup(false);
     setPayoutPhase('idle');
   };
 
@@ -515,31 +561,86 @@ export function PoolBoard({
     setRobotRevealBall(info.winningBallNumber);
     setWinnerBanner(info);
     setPayoutPhase('announce');
-    if (info.winners.length > 0) {
-      sfxAnnouncement(info.name, info.isMe);
-    } else {
-      sfxSettle();
-    }
-    const tFanfare = setTimeout(() => {
-      if (info.winners.length === 0) return;
-      if (info.isMe) sfxWin();
-      else sfxSettle();
-    }, 450);
-    const tFly = setTimeout(() => {
-      if (info.winners.length === 0) {
+
+    const hasWinners = info.winners.length > 0;
+
+    if (!hasWinners) {
+      // No exact match: short pause, then blast reveal and settle chime
+      const tNoWinArrive = setTimeout(() => {
         setPayoutPhase('arrived');
-        return;
-      }
+      }, 400);
+      const tNoWinBlast = setTimeout(() => {
+        setShatterKey((k) => k + 1);
+        setShatterActive(true);
+        setBoardShakeActive(true);
+        sfxBoardBomb();
+        sfxSettle();
+        const tShakeEnd = setTimeout(() => setBoardShakeActive(false), 660);
+        const tNoWinPopup = setTimeout(() => setShowWinnerPopup(true), 950);
+        const tNoWinPopupHide = setTimeout(() => setShowWinnerPopup(false), 3950);
+        const tShatterEnd = setTimeout(() => setShatterActive(false), 6200);
+        payoutTimersRef.current.push(tShakeEnd, tNoWinPopup, tNoWinPopupHide, tShatterEnd);
+      }, 450);
+      payoutTimersRef.current.push(tNoWinArrive, tNoWinBlast);
+      return;
+    }
+
+    // ACT 1: Distribute original US $1 bills directly to matching winner seat(s) first
+    const tFly = setTimeout(() => {
       setPayoutPhase('flying');
       sfxCoinsFly();
       const tLaunch = setTimeout(() => setCoinsLaunched(true), 40);
       payoutTimersRef.current.push(tLaunch);
-    }, 1250);
+    }, 550);
+
     const tArrive = setTimeout(() => {
       setPayoutPhase('arrived');
-      if (info.winners.length > 0) sfxCoinsArrive();
-    }, 2850);
-    payoutTimersRef.current.push(tFanfare, tFly, tArrive);
+      sfxCoinsArrive();
+    }, 2450);
+
+    // ACT 2: After a 1-second clean breathing gap following payout arrival, launch winner celebration VFX, voice announcement & compact result popup
+    const tCelebrateStart = setTimeout(() => {
+      setShatterKey((k) => k + 1);
+      setShatterActive(true);
+      setBoardShakeActive(true);
+      sfxBoardBomb();
+
+      const tShakeEnd = setTimeout(() => {
+        setBoardShakeActive(false);
+      }, 660);
+
+      const tClapsAndFanfare = setTimeout(() => {
+        sfxApplause(2.6);
+        const myWinner = info.winners.find((w) => w.isMe);
+        const spokenAmt = formatSpokenAmount(myWinner ? myWinner.payoutMinor : info.payoutMinor, currency);
+        const spokenNames = info.winners.map((w) => (w.isMe ? displayName || w.name : w.name));
+        sfxAnnouncement(
+          myWinner ? displayName || myWinner.name : info.winners[0]?.name || info.name,
+          Boolean(myWinner),
+          spokenAmt,
+          spokenNames
+        );
+        if (info.isMe) sfxWin();
+        else sfxSettle();
+      }, 540);
+
+      // Show compact Winner Result Popup briefly (3.5s) so users see their amount without blocking the page
+      const tPopup = setTimeout(() => {
+        setShowWinnerPopup(true);
+      }, 1050);
+
+      const tPopupHide = setTimeout(() => {
+        setShowWinnerPopup(false);
+      }, 4550);
+
+      const tShatterEnd = setTimeout(() => {
+        setShatterActive(false);
+      }, 6200);
+
+      payoutTimersRef.current.push(tShakeEnd, tClapsAndFanfare, tPopup, tPopupHide, tShatterEnd);
+    }, 3450);
+
+    payoutTimersRef.current.push(tFly, tArrive, tCelebrateStart);
   };
 
   useEffect(() => {
@@ -579,6 +680,7 @@ export function PoolBoard({
   );
 
   const usingDemoTable =
+    tutorialActive ||
     !uid ||
     !hasRealDeposit ||
     !liveActiveRoom ||
@@ -695,6 +797,7 @@ export function PoolBoard({
     }
 
     if (
+      (tutorialActive && tutStep !== 'draw') ||
       !activeRoomId ||
       activeRoomStatus !== 'WAITING' ||
       activeRoomSeatCount >= POOL_SEATS ||
@@ -974,11 +1077,13 @@ export function PoolBoard({
         finalSeatBalls[i] = (fallbackSeed[0] % 15) + 1;
       }
     }
+    const seatBallNumbers = Array.from(
+      { length: activeRoom.seatCount },
+      (_, i) => finalSeatBalls[i]
+    );
     const lockedBallNumbers = Array.from(
       new Set(
-        Array.from({ length: activeRoom.seatCount }, (_, i) => finalSeatBalls[i]).filter(
-          (n): n is number => Number.isInteger(n) && n >= 1 && n <= 15
-        )
+        seatBallNumbers.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 15)
       )
     ).sort((a, b) => a - b);
 
@@ -988,7 +1093,8 @@ export function PoolBoard({
         const { draw, autoRejoined, callerSeatSettled, winningBallNumber } = await settleLockedRoom(
           activeRoom,
           uid,
-          lockedBallNumbers
+          lockedBallNumbers,
+          seatBallNumbers
         );
         if (callerSeatSettled) {
           claimedRoomsRef.current.add(settleRoomKey);
@@ -1054,14 +1160,6 @@ export function PoolBoard({
           winners: splitWinners,
           boardFeeMinor: draw.houseRakeMinor,
         });
-        onNotify(
-          'ok',
-          splitWinners.length > 1
-            ? `Robot Ball #${winningBallNumber}! ${splitWinners.length} winners matched — ${formatMinor(splitWinners[0].payoutMinor, currency)} each after fee.`
-            : isMe
-            ? `Robot Ball #${winningBallNumber}! Winner! ${formatMinor(draw.winnerPayoutMinor, currency)} credited.`
-            : `Robot Ball #${winningBallNumber} · Winner: ${draw.winnerName} (${formatMinor(draw.winnerPayoutMinor, currency)}).`
-        );
         if (autoRejoined && selectedSlab) {
           try {
             const rejoined = await joinSlabPool({
@@ -1191,19 +1289,6 @@ export function PoolBoard({
           winners: splitWinners,
           boardFeeMinor: primaryWinner ? math.houseRakeMinor : 0,
         });
-        if (splitWinners.length > 1) {
-          onNotify(
-            'ok',
-            `Robot Ball #${winningBallNumber}! ${splitWinners.length} winners matched — ${formatMinor(splitWinners[0].payoutMinor, currency)} split equally after fee!`
-          );
-        } else if (primaryWinner) {
-          onNotify(
-            'ok',
-            `Robot Ball #${winningBallNumber} matched ${primaryWinner.name}! Payout: ${formatMinor(primaryWinner.payoutMinor, currency)}.`
-          );
-        } else {
-          onNotify('ok', `Robot Ball #${winningBallNumber} — no player locked this number. Next round ready!`);
-        }
       }
     } catch (e) {
       if (spinTimerRef.current) {
@@ -1407,12 +1492,6 @@ export function PoolBoard({
           ],
           boardFeeMinor: roomSnapshot.houseRakeMinor,
         });
-        onNotifyRef.current(
-          'ok',
-          isMe
-            ? `Winner! ${formatMinor(roomSnapshot.winnerPayoutMinor, roomSnapshot.currency)} credited to your Pool balance.`
-            : `Winner: ${roomSnapshot.winnerName || 'Winner'} (${formatMinor(roomSnapshot.winnerPayoutMinor, roomSnapshot.currency)}).`
-        );
       }
     });
   }, [uid, usingDemoTable, activeRoom?.roomId, activeRoom?.cycle, activeRoom?.status, busy, isSpinning]);
@@ -1463,11 +1542,20 @@ export function PoolBoard({
 
   // Automatically bring the user to the next table shortly after a round finishes
   useEffect(() => {
+    if (tutorialActive) {
+      if (activeRoom?.status === 'SETTLED' && !isSpinning && busy === null && tutStep === 'draw') {
+        const doneTimer = setTimeout(() => {
+          setTutDrawDone(true);
+        }, 8200);
+        return () => clearTimeout(doneTimer);
+      }
+      return;
+    }
     if (activeRoom?.status === 'SETTLED' && !isSpinning && busy === null) {
       if (autoNextTimerRef.current) clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = setTimeout(() => {
         void handleNextTableRef.current(true);
-      }, 4300);
+      }, 10500);
     }
     return () => {
       if (autoNextTimerRef.current) {
@@ -1475,7 +1563,7 @@ export function PoolBoard({
         autoNextTimerRef.current = null;
       }
     };
-  }, [activeRoom?.roomId, activeRoom?.status, isSpinning, busy]);
+  }, [activeRoom?.roomId, activeRoom?.status, isSpinning, busy, tutorialActive, tutStep]);
 
   const canJoin =
     selectedSlab &&
@@ -1638,7 +1726,11 @@ export function PoolBoard({
       setDealingBallNumber(null);
       setSeatBalls(assignedForSeats);
       setUserBallPhase('selecting');
-      setBallLockDeadlineMs(Date.now() + BALL_LOCK_WINDOW_SEC * 1000);
+      if (!(tutActiveRef.current && tutStepRef.current !== 'draw')) {
+        setBallLockDeadlineMs(Date.now() + BALL_LOCK_WINDOW_SEC * 1000);
+      } else {
+        setBallLockDeadlineMs(null);
+      }
     }, totalDealMs);
     ballTimersRef.current.push(doneId);
   };
@@ -1649,7 +1741,8 @@ export function PoolBoard({
     activeRoom &&
       activeRoom.status !== 'SETTLED' &&
       activeRoom.status !== 'CANCELLED_REFUND' &&
-      (activeRoom.status === 'LOCKED_20S' || (!hasPlayableRealFunds && activeRoom.seatCount > 0) || isSeated)
+      !(tutorialActive && (tutStep === 'welcome' || tutStep === 'slab' || tutStep === 'join')) &&
+      (activeRoom.status === 'LOCKED_20S' || (!hasPlayableRealFunds && activeRoom.seatCount > 0) || isSeated || (tutorialActive && tutStep === 'spin'))
   );
   const roundDealKey = activeRoom
     ? `${activeRoom.roomId}_c${activeRoom.cycle}_${activeRoom.status === 'LOCKED_20S' ? 'L' : 'W'}_r${ballDealReplayKey}`
@@ -1684,6 +1777,10 @@ export function PoolBoard({
     if (userBallPhase !== 'selecting') return;
     setBallLockDeadlineMs(null);
     setUserBallPhase('returning');
+    if (tutActiveRef.current) {
+      setTutSpunBall(true);
+      setTutLockedBall(true);
+    }
     sfxBallLock();
   };
 
@@ -1700,6 +1797,9 @@ export function PoolBoard({
     setHasSwipedBall(true);
     setUserBallRunning(true);
     setUserBallPopKey((k) => k + 1);
+    if (tutActiveRef.current) {
+      setTutSpunBall(true);
+    }
     sfxBallClack(nextNumber);
   };
 
@@ -1715,11 +1815,133 @@ export function PoolBoard({
 
   // Auto-lock the user's selected pool ball if the 15-second window expires
   useEffect(() => {
+    if (tutorialActive && tutStep !== 'draw') return;
     if (userBallPhase === 'selecting' && selectionSecLeft === 0) {
       handleLockUserBall();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userBallPhase, selectionSecLeft]);
+  }, [userBallPhase, selectionSecLeft, tutorialActive, tutStep]);
+
+  // Reset practical walkthrough state & prepare a fresh practice board whenever tutorial activates
+  useEffect(() => {
+    if (!tutorialActive) return;
+    setTutStep('welcome');
+    setTutSlabDone(false);
+    setTutJoined(false);
+    setTutSpunBall(false);
+    setTutLockedBall(false);
+    setTutDrawDone(false);
+    setWinnerBanner(null);
+    setRobotRevealBall(null);
+    clearPayoutSequence();
+    setSpotlightSeat(null);
+    setShowTablePicker(null);
+    setShowAddToPoolModal(false);
+    setBallLockDeadlineMs(null);
+    clearBallTimers();
+    dealtForKeyRef.current = '';
+    setUserBallPhase('idle');
+    setUserBallRunning(false);
+    setSeatBalls({});
+    if (selectedSlab) {
+      onUpdateDemoRoomRef.current(selectedSlab.slabId, makeLocalSandboxRoom(selectedSlab, 3, 1));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tutorialActive]);
+
+  const handleTutorialJoin = () => {
+    if (!selectedSlab) return;
+    const base = activeRoomRef.current && usingDemoTableRef.current
+      ? activeRoomRef.current
+      : makeLocalSandboxRoom(selectedSlab, 3, 1);
+    if (base.seatUids.includes(myEffectiveUid)) {
+      setTutJoined(true);
+      return;
+    }
+    if (base.seatCount >= POOL_SEATS) {
+      setTutJoined(true);
+      return;
+    }
+    const nextUids = [...base.seatUids, myEffectiveUid];
+    const nextNames = [...base.seatNames, displayName || 'Player'];
+    const nextBalances = [
+      ...(base.seatBalancesMinor && base.seatBalancesMinor.length === base.seatUids.length
+        ? base.seatBalancesMinor
+        : base.seatNames.map((n, i) => getBotMainWalletMinor(n, base.currency, i))),
+      effectiveBalanceMinor > 0 ? effectiveBalanceMinor : selectedSlab.stakeMinor * 10,
+    ];
+    const nextRoom: Room = {
+      ...base,
+      seatCount: nextUids.length,
+      seatUids: nextUids,
+      seatNames: nextNames,
+      seatBalancesMinor: nextBalances,
+      status: 'WAITING',
+      updatedAt: new Date().toISOString(),
+    };
+    onUpdateDemoRoom(selectedSlab.slabId, nextRoom);
+    sfxJoinSeat();
+    setTutJoined(true);
+  };
+
+  const handleTutorialFinish = () => {
+    setShowTablePicker(null);
+    setShowAddToPoolModal(false);
+    clearPayoutSequence();
+    setWinnerBanner(null);
+    setRobotRevealBall(null);
+    setSpotlightSeat(null);
+    if (selectedSlab) {
+      onUpdateDemoRoom(selectedSlab.slabId, makeLocalSandboxRoom(selectedSlab, !hasRealDeposit ? 4 : 0, 1));
+    }
+    onCompleteTutorial?.();
+  };
+
+  const handleTutorialNext = () => {
+    setShowTablePicker(null);
+    if (tutStep === 'welcome') {
+      setTutStep('slab');
+      return;
+    }
+    if (tutStep === 'slab') {
+      setTutStep('join');
+      return;
+    }
+    if (tutStep === 'join') {
+      if (!tutJoined) handleTutorialJoin();
+      setTutStep('spin');
+      setBallDealReplayKey((k) => k + 1);
+      return;
+    }
+    if (tutStep === 'spin') {
+      setTutStep('lock');
+      return;
+    }
+    if (tutStep === 'lock') {
+      if (userBallPhase === 'selecting') handleLockUserBall();
+      setTutStep('draw');
+      // Fill remaining seats to 6/6 and kick off a crisp 3-second real random draw + payout + celebration
+      if (selectedSlab) {
+        const current = activeRoomRef.current && usingDemoTableRef.current
+          ? activeRoomRef.current
+          : makeLocalSandboxRoom(selectedSlab, 3, 1);
+        const withMe = current.seatUids.includes(myEffectiveUid)
+          ? current
+          : appendLocalRobotSeats(current, 0);
+        const filled = appendLocalRobotSeats(withMe, Math.max(0, POOL_SEATS - withMe.seatCount));
+        const drawNow = Date.now();
+        onUpdateDemoRoom(selectedSlab.slabId, {
+          ...filled,
+          status: 'LOCKED_20S',
+          lockStartedAtMs: drawNow,
+          drawAtMs: drawNow + 3000,
+          updatedAt: new Date(drawNow).toISOString(),
+        });
+      }
+      return;
+    }
+    handleTutorialFinish();
+  };
 
   const hostVisualState: HostVisualState =
     payoutPhase === 'flying' && winnerSeatTargets.length > 0
@@ -1764,14 +1986,15 @@ export function PoolBoard({
     winnerBanner && !isSpinning && activeRoom?.status === 'SETTLED'
   );
 
-  // Slowly orbit the big Robotic Mystery Ball around all 6 participants while numbers are being locked in
+  // Slowly orbit the extra-large Robotic Mystery Ball around all 6 participants throughout lock-in
   const showRobotOrbit = Boolean(
     activeRoom &&
       !isSpinning &&
       !isWinningBallRevealed &&
       activeRoom.status !== 'SETTLED' &&
       activeRoom.status !== 'CANCELLED_REFUND' &&
-      (userBallPhase === 'dealing' ||
+      (activeRoom.status === 'LOCKED_20S' ||
+        userBallPhase === 'dealing' ||
         userBallPhase === 'selecting' ||
         userBallPhase === 'returning' ||
         userBallPhase === 'locked')
@@ -1779,10 +2002,10 @@ export function PoolBoard({
 
   return (
     <div
-      className="ep-board-root relative w-full h-full min-h-0 flex flex-col items-center justify-between gap-1 overflow-hidden select-none"
+      className="ep-board-root relative w-full h-full min-h-0 flex flex-col items-center justify-between gap-2 sm:gap-3 pt-1.5 sm:pt-2.5 pb-1.5 sm:pb-2.5 overflow-hidden select-none"
       style={{
-        paddingLeft: `max(${appearance.boardOuterMarginPx}px, env(safe-area-inset-left))`,
-        paddingRight: `max(${appearance.boardOuterMarginPx}px, env(safe-area-inset-right))`,
+        paddingLeft: `max(${Math.max(appearance.boardOuterMarginPx, 10)}px, env(safe-area-inset-left))`,
+        paddingRight: `max(${Math.max(appearance.boardOuterMarginPx, 10)}px, env(safe-area-inset-right))`,
         backgroundColor: appearance.boardBackgroundHex || '#060509',
       }}
     >
@@ -1805,39 +2028,33 @@ export function PoolBoard({
         />
       </div>
 
-      {/* Dedicated non-overlapping top status strip for Demo Mode */}
-      {!hasPlayableRealFunds && (
-        <div
-          className="relative z-20 shrink-0 w-full flex items-center justify-center pt-0.5 pr-14 sm:pr-0 pointer-events-none select-none"
-          style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95)' }}
-        >
-          <span className="whitespace-nowrap truncate text-[9px] sm:text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-200/90">
-            Demo Playing · Deposit to Join
-          </span>
-        </div>
-      )}
-
       {/* PROPORTIONAL LUXURY OVAL TABLE STAGE — DOMINATES VIEWPORT ABOVE COMPACT DOCK */}
-      <div className="relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto">
+      <div
+        data-tutorial="table"
+        className={`relative z-10 flex-1 min-h-0 w-full max-w-[1160px] max-h-[580px] mx-auto my-auto ${
+          boardShakeActive ? 'ep-board-shake' : ''
+        }`}
+      >
         {/* Soft Under-Table Ambient Shadow & Ground Glow */}
         <div
-          className="absolute inset-x-[7%] top-[14%] bottom-[6%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
+          className="absolute inset-x-[8%] top-[19%] bottom-[5%] rounded-[999px] blur-3xl opacity-65 pointer-events-none"
           style={{
             background: `radial-gradient(ellipse at 50% 58%, ${feltStyle.outerGlow}, rgba(0,0,0,0.98) 76%)`,
           }}
         />
 
-        {/* Animated Girl Host standing gracefully behind top center of the oval table */}
+        {/* Animated Girl Host / Admin-Configured Character standing gracefully behind top center */}
         <AnimatedGirlHost
           hostState={hostVisualState}
           statusText={hostStatusText}
           selectionSecLeft={selectionSecLeft}
           dealingBallNumber={dealingBallNumber}
+          boardCharacter={appearance.boardCharacter}
         />
 
-        {/* Thick Lacquered Walnut / Obsidian / Platinum Rail with Inlaid Brass Studs */}
+        {/* Thick Lacquered Walnut / Obsidian / Platinum Rail with Inlaid Brass Studs & clean host/seat clearance */}
         <div
-          className="ep-rail-outer ep-rail-sheen absolute inset-x-[6%] sm:inset-x-[8%] top-[14%] sm:top-[15%] bottom-[5%] sm:bottom-[6%] rounded-[999px]"
+          className="ep-rail-outer ep-rail-sheen absolute inset-x-[8.5%] sm:inset-x-[10%] top-[19.5%] sm:top-[20.5%] bottom-[5.5%] sm:bottom-[6.5%] rounded-[999px]"
           style={{
             padding: `${appearance.outerRailPaddingPx}px`,
             background: railStyle.railGradient,
@@ -1876,9 +2093,9 @@ export function PoolBoard({
               <div className="ep-felt-weave absolute inset-0 pointer-events-none" aria-hidden="true" />
 
               {/* Double Gold Hairline Betting Rings & Symmetrical Compass Accents */}
-              <div className="absolute inset-[10px] sm:inset-[18px] rounded-[999px] border border-[#F5D377]/40 pointer-events-none" />
-              <div className="absolute inset-[14px] sm:inset-[24px] rounded-[999px] border border-dashed border-[#E8C66B]/30 pointer-events-none" />
-              <div className="absolute inset-[20px] sm:inset-[34px] rounded-[999px] border border-[#E8C66B]/12 pointer-events-none" />
+              <div className="absolute inset-[12px] sm:inset-[22px] rounded-[999px] border border-[#F5D377]/40 pointer-events-none" />
+              <div className="absolute inset-[18px] sm:inset-[30px] rounded-[999px] border border-dashed border-[#E8C66B]/30 pointer-events-none" />
+              <div className="absolute inset-[24px] sm:inset-[40px] rounded-[999px] border border-[#E8C66B]/12 pointer-events-none" />
               <span
                 className="absolute left-[4.5%] top-1/2 -translate-y-1/2 w-1.5 h-1.5 sm:w-2 sm:h-2 rotate-45 border border-[#FDE68A]/50 bg-[#FDE68A]/15 pointer-events-none"
                 aria-hidden="true"
@@ -2029,7 +2246,10 @@ export function PoolBoard({
         </div>
 
         {/* TOP-CENTER TOTAL POT PLACARD — LUXURY BRASS & ENAMEL CASINO PLAQUE */}
-        <div className="absolute top-[14.8%] sm:top-[15.6%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none">
+        <div
+          data-tutorial="pot"
+          className="absolute top-[20.5%] sm:top-[21.5%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none"
+        >
           <div className="ep-plaque-gold ep-pot-badge px-3 sm:px-4.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1.5 sm:gap-2">
             <PotCoinStackIcon />
             <span className="ep-pot-text text-[11px] sm:text-base font-mono font-extrabold tabular-nums text-[#FFF7DC] whitespace-nowrap drop-shadow-sm">
@@ -2115,19 +2335,24 @@ export function PoolBoard({
               : 0;
 
               const canClickOpenSeat = isOpen && (!activeRoom || activeRoom.status === 'WAITING') && !isSeated;
+              const highlightOpenSeat = Boolean(tutorialActive && tutStep === 'join' && !tutJoined && canClickOpenSeat);
               return (
               <button
                 key={slot.label}
                 type="button"
                 onClick={() => {
                   if (canClickOpenSeat) {
-                    void handleJoin();
+                    if (tutorialActive) {
+                      handleTutorialJoin();
+                    } else {
+                      void handleJoin();
+                    }
                   }
                 }}
                 disabled={busy !== null || !canClickOpenSeat}
-                className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[78px] sm:w-[110px] md:w-[126px] flex flex-col items-center transition-transform active:scale-95 ${
+                className={`ep-seat-btn absolute ${slot.posClass} z-20 w-[72px] sm:w-[106px] md:w-[120px] flex flex-col items-center transition-transform active:scale-95 ${
                   canClickOpenSeat ? 'cursor-pointer' : 'cursor-default'
-                }`}
+                } ${highlightOpenSeat ? 'rounded-2xl ep-tut-pulse' : ''}`}
               >
                 {(isWinner || isMe) && seatUid && (
                   <div className="relative z-20 -mb-1.5">
@@ -2144,7 +2369,7 @@ export function PoolBoard({
                 )}
 
                 <div
-                  className={`ep-seat-avatar relative z-10 w-8 h-8 sm:w-11 sm:h-11 md:w-13 md:h-13 rounded-full p-[2px] sm:p-[2.5px] transition-all ${
+                  className={`ep-seat-avatar relative z-10 w-10 h-10 sm:w-12 sm:h-12 md:w-14 md:h-14 rounded-full p-[2px] sm:p-[2.5px] transition-all ${
                     isWinner || isLit
                       ? 'bg-gradient-to-b from-[#FEF08A] via-[#FACC15] to-[#CA8A04] scale-110 shadow-[0_0_24px_rgba(250,204,21,0.95)]'
                       : isMe
@@ -2188,9 +2413,10 @@ export function PoolBoard({
                     )}
                   </div>
 
-                  {/* Extra-large glossy pool ball beside each avatar — opponents stay hidden (?) until reveal */}
+                  {/* Proportionally sized glossy pool ball tucked inward beside each avatar (never clips off-screen) */}
                   {(() => {
                     const isUserVisual = visualIdx === userVisualSlotIdx;
+                    const isRightSideSeat = visualIdx === 1 || visualIdx === 3 || visualIdx === 5;
                     const hideForRunning =
                       isUserVisual &&
                       ((userBallPhase === 'selecting' && userBallRunning) ||
@@ -2218,7 +2444,11 @@ export function PoolBoard({
                         : '';
                     return (
                       <div
-                        className={`absolute -right-6 sm:-right-8 -bottom-2 z-30 ${animClass}`}
+                        className={`ep-seat-ball absolute -bottom-1 z-30 ${
+                          isRightSideSeat
+                            ? '-left-5 sm:-left-7'
+                            : '-right-5 sm:-right-7'
+                        } ${animClass}`}
                         title={
                           concealOpponentBall
                             ? 'Locked — hidden until winning number is revealed'
@@ -2228,7 +2458,7 @@ export function PoolBoard({
                         <div className="hidden sm:block">
                           <PoolBall
                             number={concealOpponentBall ? 1 : ballNum}
-                            size={50}
+                            size={isUserVisual ? 42 : 34}
                             concealed={concealOpponentBall}
                             feltShadow
                           />
@@ -2236,7 +2466,7 @@ export function PoolBoard({
                         <div className="sm:hidden">
                           <PoolBall
                             number={concealOpponentBall ? 1 : ballNum}
-                            size={38}
+                            size={isUserVisual ? 32 : 26}
                             concealed={concealOpponentBall}
                             feltShadow
                           />
@@ -2257,11 +2487,11 @@ export function PoolBoard({
                     : 'ep-seat-plate border-[#4B5563]/65'
                 }`}
               >
-                <div className="text-[8.5px] sm:text-[11px] font-bold text-white leading-tight truncate">
+                <div className="text-[8.5px] sm:text-[10.5px] font-bold text-white leading-tight truncate">
                   {isMe ? 'YOU' : seatName ? seatName.split(' ')[0] : 'Join'}
                 </div>
                 <div
-                  className={`text-[7.5px] sm:text-[10px] font-mono tabular-nums font-bold leading-tight truncate ${
+                  className={`text-[7.5px] sm:text-[9.5px] font-mono tabular-nums font-bold leading-tight truncate ${
                     seatUid ? 'text-[#FDE047]' : 'text-[#34D399]'
                   }`}
                 >
@@ -2274,22 +2504,8 @@ export function PoolBoard({
         })()}
       </div>
 
-      {/* INTERACTIVE SWIPE NUMBER & 15s LOCK CONTROL BAR */}
-      <SwipeBallControlBar
-        visible={showSwipeBar}
-        selectedNumber={userBallNumber}
-        isLocked={userBallPhase === 'returning' || userBallPhase === 'locked'}
-        hasSwiped={hasSwipedBall}
-        secLeft={selectionSecLeft}
-        totalLockSec={BALL_LOCK_WINDOW_SEC}
-        canReplayDeal={!isLiveWalletMode && activeRoom?.status !== 'LOCKED_20S'}
-        onSwipeNumber={handleSwipeBallNumber}
-        onLockNumber={handleLockUserBall}
-        onReplayDeal={handleReplayDeal}
-      />
-
       {/* SLEEK RESPONSIVE CONTROL DOCK — SINGLE ROW IN LANDSCAPE, COMPACT 2 ROWS IN PORTRAIT */}
-      <div className="relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-1 pb-0.5">
+      <div className="relative shrink-0 z-40 flex flex-col items-center w-full max-w-full px-2 pt-1 pb-1">
         {/* Table / Slab Selector Popover */}
         {showTablePicker && (
           <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(92vw,370px)] max-h-[220px] overflow-y-auto bg-[#0F1016]/96 backdrop-blur-md border border-[#C5912C]/80 rounded-2xl p-3 shadow-2xl space-y-2">
@@ -2344,6 +2560,9 @@ export function PoolBoard({
                           clearPayoutSequence();
                           setSpotlightSeat(null);
                           setShowTablePicker(null);
+                          if (tutorialActive) {
+                            setTutSlabDone(true);
+                          }
                         }}
                         className={`py-1.5 px-1.5 rounded-xl border-2 text-center transition-all cursor-pointer active:scale-95 hover:brightness-110 shadow-md ${colorClass} ${
                           active ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0F1016] scale-[1.03] font-black' : ''
@@ -2365,7 +2584,7 @@ export function PoolBoard({
 
         <div className="ep-dock-rows max-w-full overflow-x-auto no-scrollbar py-0.5">
           {/* Group 1: Add to Pool / Pool Balance + Slab */}
-          <div className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
+          <div data-tutorial="dock-pool" className="flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -2400,7 +2619,9 @@ export function PoolBoard({
                 setShowTablePicker((v) => (v === 'slab' ? null : 'slab'));
               }}
               aria-label="Select slab"
-              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 to-indigo-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95"
+              className={`ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none bg-gradient-to-b from-violet-500 to-indigo-700 hover:brightness-110 font-extrabold text-white flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-all active:scale-95 ${
+                tutorialActive && tutStep === 'slab' && !tutSlabDone ? 'ep-tut-pulse' : ''
+              }`}
             >
               <Layers className="w-3 h-3 text-violet-100 shrink-0 stroke-[2.5]" />
               <span>Slab {selectedSlab?.slabNumber ?? selectedSlabNum}</span>
@@ -2433,49 +2654,299 @@ export function PoolBoard({
               <ChevronRight className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!hasPlayableRealFunds) {
-                  onNotify('err', 'Deposit real funds to play — watching live demo mode.');
-                  return;
-                }
-                if (isSeated && activeRoom?.status === 'WAITING' && !usingDemoTable) {
-                  onNotify('ok', "You're already seated at this table — waiting for remaining players.");
-                  return;
-                }
-                if (isLockedOrSpinning) {
-                  if (isSeated) {
-                    onNotify(
-                      'ok',
-                      remainingSec && remainingSec > 0
-                        ? `You're in this round (${remainingSec}s left) — next table opens automatically.`
-                        : 'Settling current round — next table opens automatically.'
-                    );
-                    return;
-                  }
-                  if (activeRoom && uid && !usingDemoTable && remainingSec === 0 && !isSpinning) {
-                    setBusy('join');
-                    void cancelAndRefundExpiredLockedRoom(activeRoom, uid)
-                      .then(() => {
-                        autoSettledRoomRef.current = null;
-                        return handleJoin();
-                      })
-                      .finally(() => setBusy(null));
-                    return;
-                  }
-                }
-                void handleJoin();
-              }}
-              disabled={busy === 'join' || (isSeated && isLockedOrSpinning) || (!isLockedOrSpinning && !canJoin && !isSeated && hasPlayableRealFunds)}
-              className="ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase text-slate-950 bg-gradient-to-b from-[#FDE047] via-[#EAB308] to-[#CA8A04] hover:brightness-105 active:scale-95 transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1 whitespace-nowrap"
-            >
-              <Play className="w-3 h-3 fill-slate-950 shrink-0" />
-              <span>Play</span>
-            </button>
+            {(() => {
+              const isBallLocked = userBallPhase === 'returning' || userBallPhase === 'locked';
+              const isSelectingBall = userBallPhase === 'selecting';
+              const isUrgentLock = isSelectingBall && selectionSecLeft !== null && selectionSecLeft <= 4;
+              const isTutJoinTarget = Boolean(tutorialActive && tutStep === 'join' && !tutJoined);
+              const isTutLockTarget = Boolean(tutorialActive && tutStep === 'lock' && !tutLockedBall);
+              const isDisabledLock =
+                !isTutJoinTarget &&
+                (busy === 'join' ||
+                  isBallLocked ||
+                  (!isSelectingBall && isSeated && isLockedOrSpinning));
+
+              return (
+                <button
+                  type="button"
+                  data-tutorial="dock-lock"
+                  onClick={() => {
+                    if (isTutJoinTarget) {
+                      handleTutorialJoin();
+                      return;
+                    }
+                    if (isSelectingBall) {
+                      handleLockUserBall();
+                      return;
+                    }
+                    if (!hasPlayableRealFunds) {
+                      onNotify('err', 'Deposit real funds to play — watching live demo mode.');
+                      return;
+                    }
+                    if (isSeated && activeRoom?.status === 'WAITING' && !usingDemoTable) {
+                      onNotify('ok', "You're already seated at this table — waiting for remaining players.");
+                      return;
+                    }
+                    if (isLockedOrSpinning) {
+                      if (isSeated) {
+                        onNotify(
+                          'ok',
+                          remainingSec && remainingSec > 0
+                            ? `You're in this round (${remainingSec}s left) — next table opens automatically.`
+                            : 'Settling current round — next table opens automatically.'
+                        );
+                        return;
+                      }
+                      if (activeRoom && uid && !usingDemoTable && remainingSec === 0 && !isSpinning) {
+                        setBusy('join');
+                        void cancelAndRefundExpiredLockedRoom(activeRoom, uid)
+                          .then(() => {
+                            autoSettledRoomRef.current = null;
+                            return handleJoin();
+                          })
+                          .finally(() => setBusy(null));
+                        return;
+                      }
+                    }
+                    void handleJoin();
+                  }}
+                  disabled={isDisabledLock}
+                  aria-label={isBallLocked ? `Ball ${userBallNumber} locked` : 'Lock selected ball number'}
+                  className={`ep-dock-btn ep-dock-gloss shrink-0 rounded-full border-0 outline-none font-black tracking-wide uppercase active:scale-95 transition-all cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed flex items-center justify-center gap-1 whitespace-nowrap ${
+                    isBallLocked
+                      ? 'bg-emerald-950/90 border border-emerald-400/70 text-emerald-300'
+                      : isUrgentLock
+                      ? 'bg-gradient-to-b from-rose-500 to-red-700 text-white shadow-[0_0_16px_rgba(251,113,133,0.5)] hover:brightness-110'
+                      : 'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 text-slate-950 shadow-[0_0_14px_rgba(52,211,153,0.35)] hover:brightness-105'
+                  } ${isTutJoinTarget || isTutLockTarget ? 'ep-tut-pulse' : ''}`}
+                >
+                  {isBallLocked ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                      <span>Locked #{userBallNumber}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3 h-3 shrink-0 stroke-[2.6]" />
+                      <span>Lock</span>
+                    </>
+                  )}
+                </button>
+              );
+            })()}
           </div>
         </div>
       </div>
+
+      {/* NON-BLOCKING LIVE-PLAY FIRST-TIME USER WALKTHROUGH STRIP */}
+      {tutorialActive && (() => {
+        const meta: Record<
+          TutorialStepId,
+          { n: number; done: boolean; title: string; instruction: string; nextLabel?: string }
+        > = {
+          welcome: {
+            n: 1,
+            done: true,
+            title: 'Welcome to Earning Pool',
+            instruction: 'Let’s play one real round together from start to winning.',
+            nextLabel: 'Next',
+          },
+          slab: {
+            n: 2,
+            done: tutSlabDone,
+            title: tutSlabDone ? 'Stake Slab Selected!' : 'Choose Your Stake Slab',
+            instruction: tutSlabDone
+              ? 'Great! Tap Next to take your seat at the table.'
+              : 'Tap the glowing Slab button below and pick any stake.',
+          },
+          join: {
+            n: 3,
+            done: tutJoined,
+            title: tutJoined ? 'You Are Seated!' : 'Take an Open Seat',
+            instruction: tutJoined
+              ? 'Awesome! Tap Next to receive your pool ball.'
+              : 'Tap any glowing + seat or the green Lock button.',
+          },
+          spin: {
+            n: 4,
+            done: tutSpunBall,
+            title: tutSpunBall ? `Ball #${userBallNumber} Selected!` : 'Spin Your Pool Ball',
+            instruction: tutSpunBall
+              ? 'Nice pick! Tap Next to lock in your number.'
+              : userBallPhase === 'dealing'
+              ? 'Host is dealing your pool ball...'
+              : 'Drag the pool ball anywhere & spin it (1–15).',
+          },
+          lock: {
+            n: 5,
+            done: tutLockedBall,
+            title: tutLockedBall ? `Ball #${userBallNumber} Locked!` : 'Lock Your Number',
+            instruction: tutLockedBall
+              ? 'Ready! Tap Next to start the live draw & winning reveal.'
+              : `Double-click the ball or tap the glowing Lock button.`,
+          },
+          draw: {
+            n: 6,
+            done: tutDrawDone,
+            title: tutDrawDone ? 'Round Complete!' : 'Live Draw & Celebration',
+            instruction: tutDrawDone
+              ? 'You finished your first round! Tap Finish to play anytime.'
+              : 'Watch the random winning draw, $1 payout & celebration!',
+            nextLabel: 'Finish',
+          },
+        };
+        const cur = meta[tutStep];
+        return (
+          <GameplayCoachStrip
+            step={tutStep}
+            stepNumber={cur.n}
+            totalSteps={6}
+            completed={cur.done}
+            title={cur.title}
+            instruction={cur.instruction}
+            nextLabel={cur.nextLabel}
+            onNext={handleTutorialNext}
+            onSkip={handleTutorialFinish}
+            hiddenTemporarily={tutStep === 'draw' && showWinnerPopup}
+          />
+        );
+      })()}
+
+      {/* STANDALONE FREELY MOVABLE SPINNABLE POOL BALL (REPLACES OLD SWIPE BAR) */}
+      <SpinnableLockBall
+        visible={showSwipeBar && !isWinningBallRevealed && !isSpinning}
+        selectedNumber={userBallNumber}
+        isLocked={userBallPhase === 'returning' || userBallPhase === 'locked'}
+        secLeft={selectionSecLeft}
+        totalLockSec={BALL_LOCK_WINDOW_SEC}
+        onSwipeNumber={handleSwipeBallNumber}
+        onLockNumber={handleLockUserBall}
+      />
+
+      {/* FULL-SCREEN VFX EXPLOSION, FRAGMENTS & EDGE-ENTERING CELEBRATION GIRLS WITH CONFETTI */}
+      {shatterActive && (
+        <WinnerVfxExplosionOverlay
+          burstKey={shatterKey}
+          ballNumber={winnerBanner?.winningBallNumber ?? robotRevealBall ?? 1}
+          showCelebrationGirls={Boolean(winnerBanner && winnerBanner.winners.length > 0)}
+        />
+      )}
+
+      {/* COMPACT FLOATING WINNER POPUP — KEEPS FULL CELEBRATION PAGE & BOARD VISIBLE */}
+      {showWinnerPopup && winnerBanner && (() => {
+        const myWin = winnerBanner.winners.find((w) => w.isMe);
+        const hasWinners = winnerBanner.winners.length > 0;
+        const primaryAmountMinor = myWin ? myWin.payoutMinor : winnerBanner.payoutMinor;
+        const isSplit = winnerBanner.winners.length > 1;
+        const winnerLabel = myWin
+          ? displayName || myWin.name || 'You'
+          : isSplit
+          ? `${winnerBanner.winners.length} Winners`
+          : winnerBanner.name;
+        return (
+          <div
+            className="fixed top-[52px] sm:top-[64px] left-1/2 -translate-x-1/2 z-[60] w-[min(86vw,268px)] sm:w-[290px] pointer-events-auto"
+            role="dialog"
+            aria-modal="false"
+            aria-label="Match Winning Result"
+          >
+            <div className="relative rounded-2xl border border-[#EAB308]/90 bg-[#11100A]/94 backdrop-blur-md shadow-[0_14px_40px_rgba(0,0,0,0.88),0_0_24px_rgba(234,179,8,0.28)] overflow-hidden">
+              {/* Thin golden shimmer bar */}
+              <div
+                className="h-1 w-full"
+                style={{
+                  background: hasWinners
+                    ? 'linear-gradient(90deg, #92400E 0%, #FDE047 50%, #92400E 100%)'
+                    : 'linear-gradient(90deg, #4C0519 0%, #FB7185 50%, #4C0519 100%)',
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() => setShowWinnerPopup(false)}
+                aria-label="Close winner popup"
+                className="absolute top-2 right-2 w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col gap-2">
+                {/* Compact Header: Winning Ball + Win Amount & User Name */}
+                <div className="flex items-center gap-2.5 pr-6">
+                  <div className="relative shrink-0">
+                    {hasWinners && (
+                      <Crown className="absolute -top-2.5 left-1/2 -translate-x-1/2 w-3.5 h-3.5 text-[#FDE047] fill-[#FDE047] drop-shadow" />
+                    )}
+                    <PoolBall number={winnerBanner.winningBallNumber} size={40} feltShadow={false} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    {hasWinners ? (
+                      <>
+                        <div className="font-mono font-black tabular-nums text-xl sm:text-2xl text-[#FEF08A] leading-none drop-shadow-[0_1px_6px_rgba(250,204,21,0.4)] truncate">
+                          +{formatMinor(primaryAmountMinor, currency, false)}
+                        </div>
+                        <div className="mt-1 text-[11px] sm:text-xs font-bold text-emerald-300 leading-tight truncate">
+                          {myWin ? `Won by ${winnerLabel} (YOU)` : `Won by ${winnerLabel}`}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-xs font-extrabold text-rose-200 leading-tight">
+                          Ball #{winnerBanner.winningBallNumber} · No Match
+                        </div>
+                        <div className="text-[10px] text-slate-300 mt-0.5">
+                          Next round starting soon
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact split list only when multiple winners share the pot */}
+                {isSplit && (
+                  <div className="max-h-20 overflow-y-auto rounded-lg border border-white/10 bg-black/40 divide-y divide-white/8">
+                    {winnerBanner.winners.map((w) => (
+                      <div
+                        key={`popup_w_${w.roomIdx}`}
+                        className="flex items-center justify-between px-2.5 py-1 text-[10.5px]"
+                      >
+                        <span className="font-semibold text-white truncate">
+                          {w.isMe ? `${displayName || 'You'} (YOU)` : w.name}
+                        </span>
+                        <span className="font-mono font-black tabular-nums text-emerald-300 shrink-0 ml-2">
+                          +{formatMinor(w.payoutMinor, currency, false)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Slim Action Buttons */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWinnerPopup(false)}
+                    className="flex-1 min-h-[28px] rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-[10.5px] font-bold cursor-pointer transition-colors"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowWinnerPopup(false);
+                      void handleNextTable(false);
+                    }}
+                    className="flex-1 min-h-[28px] rounded-lg bg-gradient-to-b from-[#FDE047] to-[#CA8A04] hover:brightness-105 text-slate-950 text-[10.5px] font-black cursor-pointer transition-all flex items-center justify-center gap-0.5"
+                  >
+                    <span>Next Table</span>
+                    <ChevronRight className="w-3 h-3 stroke-[3]" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ADD TO POOL TRANSFER POPUP MODAL — VIEWPORT-SAFE FOR PORTRAIT, LANDSCAPE & APK */}
       {showAddToPoolModal && (

@@ -129,20 +129,23 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.36rem;
 }
 
 .ep-dock-btn {
-  min-height: 36px;
-  padding: 0.35rem 0.95rem;
-  font-size: 0.72rem;
+  min-height: 34px;
+  padding: 0.28rem 0.78rem;
+  font-size: 0.7rem;
 }
 
 @media (min-width: 640px) and (min-height: 541px) {
+  .ep-dock-rows {
+    gap: 0.42rem;
+  }
   .ep-dock-btn {
-    min-height: 40px;
-    padding: 0.4rem 1.15rem;
-    font-size: 0.8rem;
+    min-height: 38px;
+    padding: 0.36rem 1.05rem;
+    font-size: 0.78rem;
   }
 }
 
@@ -150,76 +153,76 @@
   .ep-dock-rows {
     flex-direction: row !important;
     flex-wrap: nowrap !important;
-    gap: 0.4rem !important;
+    gap: 0.34rem !important;
   }
   .ep-dock-btn {
-    min-height: 32px !important;
-    padding: 0.25rem 0.75rem !important;
-    font-size: 0.68rem !important;
+    min-height: 30px !important;
+    padding: 0.2rem 0.65rem !important;
+    font-size: 0.66rem !important;
   }
   .ep-rail-outer {
-    padding: 10px !important;
+    padding: 8px !important;
   }
   .ep-rail-inner {
     padding: 3px !important;
   }
   .ep-seat-btn {
-    width: 82px !important;
+    width: 78px !important;
   }
   .ep-seat-avatar {
-    width: 32px !important;
-    height: 32px !important;
+    width: 34px !important;
+    height: 34px !important;
   }
   .ep-pot-badge {
-    padding: 0.15rem 0.75rem !important;
+    padding: 0.14rem 0.72rem !important;
   }
   .ep-pot-text {
-    font-size: 0.72rem !important;
+    font-size: 0.7rem !important;
   }
   .ep-timer-ring {
-    width: 68px !important;
-    height: 68px !important;
+    width: 64px !important;
+    height: 64px !important;
   }
   .ep-timer-num {
-    font-size: 1.35rem !important;
+    font-size: 1.28rem !important;
   }
 }
 
 .mobile-landscape-force .ep-dock-rows {
   flex-direction: row !important;
   flex-wrap: nowrap !important;
-  gap: 0.4rem !important;
+  gap: 0.34rem !important;
 }
 .mobile-landscape-force .ep-dock-btn {
-  min-height: 32px !important;
-  padding: 0.25rem 0.75rem !important;
-  font-size: 0.68rem !important;
+  min-height: 30px !important;
+  padding: 0.2rem 0.65rem !important;
+  font-size: 0.66rem !important;
 }
 .mobile-landscape-force .ep-rail-outer {
-  padding: 10px !important;
+  padding: 8px !important;
 }
 .mobile-landscape-force .ep-rail-inner {
   padding: 3px !important;
 }
 .mobile-landscape-force .ep-seat-btn {
-  width: 82px !important;
+  width: 78px !important;
 }
 .mobile-landscape-force .ep-seat-avatar {
-  width: 32px !important;
-  height: 32px !important;
+  width: 34px !important;
+  height: 34px !important;
 }
 .mobile-landscape-force .ep-pot-badge {
-  padding: 0.15rem 0.75rem !important;
+  padding: 0.14rem 0.72rem !important;
 }
 .mobile-landscape-force .ep-pot-text {
-  font-size: 0.72rem !important;
+  font-size: 0.7rem !important;
 }
 .mobile-landscape-force .ep-timer-ring {
-  width: 68px !important;
-  height: 68px !important;
+  width: 64px !important;
+  height: 64px !important;
 }
 .mobile-landscape-force .ep-timer-num {
-  font-size: 1.35rem !important;
+  font-size: 1.28rem !important;
 }
 
 /* Luxury casino graphics textures & 3D lighting helpers (GPU-friendly, zero external requests) */
@@ -499,15 +502,15 @@
 @keyframes epWinnerBallReveal {
   0% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(0.32) rotate(-140deg);
+    transform: translate(-50%, -50%) scale(0.36) rotate(-140deg);
   }
   58% {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1.14) rotate(12deg);
+    transform: translate(-50%, -50%) scale(1.07) rotate(8deg);
   }
   80% {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(0.96) rotate(-4deg);
+    transform: translate(-50%, -50%) scale(0.97) rotate(-3deg);
   }
   100% {
     opacity: 1;
@@ -580,14 +583,164 @@
   animation: epBallFlipReveal 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes epBoardShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  10% { transform: translate3d(-7px, 5px, 0) rotate(-0.35deg); }
+  22% { transform: translate3d(6px, -4px, 0) rotate(0.28deg); }
+  36% { transform: translate3d(-4px, -2px, 0) rotate(-0.16deg); }
+  52% { transform: translate3d(3px, 2px, 0) rotate(0.1deg); }
+  70% { transform: translate3d(-1.5px, 1px, 0); }
+}
+
+@keyframes epBallBurstPop {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  14% {
+    transform: scale(1.24);
+    filter: brightness(1.85) drop-shadow(0 0 28px rgba(255, 244, 214, 0.92));
+  }
+  36% {
+    transform: scale(0.95);
+    filter: brightness(1.25) drop-shadow(0 0 16px rgba(234, 179, 8, 0.6));
+  }
+  65% {
+    transform: scale(1.03);
+    filter: brightness(1.06);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes epGirlEnterLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-108%, 4%, 0) scale(0.94);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  36% {
+    opacity: 1;
+    transform: translate3d(0.4%, -1.4%, 0) scale(1.01) rotate(0.8deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(0%, 0.4%, 0) scale(1) rotate(-0.6deg);
+  }
+  80% {
+    opacity: 1;
+    transform: translate3d(0%, -0.8%, 0) scale(1.005) rotate(0.4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-106%, 4%, 0) scale(0.94);
+  }
+}
+
+@keyframes epGirlEnterRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(108%, 4%, 0) scale(0.94);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  36% {
+    opacity: 1;
+    transform: translate3d(-0.4%, -1.4%, 0) scale(1.01) rotate(-0.8deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(0%, 0.4%, 0) scale(1) rotate(0.6deg);
+  }
+  80% {
+    opacity: 1;
+    transform: translate3d(0%, -0.8%, 0) scale(1.005) rotate(-0.4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(106%, 4%, 0) scale(0.94);
+  }
+}
+
+@keyframes epCharFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes epCharBounce {
+  0%, 100% { transform: translateY(0px) scaleY(1); }
+  45% { transform: translateY(-10px) scaleY(1.03); }
+  70% { transform: translateY(1px) scaleY(0.97); }
+}
+
+@keyframes epCharSway {
+  0%, 100% { transform: rotate(-4deg) translateX(-2px); }
+  50% { transform: rotate(4deg) translateX(2px); }
+}
+
+@keyframes epCharPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+@keyframes epCharSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.ep-board-shake {
+  animation: epBoardShake 660ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.ep-ball-burst-pop {
+  animation: epBallBurstPop 720ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ep-girl-enter-left {
+  animation: epGirlEnterLeft 5600ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+.ep-girl-enter-right {
+  animation: epGirlEnterRight 5600ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both;
+}
+
+.ep-char-float {
+  animation: epCharFloat 3s ease-in-out infinite;
+}
+
+.ep-char-bounce {
+  animation: epCharBounce 1.35s ease-in-out infinite;
+}
+
+.ep-char-sway {
+  animation: epCharSway 2.4s ease-in-out infinite;
+}
+
+.ep-char-pulse {
+  animation: epCharPulse 1.8s ease-in-out infinite;
+}
+
+.ep-char-spin {
+  animation: epCharSpin 6s linear infinite;
+}
+
 @media (max-height: 540px) and (orientation: landscape) {
   .ep-host-wrap {
-    width: 62px !important;
-    height: 68px !important;
+    width: 52px !important;
+    height: 56px !important;
+    padding: 2px !important;
   }
   .ep-host-caption {
     font-size: 7px !important;
-    padding: 1px 6px !important;
+    padding: 1px 7px !important;
+    margin-top: 2px !important;
   }
   .ep-swipe-bar {
     padding: 3px 6px !important;
@@ -601,12 +754,14 @@
 }
 
 .mobile-landscape-force .ep-host-wrap {
-  width: 62px !important;
-  height: 68px !important;
+  width: 52px !important;
+  height: 56px !important;
+  padding: 2px !important;
 }
 .mobile-landscape-force .ep-host-caption {
   font-size: 7px !important;
-  padding: 1px 6px !important;
+  padding: 1px 7px !important;
+  margin-top: 2px !important;
 }
 .mobile-landscape-force .ep-swipe-bar {
   padding: 3px 6px !important;
@@ -1110,3 +1265,36 @@ body {
   min-height: 25px !important;
   width: 25px !important;
 }
+
+@keyframes ep-tut-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(253, 224, 71, 0.85), 0 0 18px rgba(250, 204, 21, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(253, 224, 71, 0), 0 0 26px rgba(250, 204, 21, 0.85);
+  }
+}
+
+.ep-tut-pulse {
+  position: relative;
+  z-index: 45;
+  outline: 2.5px solid #fde047 !important;
+  outline-offset: 2px;
+  animation: ep-tut-pulse-ring 1.35s ease-in-out infinite;
+}
+
+@keyframes ep-tut-bar-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.ep-tut-bar {
+  animation: ep-tut-bar-in 260ms ease-out forwards;
+}
+

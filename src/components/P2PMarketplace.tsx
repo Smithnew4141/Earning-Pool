@@ -480,49 +480,55 @@ export function P2PMarketplace({
   const activeAssetBal = balances[assetFilter] || { available: 0, escrowLocked: 0 };
 
   return (
-    <div className="space-y-5 pb-12">
+    <div className="space-y-2 sm:space-y-2.5 pb-3">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
-          <div>
-            <h1 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-emerald-400" />
-              <span>P2P Marketplace</span>
-              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-mono text-emerald-300">
-                ESCROW
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#F5D377] hover:text-[#FEF08A] cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+            <h1 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-1.5 truncate">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">P2P Marketplace</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-mono text-emerald-300 shrink-0">
+                ESCROW {(settings.feeBps / 100).toFixed(2)}%
               </span>
             </h1>
-            <p className="text-[11px] text-slate-400">
-              Peer-to-peer trading protected by atomic escrow, 2FA release &amp; dispute moderation · Fee {(settings.feeBps / 100).toFixed(2)}%
-            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              void loadMarket();
+              void loadMe();
+            }}
+            className="h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-1 cursor-pointer shrink-0 lg:hidden"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
-          {/* Sub-Navigation Menu placed in header row next to Refresh */}
+        <div className="flex items-center gap-1.5 lg:ml-auto">
           <nav
             aria-label="P2P marketplace navigation"
-            className="flex flex-wrap items-center gap-1.5 bg-[#0F1014] border border-slate-800 rounded-2xl p-1"
+            className="grid grid-cols-4 sm:flex items-center gap-1 bg-[#0F1014] border border-slate-800 rounded-xl p-1 w-full lg:w-auto"
           >
             {[
-              { id: 'market', label: 'Marketplace' },
-              { id: 'orders', label: `My Orders (${myOrders.length})` },
-              { id: 'my_ads', label: `Post & My Ads (${myAds.length})` },
-              { id: 'security', label: 'P2P Profile & KYC' },
+              { id: 'market', label: 'Market' },
+              { id: 'orders', label: `Orders (${myOrders.length})` },
+              { id: 'my_ads', label: `Ads (${myAds.length})` },
+              { id: 'security', label: 'Profile/KYC' },
             ].map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id as typeof subTab)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+                className={`px-1.5 sm:px-2.5 py-1 rounded-lg text-[10px] sm:text-xs font-extrabold whitespace-nowrap truncate transition cursor-pointer ${
                   subTab === t.id
                     ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950'
                     : 'text-slate-300 hover:text-white hover:bg-white/5'
@@ -539,104 +545,94 @@ export function P2PMarketplace({
               void loadMarket();
               void loadMe();
             }}
-            className="h-9 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="hidden lg:flex h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 items-center gap-1 cursor-pointer shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
         </div>
       </div>
 
       {/* P2P Wallet Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-2xl bg-[#0F1014] border border-[#C5912C]/40 px-4 py-3">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400">P2P Available ({assetFilter})</div>
-          <div className="text-xl font-extrabold font-mono text-emerald-400 mt-0.5">
-            {activeAssetBal.available.toLocaleString(undefined, { maximumFractionDigits: 4 })} {assetFilter}
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+        <div className="rounded-xl bg-[#0F1014] border border-[#C5912C]/40 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+          <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-400 truncate">Avail ({assetFilter})</div>
+          <div className="text-xs sm:text-base font-extrabold font-mono text-emerald-400 mt-0.5 truncate">
+            {activeAssetBal.available.toLocaleString(undefined, { maximumFractionDigits: 4 })}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0F1014] border border-amber-500/35 px-4 py-3">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400">Escrow Locked ({assetFilter})</div>
-          <div className="text-xl font-extrabold font-mono text-amber-300 mt-0.5">
-            {activeAssetBal.escrowLocked.toLocaleString(undefined, { maximumFractionDigits: 4 })} {assetFilter}
+        <div className="rounded-xl bg-[#0F1014] border border-amber-500/35 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+          <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-400 truncate">Escrow ({assetFilter})</div>
+          <div className="text-xs sm:text-base font-extrabold font-mono text-amber-300 mt-0.5 truncate">
+            {activeAssetBal.escrowLocked.toLocaleString(undefined, { maximumFractionDigits: 4 })}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0F1014] border border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
-          <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Security Status</div>
-            <div className="text-xs font-bold mt-1 flex items-center gap-1.5">
-              {security?.twoFaEnabled ? (
-                <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> 2FA ON</span>
-              ) : (
-                <span className="text-amber-300 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> Enable 2FA</span>
-              )}
-              {security?.antiPhishingCode && (
-                <span className="text-[10px] font-mono text-sky-300 bg-sky-950/60 px-1.5 py-0.5 rounded">
-                  Code: {security.antiPhishingCode}
-                </span>
-              )}
-            </div>
+        <button
+          type="button"
+          onClick={() => setSubTab('security')}
+          className="text-left rounded-xl bg-[#0F1014] border border-slate-800 hover:border-[#C5912C]/45 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0 cursor-pointer"
+        >
+          <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-400 truncate">Security</div>
+          <div className="text-[11px] sm:text-xs font-bold mt-0.5 flex items-center gap-1 truncate">
+            {security?.twoFaEnabled ? (
+              <span className="text-emerald-400 flex items-center gap-1 truncate"><CheckCircle2 className="w-3 h-3 shrink-0" /> 2FA ON</span>
+            ) : (
+              <span className="text-amber-300 flex items-center gap-1 truncate"><AlertTriangle className="w-3 h-3 shrink-0" /> Setup 2FA</span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => setSubTab('security')}
-            className="text-[11px] font-bold text-[#FDE08D] hover:underline cursor-pointer"
-          >
-            Manage
-          </button>
-        </div>
+        </button>
       </div>
 
       {/* Prompt banner when signed-in user hasn't created P2P Profile or verified KYC */}
       {uid && subTab !== 'security' && (!security?.profileCreated || security?.kycStatus !== 'VERIFIED') && (
-        <div className="rounded-2xl bg-amber-950/35 border border-amber-500/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-amber-100">
+        <div className="rounded-xl bg-amber-950/35 border border-amber-500/45 px-3 py-2 flex items-center justify-between gap-2">
+          <div className="text-[11px] text-amber-100 leading-snug min-w-0">
             {!security?.profileCreated ? (
               <span>
-                <strong>Create your P2P Profile &amp; Verify Documents</strong> — set your nickname, country, linked payment name, and upload your NID/Passport &amp; selfie to trade safely.
+                <strong>Create P2P Profile &amp; KYC</strong> to trade safely.
               </span>
             ) : security.kycStatus === 'PENDING' ? (
               <span>
-                <strong>KYC Verification Pending Review</strong> — your identity documents are submitted and awaiting Admin/Moderator verification.
+                <strong>KYC Pending Review</strong> — awaiting Admin verification.
               </span>
             ) : security.kycStatus === 'REJECTED' ? (
               <span>
-                <strong>KYC Rejected</strong> — {security.kycRejectionReason || 'Please re-submit clear identity documents.'}
+                <strong>KYC Rejected</strong> — {security.kycRejectionReason || 'Please re-submit documents.'}
               </span>
             ) : (
               <span>
-                <strong>Complete Document Verification (KYC)</strong> — upload your ID front/back and liveness selfie to verify your P2P profile.
+                <strong>Complete KYC Verification</strong> — upload ID &amp; selfie.
               </span>
             )}
           </div>
           <button
             type="button"
             onClick={() => setSubTab('security')}
-            className="px-3.5 py-2 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-extrabold whitespace-nowrap cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-[11px] font-extrabold whitespace-nowrap cursor-pointer shrink-0"
           >
-            {!security?.profileCreated ? 'Create P2P Profile' : 'View / Verify Docs'}
+            {!security?.profileCreated ? 'Create Profile' : 'Verify Docs'}
           </button>
         </div>
       )}
 
       {/* TAB 1: BINANCE-STYLE MARKETPLACE */}
       {subTab === 'market' && (
-        <div className="space-y-4">
+        <div className="space-y-2">
           {!settings.enabled && (
-            <div className="rounded-xl bg-amber-950/50 border border-amber-700 px-4 py-3 text-xs text-amber-200">
+            <div className="rounded-xl bg-amber-950/50 border border-amber-700 px-3 py-2 text-[11px] text-amber-200">
               P2P Marketplace is currently paused by platform administration. Existing escrow orders remain protected.
             </div>
           )}
 
           {/* Filter Bar */}
-          <div className="rounded-2xl bg-[#0F1014] border border-slate-800 p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded-xl bg-[#0F1014] border border-slate-800 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
               {/* Buy / Sell toggle */}
-              <div className="inline-flex rounded-xl bg-[#07060A] border border-slate-700 overflow-hidden">
+              <div className="inline-flex rounded-lg bg-[#07060A] border border-slate-700 overflow-hidden shrink-0">
                 <button
                   type="button"
                   onClick={() => setSideFilter('SELL')}
-                  className={`px-5 py-2 text-xs font-extrabold cursor-pointer ${
+                  className={`px-3 py-1 text-[11px] font-extrabold cursor-pointer ${
                     sideFilter === 'SELL' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -645,7 +641,7 @@ export function P2PMarketplace({
                 <button
                   type="button"
                   onClick={() => setSideFilter('BUY')}
-                  className={`px-5 py-2 text-xs font-extrabold cursor-pointer ${
+                  className={`px-3 py-1 text-[11px] font-extrabold cursor-pointer ${
                     sideFilter === 'BUY' ? 'bg-rose-500 text-white' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -654,13 +650,13 @@ export function P2PMarketplace({
               </div>
 
               {/* Asset tabs */}
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                 {P2P_ASSETS.map((a) => (
                   <button
                     key={a}
                     type="button"
                     onClick={() => setAssetFilter(a)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer shrink-0 ${
                       assetFilter === a
                         ? 'bg-[#FDE047]/20 border border-[#FDE047] text-[#FDE08D]'
                         : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
@@ -672,11 +668,11 @@ export function P2PMarketplace({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
               <select
                 value={countryFilter}
                 onChange={(e) => setCountryFilter(e.target.value)}
-                className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white"
+                className="h-8 px-2.5 rounded-lg bg-[#07060A] border border-slate-700 text-[11px] text-white"
               >
                 <option value="All">All Countries</option>
                 {countryList.map((c) => (
@@ -689,52 +685,52 @@ export function P2PMarketplace({
                 type="number"
                 value={amountFilter}
                 onChange={(e) => setAmountFilter(e.target.value)}
-                placeholder="Enter fiat amount..."
-                className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white placeholder:text-slate-500"
+                placeholder="Fiat amount..."
+                className="h-8 px-2.5 rounded-lg bg-[#07060A] border border-slate-700 text-[11px] text-white placeholder:text-slate-500"
               />
               <input
                 type="text"
                 value={paymentFilter}
                 onChange={(e) => setPaymentFilter(e.target.value)}
-                placeholder="Payment (bKash, UPI, Wise...)"
-                className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-white placeholder:text-slate-500"
+                placeholder="Method (bKash, UPI...)"
+                className="h-8 px-2.5 rounded-lg bg-[#07060A] border border-slate-700 text-[11px] text-white placeholder:text-slate-500"
               />
-              <label className="h-9 px-3 rounded-xl bg-[#07060A] border border-slate-700 text-xs text-slate-200 flex items-center gap-2 cursor-pointer">
+              <label className="h-8 px-2.5 rounded-lg bg-[#07060A] border border-slate-700 text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={verifiedOnly}
                   onChange={(e) => setVerifiedOnly(e.target.checked)}
                 />
-                <span>Verified Merchants Only</span>
+                <span className="truncate">Verified Only</span>
               </label>
             </div>
           </div>
 
           {/* Ads Table */}
-          <div className="rounded-2xl bg-[#0F1014] border border-slate-800 overflow-hidden">
-            <div className="overflow-x-auto">
+          <div className="rounded-xl bg-[#0F1014] border border-slate-800 overflow-hidden">
+            <div className="overflow-x-auto max-h-[calc(100dvh-280px)] overflow-y-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-950/70 text-slate-400 border-b border-slate-800">
+                <thead className="bg-slate-950/70 text-[10px] text-slate-400 border-b border-slate-800 sticky top-0">
                   <tr>
-                    <th className="px-5 py-3">Advertiser</th>
-                    <th className="px-4 py-3">Price</th>
-                    <th className="px-4 py-3">Available / Limit</th>
-                    <th className="px-4 py-3">Payment Method</th>
-                    <th className="px-4 py-3">Country</th>
-                    <th className="px-5 py-3 text-right">Trade</th>
+                    <th className="px-3 py-2">Advertiser</th>
+                    <th className="px-2.5 py-2">Price</th>
+                    <th className="px-2.5 py-2">Avail / Limit</th>
+                    <th className="px-2.5 py-2">Method</th>
+                    <th className="px-2.5 py-2">Country</th>
+                    <th className="px-3 py-2 text-right">Trade</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
                   {ads.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-10 text-center space-y-3">
+                      <td colSpan={6} className="px-4 py-6 text-center space-y-2">
                         <div className="text-slate-400 text-xs">
                           No active P2P {sideFilter === 'SELL' ? 'Sell' : 'Buy'} ads for {assetFilter} matching your filters yet.
                         </div>
                         <button
                           type="button"
                           onClick={() => setSubTab('my_ads')}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs cursor-pointer hover:bg-emerald-400"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-extrabold text-xs cursor-pointer hover:bg-emerald-400"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Post First P2P Ad
@@ -744,45 +740,45 @@ export function P2PMarketplace({
                   ) : (
                     ads.map((ad) => (
                       <tr key={ad.adId} className="hover:bg-slate-800/35">
-                        <td className="px-5 py-3.5 whitespace-nowrap">
-                          <div className="font-bold text-white flex items-center gap-1.5">
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="font-bold text-white flex items-center gap-1">
                             <span>{ad.ownerName}</span>
                             {ad.ownerVerifiedMerchant && (
-                              <BadgeCheck className="w-4 h-4 text-amber-400" />
+                              <BadgeCheck className="w-3.5 h-3.5 text-amber-400" />
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400">
-                            {ad.ownerCompletedOrders} orders · {ad.ownerCompletionRate}% completion
+                          <div className="text-[10px] text-slate-400">
+                            {ad.ownerCompletedOrders} orders · {ad.ownerCompletionRate}%
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 font-mono font-extrabold text-sm text-white whitespace-nowrap">
+                        <td className="px-2.5 py-2 font-mono font-extrabold text-xs text-white whitespace-nowrap">
                           {ad.unitPrice.toLocaleString()} {ad.fiatCurrency}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <div className="font-mono text-slate-200">
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          <div className="font-mono text-slate-200 text-[11px]">
                             {ad.availableAmount} {ad.asset}
                           </div>
-                          <div className="text-[11px] text-slate-400 font-mono">
-                            {ad.minLimitFiat.toLocaleString()} – {ad.maxLimitFiat.toLocaleString()} {ad.fiatCurrency}
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {ad.minLimitFiat.toLocaleString()}–{ad.maxLimitFiat.toLocaleString()}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td className="px-2.5 py-2">
                           <div className="flex flex-wrap gap-1">
                             {ad.paymentMethods.map((pm) => (
                               <span
                                 key={pm}
-                                className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-semibold text-amber-200"
+                                className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[9px] font-semibold text-amber-200"
                               >
                                 {pm}
                               </span>
                             ))}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 text-slate-300 whitespace-nowrap">
+                        <td className="px-2.5 py-2 text-slate-300 text-[11px] whitespace-nowrap">
                           <div>{ad.country}</div>
-                          <div className="text-[10px] text-slate-500">{ad.paymentWindowMin} min window</div>
+                          <div className="text-[9px] text-slate-500">{ad.paymentWindowMin}m</div>
                         </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => {
@@ -794,7 +790,7 @@ export function P2PMarketplace({
                               setOrderFiatAmt(String(ad.minLimitFiat));
                               setOrderMethod(ad.paymentMethods[0] || '');
                             }}
-                            className={`px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer ${
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer ${
                               ad.side === 'SELL'
                                 ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                                 : 'bg-rose-500 hover:bg-rose-400 text-white'
@@ -815,11 +811,11 @@ export function P2PMarketplace({
 
       {/* TAB 2: MY ORDERS + ACTIVE ESCROW ROOM */}
       {subTab === 'orders' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-5 space-y-2.5">
-            <h2 className="text-sm font-bold text-white">Your Escrow Orders</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+          <div className="lg:col-span-5 space-y-2">
+            <h2 className="text-xs sm:text-sm font-bold text-white">Your Escrow Orders</h2>
             {myOrders.length === 0 ? (
-              <div className="rounded-2xl bg-[#0F1014] border border-slate-800 p-6 text-center text-xs text-slate-500">
+              <div className="rounded-xl bg-[#0F1014] border border-slate-800 p-4 text-center text-xs text-slate-500">
                 No P2P orders yet. Pick an offer in the Marketplace to trade safely with Escrow.
               </div>
             ) : (
@@ -1062,9 +1058,9 @@ export function P2PMarketplace({
 
       {/* TAB 3: POST & MANAGE MY ADS */}
       {subTab === 'my_ads' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-5 rounded-2xl bg-[#0F1014] border border-slate-800 p-5 space-y-3.5">
-            <h2 className="text-sm font-extrabold text-white">Post New P2P Advertisement</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+          <div className="lg:col-span-5 rounded-xl bg-[#0F1014] border border-slate-800 p-3 sm:p-4 space-y-2.5">
+            <h2 className="text-xs sm:text-sm font-extrabold text-white">Post New P2P Advertisement</h2>
             <div className="grid grid-cols-2 gap-2.5">
               <select
                 value={adForm.side}

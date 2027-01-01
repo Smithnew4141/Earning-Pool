@@ -181,50 +181,50 @@ export function UserLiveChatView({
   };
 
   return (
-    <div className={compact ? 'h-full flex flex-col' : 'space-y-4'}>
+    <div className={compact ? 'h-full flex flex-col' : 'space-y-2'}>
       {!compact && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onBackToProfile}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F1014] border border-[#2C2D33] text-xs font-semibold text-slate-200 hover:border-[#C5912C]/60 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0F1014] border border-[#2C2D33] text-xs font-semibold text-slate-200 hover:border-[#C5912C]/60 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Profile
           </button>
           {thread && (
             <span
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+              className={`px-2 py-0.5 rounded-lg text-[10px] font-mono border truncate max-w-[60%] ${
                 thread.status === 'OPEN'
                   ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
                   : 'bg-slate-900 text-slate-400 border-slate-700'
               }`}
             >
-              {thread.status === 'OPEN' ? 'Ticket Open' : 'Resolved'} · {TOPIC_LABELS[thread.topic]}
+              {thread.status === 'OPEN' ? 'Open' : 'Resolved'} · {TOPIC_LABELS[thread.topic]}
             </span>
           )}
         </div>
       )}
 
       <section
-        className={`bg-[#0F1014] border border-[#C5912C]/55 rounded-3xl overflow-hidden flex flex-col ${
-          compact ? 'h-full shadow-2xl' : 'min-h-[520px] max-h-[75vh]'
+        className={`bg-[#0F1014] border border-[#C5912C]/55 rounded-2xl overflow-hidden flex flex-col ${
+          compact ? 'h-full shadow-2xl' : 'h-[calc(100dvh-108px)] sm:h-[calc(100dvh-132px)] min-h-[320px]'
         }`}
       >
         <div
           className={`${
-            compact ? 'px-4 py-3' : 'px-5 py-4'
-          } border-b border-slate-800 bg-gradient-to-r from-[#0F3325] to-[#0F1014] flex flex-wrap items-center justify-between gap-2.5 shrink-0`}
+            compact ? 'px-3.5 py-2.5' : 'px-3.5 py-2.5 sm:px-4 sm:py-3'
+          } border-b border-slate-800 bg-gradient-to-r from-[#0F3325] to-[#0F1014] flex items-center justify-between gap-2 shrink-0`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`${compact ? 'w-9 h-9' : 'w-10 h-10'} rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0`}>
-              <MessageCircle className={`${compact ? 'w-4 h-4' : 'w-5 h-5'} text-emerald-400`} />
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <MessageCircle className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="min-w-0">
-              <h2 className={`${compact ? 'text-sm' : 'text-base'} font-extrabold text-[#FFF7DC] truncate`}>
+              <h2 className="text-sm font-extrabold text-[#FFF7DC] truncate leading-tight">
                 Customer Service
               </h2>
-              <p className="text-[11px] text-slate-300 truncate">
+              <p className="text-[10px] text-slate-300 truncate">
                 {thread
                   ? `${thread.status === 'OPEN' ? 'Open' : 'Resolved'} · ${TOPIC_LABELS[thread.topic]}`
                   : 'Live support chat'}
@@ -232,14 +232,12 @@ export function UserLiveChatView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <select
               aria-label="Support topic"
               value={topic}
               onChange={(e) => setTopic(e.target.value as SupportTopic)}
-              className={`${
-                compact ? 'min-h-[34px] px-2 text-[11px] max-w-[130px]' : 'min-h-[38px] px-3 text-xs'
-              } rounded-xl bg-[#07060A] border border-slate-700 font-semibold text-white outline-none focus:border-[#EAB308]`}
+              className="min-h-[32px] px-2 text-[11px] max-w-[132px] rounded-xl bg-[#07060A] border border-slate-700 font-semibold text-white outline-none focus:border-[#EAB308]"
             >
               {(Object.keys(TOPIC_LABELS) as SupportTopic[]).map((k) => (
                 <option key={k} value={k}>
@@ -261,30 +259,30 @@ export function UserLiveChatView({
         </div>
 
         {!uid || !profile ? (
-          <div className={`flex-1 flex flex-col items-center justify-center ${compact ? 'p-6' : 'p-8'} text-center space-y-4`}>
-            <ShieldCheck className="w-9 h-9 text-amber-400" />
+          <div className="flex-1 flex flex-col items-center justify-center p-5 text-center space-y-3">
+            <ShieldCheck className="w-8 h-8 text-amber-400" />
             <div className="space-y-1 max-w-sm">
-              <h3 className="text-base font-bold text-white">Sign in to start live chat</h3>
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <h3 className="text-sm sm:text-base font-bold text-white">Sign in to start live chat</h3>
+              <p className="text-xs text-slate-400 leading-snug">
                 Sign in with your account so our support team can securely help with username resets, password resets, or withdrawals.
               </p>
             </div>
             <button
               type="button"
               onClick={onRequireAuth}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-black cursor-pointer hover:brightness-105"
+              className="px-4 py-2 rounded-xl bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 text-xs font-black cursor-pointer hover:brightness-105"
             >
               Sign In to Chat
             </button>
           </div>
         ) : (
           <>
-            <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-[#090A0E]">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2 bg-[#090A0E]">
               {messages.length === 0 ? (
-                <div className="py-12 text-center space-y-2">
-                  <p className="text-sm font-semibold text-slate-200">How can we help you today?</p>
-                  <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Select a topic above (Username Reset, Password Reset, Withdrawal Support, or General Help) and send your message below. Our team replies right here in real time.
+                <div className="py-8 text-center space-y-1.5">
+                  <p className="text-xs sm:text-sm font-semibold text-slate-200">How can we help you today?</p>
+                  <p className="text-[11px] text-slate-400 max-w-md mx-auto">
+                    Select a topic above (Username Reset, Password Reset, Withdrawal Support, or General Help) and send your message below.
                   </p>
                 </div>
               ) : (
@@ -293,18 +291,18 @@ export function UserLiveChatView({
                   return (
                     <div key={m.messageId} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
                       <div
-                        className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 border text-xs leading-relaxed ${
+                        className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3 py-2 border text-xs leading-relaxed ${
                           isMine
                             ? 'bg-emerald-950/75 border-emerald-500/40 text-emerald-50 rounded-br-sm'
                             : 'bg-[#171923] border-[#C5912C]/45 text-slate-100 rounded-bl-sm'
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 mb-1">
-                          <span className="font-bold text-[11px] text-white">{m.senderName}</span>
-                          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-mono ${roleBadgeStyle(m.senderRole)}`}>
+                        <div className="flex items-center gap-1.5 mb-0.5">
+                          <span className="font-bold text-[10px] text-white">{m.senderName}</span>
+                          <span className={`px-1 py-0.5 rounded border text-[9px] font-mono ${roleBadgeStyle(m.senderRole)}`}>
                             {m.senderRole}
                           </span>
-                          <span className="text-[10px] text-slate-400 ml-auto font-mono">
+                          <span className="text-[9px] text-slate-400 ml-auto font-mono">
                             {formatChatTime(m.createdAt)}
                           </span>
                         </div>
@@ -322,7 +320,7 @@ export function UserLiveChatView({
                 e.preventDefault();
                 void handleSend();
               }}
-              className="p-3.5 border-t border-slate-800 bg-[#0F1014] flex items-center gap-2.5"
+              className="p-2.5 border-t border-slate-800 bg-[#0F1014] flex items-center gap-2 shrink-0"
             >
               <input
                 type="text"
@@ -330,12 +328,12 @@ export function UserLiveChatView({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder="Type your message to support..."
-                className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#07060A] border border-slate-700 text-sm text-white outline-none focus:border-[#EAB308]"
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#07060A] border border-slate-700 text-xs sm:text-sm text-white outline-none focus:border-[#EAB308]"
               />
               <button
                 type="submit"
                 disabled={sending || !draft.trim()}
-                className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50 flex items-center gap-1 shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{sending ? 'Sending...' : 'Send'}</span>

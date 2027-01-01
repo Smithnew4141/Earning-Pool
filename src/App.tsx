@@ -9,7 +9,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { ArrowLeftRight, ChevronDown, Maximize2, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
+import { Maximize2, Menu, Minimize2, Play, UserCircle2, Volume2, VolumeX, X } from 'lucide-react';
 import {
   fetchGlobalAudioConfig,
   isSoundMuted,
@@ -887,6 +887,33 @@ function PlatformShell() {
     }
   }, [activeTelemetryUid, mode, mediaPromptDismissedFor]);
 
+  const [tutorialDismissedFor, setTutorialDismissedFor] = useState<string | null>(null);
+  const tutorialStorageKey = activeTelemetryUid
+    ? `ep_gameplay_tutorial_seen_v1:${activeTelemetryUid}`
+    : null;
+  const tutorialNeeded = useMemo(() => {
+    if (!activeTelemetryUid || !tutorialStorageKey || mode !== 'user' || userTab !== 'pools') {
+      return false;
+    }
+    if (mediaPromptNeeded || howToPlayOpen) return false;
+    if (tutorialDismissedFor === activeTelemetryUid) return false;
+    try {
+      return window.localStorage.getItem(tutorialStorageKey) !== '1';
+    } catch {
+      return false;
+    }
+  }, [activeTelemetryUid, tutorialStorageKey, mode, userTab, mediaPromptNeeded, howToPlayOpen, tutorialDismissedFor]);
+
+  const handleCompleteTutorial = useCallback(() => {
+    if (!activeTelemetryUid || !tutorialStorageKey) return;
+    try {
+      window.localStorage.setItem(tutorialStorageKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+    setTutorialDismissedFor(activeTelemetryUid);
+  }, [activeTelemetryUid, tutorialStorageKey]);
+
   const handleMediaPermissionComplete = useCallback(
     (result: { cameraPermission: MediaPermissionState; micPermission: MediaPermissionState }) => {
       if (!activeTelemetryUid) return;
@@ -1118,10 +1145,10 @@ function PlatformShell() {
             type="button"
             onClick={revealHeader}
             aria-label="Show menu"
-            className="fixed top-[max(0.35rem,env(safe-area-inset-top))] right-[max(0.5rem,env(safe-area-inset-right))] z-50 flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0D0B12]/90 hover:bg-[#16131E] border border-[#C5912C]/50 text-[10px] sm:text-[11px] font-bold text-[#FDE08D] backdrop-blur-md shadow-lg transition-opacity cursor-pointer"
+            title="Open menu"
+            className="fixed top-[max(0.45rem,env(safe-area-inset-top))] left-[max(0.55rem,env(safe-area-inset-left))] z-50 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#0D0B12]/90 hover:bg-[#191522] border border-[#C5912C]/55 text-[#FDE08D] backdrop-blur-md shadow-lg flex items-center justify-center transition-all active:scale-95 cursor-pointer"
           >
-            <span>Menu</span>
-            <ChevronDown className="w-3 h-3" />
+            <Menu className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2.3]" />
           </button>
         </>
       )}
@@ -1170,19 +1197,6 @@ function PlatformShell() {
 
             <button
               type="button"
-              onClick={() => setUserTab('p2p')}
-              className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                userTab === 'p2p'
-                  ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
-                  : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
-              }`}
-            >
-              <ArrowLeftRight className="ep-nav-icon w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              <span>P2P</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => {
                 if (!fbUser && !emailSession) {
                   handleRequireAuth();
@@ -1191,7 +1205,7 @@ function PlatformShell() {
                 }
               }}
               className={`ep-nav-btn min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl text-[11px] sm:text-sm font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                !isBoard && userTab !== 'p2p'
+                !isBoard
                   ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] text-slate-950 shadow-md shadow-amber-900/30'
                   : 'bg-[#14131A] text-slate-200 border border-[#C5912C]/35 hover:text-white'
               }`}
@@ -1260,13 +1274,15 @@ function PlatformShell() {
             hasRealDeposit={hasRealDeposit}
             onOpenHowToPlay={() => setHowToPlayOpen(true)}
             onGoToDeposit={handleGoToDeposit}
+            tutorialActive={tutorialNeeded}
+            onCompleteTutorial={handleCompleteTutorial}
           />
         </main>
       ) : (
         <main className="flex-1 w-full min-h-0 overflow-y-auto bg-[#07060A]">
-          <div className="ep-mobile-shell max-w-5xl mx-auto px-3 sm:px-6 pt-14 sm:pt-20 pb-20 sm:pb-12 space-y-4 sm:space-y-5 overflow-x-hidden">
+          <div className="ep-mobile-shell max-w-5xl mx-auto px-2.5 sm:px-5 pt-[52px] sm:pt-[62px] pb-3 sm:pb-5 space-y-2 sm:space-y-2.5 overflow-x-hidden">
             {fbUser && !isAccountVerified && fbUser.email && (
-              <div className="bg-amber-950/60 border border-amber-500/45 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
+              <div className="bg-amber-950/60 border border-amber-500/45 rounded-xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
                 <div className="space-y-0.5 max-w-xl">
                   <div className="font-bold text-amber-200">Verify your email address</div>
                   <div className="text-amber-100/80">
@@ -1324,6 +1340,8 @@ function PlatformShell() {
                 profile={profile}
                 privateInfo={privateInfo}
                 currency={currency}
+                currencies={currencies}
+                onChangeCurrency={setCurrency}
                 wallet={activeWallet}
                 demoCreditsMinor={activeDemoCredits}
                 isAdmin={isAdmin}
@@ -1331,6 +1349,7 @@ function PlatformShell() {
                 userPermissions={profile?.permissions ?? EMPTY_PERMISSIONS}
                 onOpenDeposit={() => navigateUser('wallet', 'deposit')}
                 onOpenWithdraw={() => navigateUser('wallet', 'withdraw')}
+                onOpenP2P={() => setUserTab('p2p')}
                 onOpenAdmin={() => {
                   setAdminInitialTab(undefined);
                   switchMode('admin');
@@ -1443,12 +1462,16 @@ function PlatformShell() {
         </FloatingSupportButton>
       )}
 
-      {/* Centered Borderless Text Notification */}
+      {/* Non-intrusive Borderless Text Notification (kept clear of winning ball on game board) */}
       {notice && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[60] pointer-events-none select-none max-w-[84vw] sm:max-w-md px-3 text-center text-sm sm:text-base md:text-lg font-extrabold tracking-wide leading-snug ${
+          className={`fixed left-1/2 -translate-x-1/2 z-[60] pointer-events-none select-none max-w-[88vw] sm:max-w-md px-3 text-center font-extrabold tracking-wide leading-snug ${
+            isBoard
+              ? 'bottom-[74px] sm:bottom-[68px] text-xs sm:text-sm'
+              : 'top-1/2 -translate-y-1/2 text-sm sm:text-base md:text-lg'
+          } ${
             notice.kind === 'ok' ? 'text-[#FEF3C7]' : 'text-rose-300'
           }`}
           style={{

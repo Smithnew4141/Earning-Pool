@@ -2,6 +2,7 @@ import { auth } from './firebase';
 import type {
   AdminAuditLog,
   AdminLayoutConfig,
+  BoardCharacterConfig,
   BoardFeltTheme,
   BoardRailTheme,
   MerchantAccountStatus,
@@ -17,6 +18,16 @@ import type {
 
 const APPEARANCE_CACHE_KEY = 'ep_platform_appearance_v1';
 export const APPEARANCE_UPDATED_EVENT = 'ep-appearance-updated';
+
+export const DEFAULT_BOARD_CHARACTER_CONFIG: BoardCharacterConfig = {
+  enabled: true,
+  label: 'Pool Host',
+  images: [],
+  randomizeImage: false,
+  changeIntervalSec: 6,
+  animationStyle: 'float',
+  showCaption: true,
+};
 
 export const DEFAULT_APPEARANCE_CONFIG: PlatformAppearanceConfig = {
   feltTheme: 'emerald',
@@ -37,6 +48,7 @@ export const DEFAULT_APPEARANCE_CONFIG: PlatformAppearanceConfig = {
     moderatorCanSetEditorBonus: true,
     userCanReferUsers: true,
   },
+  boardCharacter: DEFAULT_BOARD_CHARACTER_CONFIG,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -107,6 +119,7 @@ export const DEFAULT_REFERRAL_RATES: ReferralTierRates = {
   moderatorToEditorPct: 2,
   editorToUserPct: 4,
   userToUserPct: 5,
+  shareRewardUsd: 20,
   updatedByRole: 'ADMIN',
   updatedAt: new Date(0).toISOString(),
 };
@@ -135,6 +148,11 @@ export function getCachedAppearance(): PlatformAppearanceConfig {
       roleToggles: {
         ...DEFAULT_APPEARANCE_CONFIG.roleToggles,
         ...(parsed.roleToggles || {}),
+      },
+      boardCharacter: {
+        ...DEFAULT_BOARD_CHARACTER_CONFIG,
+        ...(parsed.boardCharacter || {}),
+        images: Array.isArray(parsed.boardCharacter?.images) ? parsed.boardCharacter.images : [],
       },
     };
   } catch {
@@ -235,6 +253,11 @@ export async function fetchPlatformAppearance(): Promise<PlatformAppearanceConfi
         ...DEFAULT_APPEARANCE_CONFIG.roleToggles,
         ...(data.roleToggles || {}),
       },
+      boardCharacter: {
+        ...DEFAULT_BOARD_CHARACTER_CONFIG,
+        ...(data.boardCharacter || {}),
+        images: Array.isArray(data.boardCharacter?.images) ? data.boardCharacter.images : [],
+      },
     };
     cacheAndBroadcastAppearance(merged);
     return merged;
@@ -259,6 +282,41 @@ export async function savePlatformAppearance(
   const saved = await parseJsonOrThrow<PlatformAppearanceConfig>(res);
   cacheAndBroadcastAppearance(saved);
   return saved;
+}
+
+export async function uploadBoardCharacterImage(
+  file: File,
+  adminToken?: string | null
+): Promise<{ url: string; fileName: string }> {
+  const res = await fetchWithAdminAuth(
+    `/api/platform/character/upload?fileName=${encodeURIComponent(file.name)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+      },
+      body: file,
+    },
+    adminToken
+  );
+  return parseJsonOrThrow<{ url: string; fileName: string }>(res);
+}
+
+export async function deleteBoardCharacterImage(
+  fileUrlOrName: string,
+  adminToken?: string | null
+): Promise<void> {
+  const raw = fileUrlOrName.startsWith('/api/platform/character/files/')
+    ? fileUrlOrName.slice('/api/platform/character/files/'.length)
+    : fileUrlOrName;
+  const cleanName = raw.split('/').pop() || '';
+  if (!cleanName) return;
+  const res = await fetchWithAdminAuth(
+    `/api/platform/character/files/${encodeURIComponent(cleanName)}`,
+    { method: 'DELETE' },
+    adminToken
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
 }
 
 // ---------- Policies ----------
@@ -302,7 +360,7 @@ export async function fetchReferralRates(): Promise<ReferralTierRates> {
 }
 
 export async function saveReferralRates(
-  rates: Partial<Pick<ReferralTierRates, 'adminToModeratorPct' | 'moderatorToEditorPct' | 'editorToUserPct' | 'userToUserPct'>>,
+  rates: Partial<Pick<ReferralTierRates, 'adminToModeratorPct' | 'moderatorToEditorPct' | 'editorToUserPct' | 'userToUserPct' | 'shareRewardUsd'>>,
   token?: string | null
 ): Promise<ReferralTierRates> {
   const res = await fetchWithAdminAuth(

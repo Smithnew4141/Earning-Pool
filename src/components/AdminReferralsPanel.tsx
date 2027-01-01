@@ -94,11 +94,12 @@ export function AdminReferralsPanel({
           moderatorToEditorPct: Number(rates.moderatorToEditorPct),
           editorToUserPct: Number(rates.editorToUserPct),
           userToUserPct: Number(rates.userToUserPct),
+          ...(isAdmin ? { shareRewardUsd: Math.max(0, Number(rates.shareRewardUsd ?? 20)) } : {}),
         },
         adminSessionToken
       );
       setRates(saved);
-      onNotify('ok', 'MLM referral bonus rates updated.');
+      onNotify('ok', 'MLM referral bonus rates & share reward updated.');
       if (isAdmin) {
         const logs = await fetchReferralAuditLogs(adminSessionToken).catch(() => []);
         setAuditLogs(logs);
@@ -229,7 +230,7 @@ export function AdminReferralsPanel({
             {savingRates ? 'Saving...' : 'Save Bonus Rates'}
           </button>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {[
             { key: 'adminToModeratorPct' as const, label: 'Moderator → Admin (%)', desc: 'Set by Admin for Moderators' },
             { key: 'moderatorToEditorPct' as const, label: 'Editor → Moderator (%)', desc: 'Set by Moderator (or Admin)' },
@@ -250,6 +251,20 @@ export function AdminReferralsPanel({
               <span className="text-[10px] text-slate-500 block">{item.desc}</span>
             </label>
           ))}
+          <label className="bg-slate-950 border border-amber-500/40 rounded-xl p-3 space-y-1.5">
+            <span className="text-xs font-semibold text-amber-200 block">Share Reward ($)</span>
+            <input
+              type="number"
+              min={0}
+              max={10000}
+              step={1}
+              disabled={!isAdmin}
+              value={rates.shareRewardUsd ?? 20}
+              onChange={(e) => setRates((p) => ({ ...p, shareRewardUsd: Number(e.target.value) }))}
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 text-sm font-mono font-bold text-amber-300 disabled:opacity-50"
+            />
+            <span className="text-[10px] text-slate-500 block">Shown as &ldquo;Win $X by Share&rdquo; (Admin only)</span>
+          </label>
         </div>
       </section>
 

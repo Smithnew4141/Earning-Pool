@@ -1543,7 +1543,8 @@ export async function claimSettledRoomSeat(
 export async function settleLockedRoom(
   room: Room,
   callerUid: string,
-  lockedBallNumbers?: number[]
+  lockedBallNumbers?: number[],
+  seatBallNumbers?: number[]
 ): Promise<{
   draw: DrawRecord;
   autoRejoined: boolean;
@@ -1555,8 +1556,19 @@ export async function settleLockedRoom(
     throw new Error(`Room must be LOCKED_20S with ${POOL_SEATS}/${POOL_SEATS} seats to settle.`);
   }
 
+  const validSeatBalls =
+    Array.isArray(seatBallNumbers) &&
+    seatBallNumbers.length === room.seatUids.length &&
+    seatBallNumbers.every((n) => Number.isInteger(n) && n >= 1 && n <= 15)
+      ? seatBallNumbers
+      : undefined;
+
   const validLockedSet = Array.from(
-    new Set((lockedBallNumbers ?? []).filter((n) => Number.isInteger(n) && n >= 1 && n <= 15))
+    new Set(
+      (validSeatBalls ?? lockedBallNumbers ?? []).filter(
+        (n) => Number.isInteger(n) && n >= 1 && n <= 15
+      )
+    )
   ).sort((a, b) => a - b);
 
   // Ask backend CSPRNG reveal endpoint for deterministic verifiable winner
@@ -1569,6 +1581,7 @@ export async function settleLockedRoom(
       commitEnvelope: room.commitEnvelope,
       seatUids: room.seatUids,
       ...(validLockedSet.length > 0 ? { lockedBallNumbers: validLockedSet } : {}),
+      ...(validSeatBalls ? { seatBallNumbers: validSeatBalls } : {}),
     }),
   });
   if (!revealRes.ok) {

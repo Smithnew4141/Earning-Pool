@@ -1503,7 +1503,19 @@ async function createServer() {
       return;
     }
 
-    const rawLockedBalls: number[] = Array.isArray(req.body?.lockedBallNumbers)
+    const rawSeatBalls: number[] | null = Array.isArray(req.body?.seatBallNumbers)
+      ? req.body.seatBallNumbers.map((n: unknown) => Number(n))
+      : null;
+    const validSeatBalls =
+      rawSeatBalls &&
+      rawSeatBalls.length === seatUids.length &&
+      rawSeatBalls.every((n) => Number.isInteger(n) && n >= 1 && n <= 15)
+        ? rawSeatBalls
+        : null;
+
+    const rawLockedBalls: number[] = validSeatBalls
+      ? validSeatBalls
+      : Array.isArray(req.body?.lockedBallNumbers)
       ? req.body.lockedBallNumbers
           .map((n: unknown) => Number(n))
           .filter((n: number): n is number => Number.isInteger(n) && n >= 1 && n <= 15)
@@ -1515,12 +1527,21 @@ async function createServer() {
     );
     const proofDigest = hmacHex(serverSeed, `${roomId}:${cycle}:${clientSeedDigest}`);
     const slice = parseInt(proofDigest.slice(0, 8), 16);
-    const winnerIndex = slice % seatUids.length;
     const ballSlice = parseInt(proofDigest.slice(8, 16), 16);
     const winningBallNumber =
       lockedBallSet.length > 0
         ? lockedBallSet[ballSlice % lockedBallSet.length]
         : (ballSlice % 15) + 1;
+
+    const matchingSeatIndices = validSeatBalls
+      ? validSeatBalls
+          .map((ball, idx) => (ball === winningBallNumber ? idx : -1))
+          .filter((idx) => idx >= 0)
+      : [];
+    const winnerIndex =
+      matchingSeatIndices.length > 0
+        ? matchingSeatIndices[slice % matchingSeatIndices.length]
+        : slice % seatUids.length;
 
     res.json({
       roomId,
@@ -3757,7 +3778,69 @@ async function createServer() {
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
   }
 
-  // ---------------- CUSTOM THEMES, MARGINS & ROLE TOGGLES ----------------
+  // ---------------- CUSTOM THEMES, MARGINS, ROLE TOGGLES & BOARD CHARACTER ----------------
+  const CHARACTER_UPLOADS_DIR = path.resolve(PLATFORM_DATA_DIR, 'character-uploads');
+  const CHARACTER_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+  const CHARACTER_EXT_TO_MIME: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+  };
+  const CHARACTER_MIME_TO_EXT: Record<string, string> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+  };
+
+  function ensureCharacterUploadsDir(): void {
+    try {
+      fs.mkdirSync(CHARACTER_UPLOADS_DIR, { recursive: true });
+    } catch {
+      // ignore if read-only
+    }
+  }
+
+  function removeOwnedCharacterFile(fileUrl: string): boolean {
+    if (!fileUrl.startsWith('/api/platform/character/files/')) return false;
+    const base = path.basename(fileUrl.slice('/api/platform/character/files/'.length));
+    if (!/^[a-zA-Z0-9._-]+$/.test(base)) return false;
+    const target = path.resolve(CHARACTER_UPLOADS_DIR, base);
+    if (!target.startsWith(CHARACTER_UPLOADS_DIR + path.sep)) return false;
+    try {
+      if (fs.existsSync(target)) {
+        fs.unlinkSync(target);
+        return true;
+      }
+    } catch {
+      // ignore unlink errors
+    }
+    return false;
+  }
+
+  function isAllowedCharacterImageUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (!trimmed || trimmed.length > 500) return false;
+    if (trimmed.startsWith('/api/platform/character/files/')) {
+      const base = trimmed.slice('/api/platform/character/files/'.length);
+      return /^[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(base);
+    }
+    return /^https:\/\/[^\s]+$/i.test(trimmed);
+  }
+
+  const DEFAULT_BOARD_CHARACTER = {
+    enabled: true,
+    label: 'Pool Host',
+    images: [] as string[],
+    randomizeImage: false,
+    changeIntervalSec: 6,
+    animationStyle: 'float' as 'float' | 'bounce' | 'sway' | 'pulse' | 'spin' | 'none',
+    showCaption: true,
+  };
+
   const DEFAULT_APPEARANCE = {
     feltTheme: 'emerald' as 'emerald' | 'royal_blue' | 'crimson' | 'imperial_purple' | 'obsidian',
     railTheme: 'walnut_gold' as 'walnut_gold' | 'obsidian_gold' | 'rose_gold' | 'platinum',
@@ -3777,8 +3860,22 @@ async function createServer() {
       moderatorCanSetEditorBonus: true,
       userCanReferUsers: true,
     },
+    boardCharacter: DEFAULT_BOARD_CHARACTER,
     updatedAt: new Date().toISOString(),
   };
+
+  const boardCharacterSchema = z.object({
+    enabled: z.boolean().optional(),
+    label: z.string().max(40).optional(),
+    images: z
+      .array(z.string().refine(isAllowedCharacterImageUrl, 'Invalid character image URL.'))
+      .max(20)
+      .optional(),
+    randomizeImage: z.boolean().optional(),
+    changeIntervalSec: z.number().min(2).max(60).optional(),
+    animationStyle: z.enum(['float', 'bounce', 'sway', 'pulse', 'spin', 'none']).optional(),
+    showCaption: z.boolean().optional(),
+  });
 
   const appearancePatchSchema = z.object({
     feltTheme: z.enum(['emerald', 'royal_blue', 'crimson', 'imperial_purple', 'obsidian']).optional(),
@@ -3801,6 +3898,96 @@ async function createServer() {
         userCanReferUsers: z.boolean().optional(),
       })
       .optional(),
+    boardCharacter: boardCharacterSchema.optional(),
+  });
+
+  app.get('/api/platform/character/files/:fileName', (req, res) => {
+    const fileName = path.basename(String(req.params.fileName || ''));
+    const ext = path.extname(fileName).toLowerCase();
+    const mime = CHARACTER_EXT_TO_MIME[ext];
+    if (!/^[a-zA-Z0-9._-]+$/.test(fileName) || !mime) {
+      res.status(404).json({ error: 'Character image not found.' });
+      return;
+    }
+    const filePath = path.resolve(CHARACTER_UPLOADS_DIR, fileName);
+    if (!filePath.startsWith(CHARACTER_UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Character image not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(filePath);
+  });
+
+  app.post(
+    '/api/platform/character/upload',
+    express.raw({
+      type: ['image/*', 'application/octet-stream'],
+      limit: `${CHARACTER_IMAGE_MAX_BYTES}`,
+    }),
+    async (req, res) => {
+      const caller = await resolveAuthCaller(req);
+      if (!caller) {
+        res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+        return;
+      }
+      if (!callerHasPermission(caller, 'manage_themes')) {
+        res.status(403).json({ error: 'Admin authorization required to upload character images.' });
+        return;
+      }
+      const bodyBuf = req.body as Buffer;
+      if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length === 0) {
+        res.status(400).json({ error: 'Empty image file.' });
+        return;
+      }
+      if (bodyBuf.length > CHARACTER_IMAGE_MAX_BYTES) {
+        res.status(413).json({ error: 'Image file exceeds 6 MB limit.' });
+        return;
+      }
+      const rawName = String(req.query.fileName || 'character.png')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 100);
+      const headerMime = String(req.headers['content-type'] || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const origExt = path.extname(rawName).toLowerCase();
+      const ext = CHARACTER_EXT_TO_MIME[origExt] ? origExt : CHARACTER_MIME_TO_EXT[headerMime] || '';
+      if (!ext || !CHARACTER_EXT_TO_MIME[ext]) {
+        res.status(400).json({ error: 'Unsupported format. Upload PNG, JPG, WebP, or GIF.' });
+        return;
+      }
+      ensureCharacterUploadsDir();
+      const safeName = `char_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+      const destPath = path.resolve(CHARACTER_UPLOADS_DIR, safeName);
+      if (!destPath.startsWith(CHARACTER_UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid file path.' });
+        return;
+      }
+      try {
+        fs.writeFileSync(destPath, bodyBuf);
+        const publicUrl = `/api/platform/character/files/${safeName}`;
+        res.json({ url: publicUrl, fileName: rawName });
+      } catch {
+        res.status(500).json({ error: 'Failed to store uploaded character image.' });
+      }
+    }
+  );
+
+  app.delete('/api/platform/character/files/:fileName', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!callerHasPermission(caller, 'manage_themes')) {
+      res.status(403).json({ error: 'Admin authorization required to delete character images.' });
+      return;
+    }
+    const base = path.basename(String(req.params.fileName || ''));
+    const removed = removeOwnedCharacterFile(`/api/platform/character/files/${base}`);
+    res.json({ ok: true, removed });
   });
 
   app.get('/api/platform/appearance', (_req, res) => {
@@ -3809,6 +3996,13 @@ async function createServer() {
       ...DEFAULT_APPEARANCE,
       ...saved,
       roleToggles: { ...DEFAULT_APPEARANCE.roleToggles, ...(saved.roleToggles || {}) },
+      boardCharacter: {
+        ...DEFAULT_BOARD_CHARACTER,
+        ...(saved.boardCharacter || {}),
+        images: Array.isArray(saved.boardCharacter?.images)
+          ? saved.boardCharacter.images.filter((u: unknown): u is string => typeof u === 'string' && isAllowedCharacterImageUrl(u))
+          : [],
+      },
     });
   });
 
@@ -3824,10 +4018,27 @@ async function createServer() {
     }
     const parsed = appearancePatchSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid theme or margin values.' });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid theme or margin values.' });
       return;
     }
     const current = readJsonFile(APPEARANCE_FILE, DEFAULT_APPEARANCE);
+    const nextCharacter = parsed.data.boardCharacter
+      ? {
+          ...DEFAULT_BOARD_CHARACTER,
+          ...(current.boardCharacter || {}),
+          ...parsed.data.boardCharacter,
+          images:
+            parsed.data.boardCharacter.images !== undefined
+              ? parsed.data.boardCharacter.images
+              : Array.isArray(current.boardCharacter?.images)
+              ? current.boardCharacter.images
+              : [],
+        }
+      : {
+          ...DEFAULT_BOARD_CHARACTER,
+          ...(current.boardCharacter || {}),
+          images: Array.isArray(current.boardCharacter?.images) ? current.boardCharacter.images : [],
+        };
     const next = {
       ...DEFAULT_APPEARANCE,
       ...current,
@@ -3837,6 +4048,7 @@ async function createServer() {
         ...(current.roleToggles || {}),
         ...(parsed.data.roleToggles || {}),
       },
+      boardCharacter: nextCharacter,
       updatedAt: new Date().toISOString(),
     };
     writeJsonFile(APPEARANCE_FILE, next);
@@ -4028,6 +4240,7 @@ async function createServer() {
       moderatorToEditorPct: number;
       editorToUserPct: number;
       userToUserPct: number;
+      shareRewardUsd: number;
       updatedByRole: 'ADMIN' | 'MODERATOR' | 'EDITOR';
       updatedAt: string;
     };
@@ -4043,6 +4256,7 @@ async function createServer() {
         moderatorToEditorPct: 2,
         editorToUserPct: 4,
         userToUserPct: 5,
+        shareRewardUsd: 20,
         updatedByRole: 'ADMIN',
         updatedAt: now,
       },
@@ -4094,6 +4308,7 @@ async function createServer() {
     moderatorToEditorPct: z.number().min(0).max(50).optional(),
     editorToUserPct: z.number().min(0).max(50).optional(),
     userToUserPct: z.number().min(0).max(50).optional(),
+    shareRewardUsd: z.number().min(0).max(10000).optional(),
   });
 
   app.post('/api/referral/config', async (req, res) => {
@@ -4104,7 +4319,7 @@ async function createServer() {
     }
     const parsed = referralRatesSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Rates must be numbers between 0 and 50.' });
+      res.status(400).json({ error: 'Invalid referral configuration values.' });
       return;
     }
     const store = loadMlmStore();
@@ -4119,6 +4334,7 @@ async function createServer() {
       if (d.moderatorToEditorPct !== undefined) store.rates.moderatorToEditorPct = d.moderatorToEditorPct;
       if (d.editorToUserPct !== undefined) store.rates.editorToUserPct = d.editorToUserPct;
       if (d.userToUserPct !== undefined) store.rates.userToUserPct = d.userToUserPct;
+      if (d.shareRewardUsd !== undefined) store.rates.shareRewardUsd = Math.round(d.shareRewardUsd * 100) / 100;
       store.rates.updatedByRole = 'ADMIN';
     } else if (role === 'MODERATOR') {
       if (d.moderatorToEditorPct === undefined) {
@@ -4148,7 +4364,7 @@ async function createServer() {
       targetRole: role,
       directParentCode: '',
       fullChainCodes: [],
-      note: `Updated rates: Admin→Mod ${store.rates.adminToModeratorPct}%, Mod→Ed ${store.rates.moderatorToEditorPct}%, Ed→User ${store.rates.editorToUserPct}%, User→User ${store.rates.userToUserPct}%`,
+      note: `Updated rates: Admin→Mod ${store.rates.adminToModeratorPct}%, Mod→Ed ${store.rates.moderatorToEditorPct}%, Ed→User ${store.rates.editorToUserPct}%, User→User ${store.rates.userToUserPct}%, Share Reward $${store.rates.shareRewardUsd}`,
       createdAt: now,
     });
     writeJsonFile(REFERRAL_MLM_FILE, store);
