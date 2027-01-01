@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CreditCard, FileText, Save, Zap } from 'lucide-react';
+import { CreditCard, Download, ExternalLink, FileText, Save, Trash2, Zap } from 'lucide-react';
 import { adminSavePaymentMethodConfig } from '../lib/ledgerEngine';
-import { DEFAULT_POLICIES, fetchPlatformPolicies, savePlatformPolicies } from '../lib/platformApi';
+import {
+  DEFAULT_APK_CONFIG,
+  DEFAULT_POLICIES,
+  fetchApkConfig,
+  fetchPlatformPolicies,
+  saveApkConfig,
+  savePlatformPolicies,
+  type ApkDownloadConfig,
+} from '../lib/platformApi';
 import type { PaymentMethodConfig, PlatformPoliciesConfig } from '../types/platform';
 
 interface AdminPoliciesPanelProps {
@@ -22,6 +30,12 @@ export function AdminPoliciesPanel({
   const [policies, setPolicies] = useState<PlatformPoliciesConfig>(DEFAULT_POLICIES);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
+  // Android APK Download Link configuration
+  const [apkCfg, setApkCfg] = useState<ApkDownloadConfig>(DEFAULT_APK_CONFIG);
+  const [apkUrlInput, setApkUrlInput] = useState('');
+  const [apkVersionInput, setApkVersionInput] = useState('');
+  const [savingApk, setSavingApk] = useState(false);
+
   // Simplified 1-step payment method quick setup
   const [payForm, setPayForm] = useState({
     category: 'MOBILE_BANKING' as PaymentMethodConfig['category'],
@@ -40,10 +54,51 @@ export function AdminPoliciesPanel({
     void fetchPlatformPolicies().then((data) => {
       if (active) setPolicies(data);
     });
+    void fetchApkConfig().then((data) => {
+      if (!active) return;
+      setApkCfg(data);
+      setApkUrlInput(data.downloadUrl || '');
+      setApkVersionInput(data.versionLabel || '');
+    });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleSaveApkLink = async (overrideUrl?: string) => {
+    if (!canEditConfig && !isAdmin) {
+      onNotify('err', 'Configuration permission required to update the APK download link.');
+      return;
+    }
+    const nextUrl = (overrideUrl !== undefined ? overrideUrl : apkUrlInput).trim();
+    if (nextUrl && !/^https?:\/\/\S+$/i.test(nextUrl)) {
+      onNotify('err', 'Enter a valid https:// or http:// APK download link.');
+      return;
+    }
+    setSavingApk(true);
+    try {
+      const saved = await saveApkConfig(
+        {
+          downloadUrl: nextUrl,
+          versionLabel: apkVersionInput.trim(),
+        },
+        adminSessionToken
+      );
+      setApkCfg(saved);
+      setApkUrlInput(saved.downloadUrl || '');
+      setApkVersionInput(saved.versionLabel || '');
+      onNotify(
+        'ok',
+        nextUrl
+          ? 'Android APK download link saved and synced live to all users.'
+          : 'Custom APK link cleared. Reverted to server file/env fallback.'
+      );
+    } catch (e) {
+      onNotify('err', e instanceof Error ? e.message : 'Failed to save APK download link.');
+    } finally {
+      setSavingApk(false);
+    }
+  };
 
   const handleSavePolicies = async () => {
     if (!isAdmin) {
@@ -113,6 +168,95 @@ export function AdminPoliciesPanel({
 
   return (
     <div className="space-y-6 mt-6">
+      {/* Android APK Download Link Setup */}
+      <section className="bg-slate-900 border border-sky-700/50 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Download className="w-4 h-4 text-sky-400" />
+              Android APK Download Link
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Paste your GitHub Release or direct HTTPS APK link. Updates instantly for all web and mobile users.
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+              apkCfg.available
+                ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                : 'bg-amber-950/80 border-amber-500/50 text-amber-300'
+            }`}
+          >
+            {apkCfg.mode === 'admin_url'
+              ? 'Active · Admin Link'
+              : apkCfg.mode === 'env_url'
+              ? 'Active · Env Link'
+              : apkCfg.mode === 'file'
+              ? 'Active · Server File'
+              : 'Not Configured'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="md:col-span-3 space-y-1">
+            <label className="text-[11px] font-semibold text-slate-300">Direct APK Download URL</label>
+            <input
+              type="url"
+              placeholder="https://github.com/your-user/your-repo/releases/latest/download/EarningPool.apk"
+              value={apkUrlInput}
+              onChange={(e) => setApkUrlInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold text-slate-300">Version (optional)</label>
+            <input
+              type="text"
+              placeholder="e.g. v1.0.2"
+              value={apkVersionInput}
+              onChange={(e) => setApkVersionInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSaveApkLink()}
+            disabled={savingApk || (!isAdmin && !canEditConfig)}
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingApk ? 'Saving...' : 'Save APK Link'}
+          </button>
+
+          {apkCfg.downloadUrl && (
+            <button
+              type="button"
+              onClick={() => void handleSaveApkLink('')}
+              disabled={savingApk || (!isAdmin && !canEditConfig)}
+              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+              Clear Link
+            </button>
+          )}
+
+          {apkCfg.available && apkCfg.url && (
+            <a
+              href={apkCfg.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-2 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-500/40 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Test Link
+            </a>
+          )}
+        </div>
+      </section>
+
       {/* Simplified 1-Step Payment Method Integration */}
       <section className="bg-slate-900 border border-emerald-700/50 rounded-xl p-5 space-y-4">
         <div>

@@ -19,6 +19,7 @@ import type {
 const APPEARANCE_CACHE_KEY = 'ep_platform_appearance_v1';
 export const APPEARANCE_UPDATED_EVENT = 'ep-appearance-updated';
 export const POLICIES_UPDATED_EVENT = 'ep-policies-updated';
+export const APK_CONFIG_UPDATED_EVENT = 'ep-apk-config-updated';
 export const REFERRAL_RATES_UPDATED_EVENT = 'ep-referral-rates-updated';
 export const ADMIN_LAYOUT_UPDATED_EVENT = 'ep-admin-layout-updated';
 export const MERCHANTS_UPDATED_EVENT = 'ep-merchants-updated';
@@ -355,6 +356,61 @@ export async function savePlatformPolicies(
   const saved = await parseJsonOrThrow<PlatformPoliciesConfig>(res);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(POLICIES_UPDATED_EVENT, { detail: saved }));
+  }
+  return saved;
+}
+
+// ---------- Android APK Download Link Config ----------
+export interface ApkDownloadConfig {
+  available: boolean;
+  mode: 'admin_url' | 'env_url' | 'file' | 'none';
+  url: string;
+  downloadUrl: string;
+  versionLabel: string;
+  fileSizeBytes?: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_APK_CONFIG: ApkDownloadConfig = {
+  available: false,
+  mode: 'none',
+  url: '/download/EarningPool.apk',
+  downloadUrl: '',
+  versionLabel: '',
+};
+
+export async function fetchApkConfig(): Promise<ApkDownloadConfig> {
+  try {
+    const res = await fetch('/api/platform/apk-config', { cache: 'no-store' });
+    if (!res.ok) return DEFAULT_APK_CONFIG;
+    const data = (await res.json()) as Partial<ApkDownloadConfig>;
+    const merged: ApkDownloadConfig = { ...DEFAULT_APK_CONFIG, ...data };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(APK_CONFIG_UPDATED_EVENT, { detail: merged }));
+    }
+    return merged;
+  } catch {
+    return DEFAULT_APK_CONFIG;
+  }
+}
+
+export async function saveApkConfig(
+  payload: { downloadUrl: string; versionLabel?: string },
+  adminToken?: string | null
+): Promise<ApkDownloadConfig> {
+  const res = await fetchWithAdminAuth(
+    '/api/platform/apk-config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    adminToken
+  );
+  const saved = await parseJsonOrThrow<ApkDownloadConfig>(res);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(APK_CONFIG_UPDATED_EVENT, { detail: saved }));
   }
   return saved;
 }

@@ -66,13 +66,17 @@ import {
   unlockReferralBonusIfEligible,
 } from '../lib/ledgerEngine';
 import {
+  APK_CONFIG_UPDATED_EVENT,
+  DEFAULT_APK_CONFIG,
   DEFAULT_POLICIES,
   DEFAULT_REFERRAL_RATES,
+  fetchApkConfig,
   fetchPlatformPolicies,
   fetchReferralChain,
   fetchReferralRates,
   POLICIES_UPDATED_EVENT,
   REFERRAL_RATES_UPDATED_EVENT,
+  type ApkDownloadConfig,
 } from '../lib/platformApi';
 import {
   ALL_ADMIN_PERMISSIONS,
@@ -609,6 +613,11 @@ export function ProfileView({
   const referralUrl = getReferralWebUrl(activeReferralCode);
   const referralApkUrl = activeReferralCode ? getApkDownloadUrl(activeReferralCode) : '';
   const [apkBusy, setApkBusy] = useState(false);
+  const [apkConfig, setApkConfig] = useState<ApkDownloadConfig>(DEFAULT_APK_CONFIG);
+  const resolvedExternalApkUrl =
+    apkConfig.available && (apkConfig.mode === 'admin_url' || apkConfig.mode === 'env_url') && apkConfig.url
+      ? apkConfig.url
+      : '';
 
   const handleApkDownload = async (
     e: React.MouseEvent<HTMLAnchorElement>,
@@ -619,24 +628,37 @@ export function ProfileView({
     setApkBusy(true);
     try {
       const statusRes = await fetch('/api/apk/status', { cache: 'no-store' });
-      if (statusRes.ok) {
-        const status = (await statusRes.json()) as {
-          available?: boolean;
-          mode?: 'url' | 'file' | 'none';
-          url?: string;
-        };
-        if (!status.available) {
-          onNotify(
-            'err',
-            'Android APK is not uploaded on this server yet. Build it from GitHub Actions and upload EarningPool.apk to public/download/ or set APK_DOWNLOAD_URL.'
-          );
-          return;
-        }
+      if (!statusRes.ok) {
+        onNotify('err', 'Could not reach the server to check APK download status. Please try again.');
+        return;
       }
+      const status = (await statusRes.json()) as {
+        available?: boolean;
+        mode?: 'admin_url' | 'env_url' | 'file' | 'none';
+        url?: string;
+        versionLabel?: string;
+      };
+      if (!status.available) {
+        onNotify(
+          'err',
+          'Android APK download link is not configured yet. Admin can set it in Admin Panel → Config → Android APK Download Link (or upload public/download/EarningPool.apk).'
+        );
+        return;
+      }
+      const isExternal =
+        (status.mode === 'admin_url' || status.mode === 'env_url') &&
+        typeof status.url === 'string' &&
+        /^https?:\/\//i.test(status.url);
       const a = document.createElement('a');
-      a.href = targetUrl;
-      a.setAttribute('download', 'EarningPool.apk');
-      a.rel = 'noopener';
+      if (isExternal && status.url) {
+        a.href = status.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      } else {
+        a.href = targetUrl;
+        a.setAttribute('download', 'EarningPool.apk');
+        a.rel = 'noopener';
+      }
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -745,13 +767,15 @@ export function ProfileView({
     void Promise.all([
       fetchPlatformPolicies(),
       fetchReferralRates(),
+      fetchApkConfig(),
       hasIdentity
         ? fetchReferralChain(emailSessionToken || null, { defaultCode: profile?.referralCode }).catch(() => null)
         : Promise.resolve(null),
-    ]).then(([pol, rates, chain]) => {
+    ]).then(([pol, rates, apk, chain]) => {
       if (!active) return;
       setPolicies(pol);
       setRefRates(rates);
+      setApkConfig(apk);
       if (chain?.myNode?.parentCode) setDirectParentCode(chain.myNode.parentCode);
       if (chain?.myNode?.referralCode) setMlmReferralCode(chain.myNode.referralCode);
     });
@@ -763,12 +787,18 @@ export function ProfileView({
       const next = (e as CustomEvent<ReferralTierRates>).detail;
       if (next) setRefRates(next);
     };
+    const onApkUpdated = (e: Event) => {
+      const next = (e as CustomEvent<ApkDownloadConfig>).detail;
+      if (next) setApkConfig(next);
+    };
     window.addEventListener(POLICIES_UPDATED_EVENT, onPoliciesUpdated);
     window.addEventListener(REFERRAL_RATES_UPDATED_EVENT, onRatesUpdated);
+    window.addEventListener(APK_CONFIG_UPDATED_EVENT, onApkUpdated);
     return () => {
       active = false;
       window.removeEventListener(POLICIES_UPDATED_EVENT, onPoliciesUpdated);
       window.removeEventListener(REFERRAL_RATES_UPDATED_EVENT, onRatesUpdated);
+      window.removeEventListener(APK_CONFIG_UPDATED_EVENT, onApkUpdated);
     };
   }, [profile?.uid, profile?.referralCode, emailSessionUser?.uid, emailSessionToken]);
 
@@ -852,14 +882,26 @@ export function ProfileView({
         {/* Row 2: APK Download + Language Switcher (Side by Side) */}
         <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
           <a
-            href={apkDownloadUrl}
-            download="EarningPool.apk"
+            href={resolvedExternalApkUrl || apkDownloadUrl}
+            target={resolvedExternalApkUrl ? '_blank' : undefined}
+            rel={resolvedExternalApkUrl ? 'noopener noreferrer' : undefined}
+            download={resolvedExternalApkUrl ? undefined : 'EarningPool.apk'}
             onClick={(e) => void handleApkDownload(e, apkDownloadUrl)}
             className="min-h-[32px] sm:min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-950/75 hover:bg-emerald-900/80 border border-emerald-500/50 hover:border-emerald-400 text-[11px] font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow whitespace-nowrap"
-            title="Download Earning Pool Android APK"
+            title={
+              apkConfig.versionLabel
+                ? `Download Earning Pool Android APK (${apkConfig.versionLabel})`
+                : 'Download Earning Pool Android APK'
+            }
           >
             <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>{apkBusy ? 'Checking...' : 'Download APK'}</span>
+            <span className="truncate">
+              {apkBusy
+                ? 'Checking...'
+                : apkConfig.versionLabel
+                  ? `Download APK (${apkConfig.versionLabel})`
+                  : 'Download APK'}
+            </span>
           </a>
 
           <div className="min-w-0">
@@ -1081,11 +1123,17 @@ export function ProfileView({
           </div>
 
           <a
-            href={referralApkUrl || apkDownloadUrl}
-            download="EarningPool.apk"
+            href={resolvedExternalApkUrl || referralApkUrl || apkDownloadUrl}
+            target={resolvedExternalApkUrl ? '_blank' : undefined}
+            rel={resolvedExternalApkUrl ? 'noopener noreferrer' : undefined}
+            download={resolvedExternalApkUrl ? undefined : 'EarningPool.apk'}
             onClick={(e) => void handleApkDownload(e, referralApkUrl || apkDownloadUrl)}
             className="absolute right-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-950/85 hover:bg-emerald-900 border border-emerald-500/50 text-[10px] font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            title="Download Earning Pool APK"
+            title={
+              apkConfig.versionLabel
+                ? `Download Earning Pool APK (${apkConfig.versionLabel})`
+                : 'Download Earning Pool APK'
+            }
           >
             <Download className="w-3 h-3 text-emerald-400" />
             <span>APK</span>

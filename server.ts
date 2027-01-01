@@ -3846,6 +3846,7 @@ async function createServer() {
   const PLATFORM_DATA_DIR = path.resolve(__dirname, 'data');
   const APPEARANCE_FILE = path.join(PLATFORM_DATA_DIR, 'platform-appearance.json');
   const POLICIES_FILE = path.join(PLATFORM_DATA_DIR, 'policies.json');
+  const APK_CONFIG_FILE = path.join(PLATFORM_DATA_DIR, 'apk-config.json');
   const REFERRAL_MLM_FILE = path.join(PLATFORM_DATA_DIR, 'referral-mlm.json');
   const MERCHANTS_FILE = path.join(PLATFORM_DATA_DIR, 'merchants.json');
   const AUTH_ACCOUNTS_FILE = path.join(PLATFORM_DATA_DIR, 'auth-accounts.json');
@@ -3875,6 +3876,7 @@ async function createServer() {
     if (filePath === APPEARANCE_FILE) broadcastRealtimeEvent('appearance');
     else if (filePath === ADMIN_LAYOUT_FILE) broadcastRealtimeEvent('admin_layout');
     else if (filePath === POLICIES_FILE) broadcastRealtimeEvent('policies');
+    else if (filePath === APK_CONFIG_FILE) broadcastRealtimeEvent('config');
     else if (filePath === REFERRAL_MLM_FILE) broadcastRealtimeEvent('referrals');
     else if (filePath === MERCHANTS_FILE) broadcastRealtimeEvent('merchants');
   }
@@ -4306,6 +4308,153 @@ async function createServer() {
     };
     writeJsonFile(POLICIES_FILE, next);
     res.json(next);
+  });
+
+  // ---------------- ANDROID APK DOWNLOAD LINK CONFIG (ADMIN) ----------------
+  interface StoredApkConfig {
+    downloadUrl: string;
+    versionLabel: string;
+    updatedAt: string;
+    updatedBy: string;
+  }
+
+  const DEFAULT_APK_CONFIG: StoredApkConfig = {
+    downloadUrl: '',
+    versionLabel: '',
+    updatedAt: '',
+    updatedBy: 'SYSTEM',
+  };
+
+  function isValidApkHttpUrl(raw: string): boolean {
+    if (!raw) return true;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveActiveApkTarget(): {
+    available: boolean;
+    mode: 'admin_url' | 'env_url' | 'file' | 'none';
+    url: string;
+    fileSizeBytes?: number;
+    updatedAt?: string;
+    versionLabel: string;
+    downloadUrl: string;
+    updatedBy: string;
+  } {
+    const saved = readJsonFile<StoredApkConfig>(APK_CONFIG_FILE, DEFAULT_APK_CONFIG);
+    const adminUrl = String(saved.downloadUrl || '').trim();
+    const versionLabel = String(saved.versionLabel || '').trim();
+    if (adminUrl && isValidApkHttpUrl(adminUrl)) {
+      return {
+        available: true,
+        mode: 'admin_url',
+        url: adminUrl,
+        updatedAt: saved.updatedAt || undefined,
+        versionLabel,
+        downloadUrl: adminUrl,
+        updatedBy: saved.updatedBy || 'ADMIN',
+      };
+    }
+
+    const envUrl = String(process.env.APK_DOWNLOAD_URL || '').trim();
+    if (envUrl && isValidApkHttpUrl(envUrl)) {
+      return {
+        available: true,
+        mode: 'env_url',
+        url: envUrl,
+        updatedAt: saved.updatedAt || undefined,
+        versionLabel,
+        downloadUrl: '',
+        updatedBy: saved.updatedBy || 'SYSTEM',
+      };
+    }
+
+    const candidates = [
+      path.resolve(__dirname, 'public', 'download', 'EarningPool.apk'),
+      path.resolve(__dirname, 'dist', 'download', 'EarningPool.apk'),
+    ];
+    const apkPath = candidates.find((candidate) => fs.existsSync(candidate));
+    if (apkPath) {
+      try {
+        const stat = fs.statSync(apkPath);
+        if (stat.size > 0) {
+          return {
+            available: true,
+            mode: 'file',
+            url: '/download/EarningPool.apk',
+            fileSizeBytes: stat.size,
+            updatedAt: stat.mtime.toISOString(),
+            versionLabel,
+            downloadUrl: '',
+            updatedBy: saved.updatedBy || 'SYSTEM',
+          };
+        }
+      } catch {
+        // fall through to unavailable
+      }
+    }
+
+    return {
+      available: false,
+      mode: 'none',
+      url: '/download/EarningPool.apk',
+      updatedAt: saved.updatedAt || undefined,
+      versionLabel,
+      downloadUrl: '',
+      updatedBy: saved.updatedBy || 'SYSTEM',
+    };
+  }
+
+  const apkConfigPatchSchema = z.object({
+    downloadUrl: z.string().trim().max(1000).refine(isValidApkHttpUrl, {
+      message: 'APK download link must be a valid https:// or http:// URL.',
+    }),
+    versionLabel: z.string().trim().max(40).optional(),
+  });
+
+  app.get('/api/platform/apk-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(resolveActiveApkTarget());
+  });
+
+  app.post('/api/platform/apk-config', async (req, res) => {
+    const caller = await resolveAuthCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Admin session expired or missing. Please sign in again.' });
+      return;
+    }
+    if (!caller.isAdmin && !callerHasPermission(caller, 'manage_config')) {
+      res.status(403).json({ error: 'Admin authorization required to update the APK download link.' });
+      return;
+    }
+    const parsed = apkConfigPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid APK download URL.' });
+      return;
+    }
+    const cur = readJsonFile<StoredApkConfig>(APK_CONFIG_FILE, DEFAULT_APK_CONFIG);
+    const next: StoredApkConfig = {
+      downloadUrl: parsed.data.downloadUrl,
+      versionLabel: parsed.data.versionLabel !== undefined ? parsed.data.versionLabel : cur.versionLabel || '',
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email || caller.uid,
+    };
+    writeJsonFile(APK_CONFIG_FILE, next);
+    appendAdminActivityLog({
+      actorUid: caller.uid,
+      actorEmail: caller.email || caller.uid,
+      action: 'APK_CONFIG_UPDATED',
+      targetType: 'CONFIG',
+      targetId: 'apk-download',
+      summary: next.downloadUrl
+        ? `Updated Android APK download URL${next.versionLabel ? ` (${next.versionLabel})` : ''}.`
+        : 'Cleared custom Android APK download URL (reverted to server/env fallback).',
+    });
+    res.json(resolveActiveApkTarget());
   });
 
   // ---------------- HIERARCHICAL MLM REFERRAL CHAIN & AUDIT LOGS ----------------
@@ -5553,58 +5702,33 @@ async function createServer() {
     onAdminActivity: appendAdminActivityLog,
   });
 
+  // Report whether the Android APK file, admin URL, or external APK_DOWNLOAD_URL is currently available
+  app.get('/api/apk/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const info = resolveActiveApkTarget();
+    res.json({
+      available: info.available,
+      mode: info.mode,
+      url: info.url,
+      fileSizeBytes: info.fileSizeBytes,
+      versionLabel: info.versionLabel,
+      updatedAt: info.updatedAt,
+    });
+  });
+
   // Unknown API route handler
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Report whether the Android APK file or external APK_DOWNLOAD_URL is currently available
-  app.get('/api/apk/status', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const configuredUrl = String(process.env.APK_DOWNLOAD_URL || '').trim();
-    if (configuredUrl && /^https?:\/\//i.test(configuredUrl)) {
-      res.json({
-        available: true,
-        mode: 'url',
-        url: configuredUrl,
-      });
-      return;
-    }
-    const candidates = [
-      path.resolve(__dirname, 'public', 'download', 'EarningPool.apk'),
-      path.resolve(__dirname, 'dist', 'download', 'EarningPool.apk'),
-    ];
-    const apkPath = candidates.find((candidate) => fs.existsSync(candidate));
-    if (apkPath) {
-      try {
-        const stat = fs.statSync(apkPath);
-        res.json({
-          available: stat.size > 0,
-          mode: 'file',
-          url: '/download/EarningPool.apk',
-          fileSizeBytes: stat.size,
-          updatedAt: stat.mtime.toISOString(),
-        });
-        return;
-      } catch {
-        // fall through to unavailable
-      }
-    }
-    res.json({
-      available: false,
-      mode: 'none',
-      url: '/download/EarningPool.apk',
-    });
-  });
-
-  // Android APK download route (serves local public/download/EarningPool.apk or redirects to APK_DOWNLOAD_URL)
+  // Android APK download route (prefers Admin URL, then APK_DOWNLOAD_URL env, then local public/download/EarningPool.apk)
   app.get('/download/EarningPool.apk', (req, res) => {
     const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
     const cleanRef = rawRef.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
-    const configuredUrl = String(process.env.APK_DOWNLOAD_URL || '').trim();
-    if (configuredUrl && /^https?:\/\//i.test(configuredUrl)) {
+    const targetInfo = resolveActiveApkTarget();
+    if (targetInfo.mode === 'admin_url' || targetInfo.mode === 'env_url') {
       try {
-        const target = new URL(configuredUrl);
+        const target = new URL(targetInfo.url);
         if (cleanRef.length >= 3) {
           target.searchParams.set('ref', cleanRef);
         }
@@ -5653,7 +5777,7 @@ async function createServer() {
     <p>The APK installer file has not been uploaded to this server yet. You can play right away on the web app.</p>
     ${safeRefText ? `<div class="code">Referral Code: ${safeRefText}</div>` : ''}
     <div><a href="${webHref}">Open Earning Pool Web App</a></div>
-    <small>Admin: Upload EarningPool.apk to <code>public/download/EarningPool.apk</code> or set <code>APK_DOWNLOAD_URL</code>.</small>
+    <small>Admin: Set the APK link in <strong>Admin Panel → Config → Android APK Download Link</strong>, or upload <code>public/download/EarningPool.apk</code>.</small>
   </div>
 </body>
 </html>`);

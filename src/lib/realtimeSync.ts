@@ -8,6 +8,7 @@ import { fetchServerTimeOffsetMs } from './ledgerEngine';
 import {
   ADMIN_LAYOUT_UPDATED_EVENT,
   fetchAdminLayout,
+  fetchApkConfig,
   fetchPlatformAppearance,
   fetchPlatformPolicies,
   fetchReferralRates,
@@ -77,6 +78,7 @@ async function refreshTopic(topic: RealtimeTopic): Promise<void> {
           fetchPlatformAppearance(),
           fetchPlatformPolicies(),
           fetchReferralRates(),
+          fetchApkConfig(),
         ]);
         break;
     }
