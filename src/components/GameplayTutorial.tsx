@@ -35,7 +35,7 @@ export function GameplayCoachStrip({
 
   return (
     <div
-      className="ep-tut-bar fixed top-1/2 left-1/2 z-[65] w-[min(calc(100vw-2rem),430px)] pointer-events-none"
+      className="ep-tut-bar absolute top-1/2 left-1/2 z-[65] w-[min(calc(100%-2rem),430px)] pointer-events-none"
       role="status"
       aria-live="polite"
     >

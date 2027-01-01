@@ -1132,38 +1132,19 @@ export function PoolBoard({
         setUserBallRunning(false);
         setBallLockDeadlineMs(null);
 
-        // Check every seat whose locked ball matches the Robot's winning ball number
-        const matchingIdxs: number[] = [];
-        for (let i = 0; i < activeRoom.seatCount; i++) {
-          if (finalSeatBalls[i] === winningBallNumber) {
-            matchingIdxs.push(i);
-          }
-        }
+        // Use the server's authoritative cryptographic reveal winner (ledger credits 100% of winnerPayoutMinor to draw.winnerUid)
         const isMe = draw.winnerUid === uid;
-        const splitWinners =
-          matchingIdxs.length > 0
-            ? (() => {
-                const perShare = Math.floor(draw.winnerPayoutMinor / matchingIdxs.length);
-                const rem = draw.winnerPayoutMinor - perShare * matchingIdxs.length;
-                return matchingIdxs.map((idx, pos) => ({
-                  roomIdx: idx,
-                  uid: activeRoom.seatUids[idx],
-                  name: activeRoom.seatNames[idx] || `Player ${idx + 1}`,
-                  payoutMinor: perShare + (pos === 0 ? rem : 0),
-                  isMe: activeRoom.seatUids[idx] === uid,
-                }));
-              })()
-            : [
-                {
-                  roomIdx: winnerIdx,
-                  uid: draw.winnerUid,
-                  name: draw.winnerName,
-                  payoutMinor: draw.winnerPayoutMinor,
-                  isMe,
-                },
-              ];
+        const authoritativeWinner = [
+          {
+            roomIdx: winnerIdx,
+            uid: draw.winnerUid,
+            name: activeRoom.seatNames[winnerIdx] || draw.winnerName || `Player ${winnerIdx + 1}`,
+            payoutMinor: draw.winnerPayoutMinor,
+            isMe,
+          },
+        ];
 
-        setSpotlightSeat(splitWinners[0]?.roomIdx ?? winnerIdx);
+        setSpotlightSeat(winnerIdx);
         setIsSpinning(false);
         let nextPoolAfterSettle = effectivePoolBalanceRef.current;
         if (isMe && callerSeatSettled) {
@@ -1171,13 +1152,13 @@ export function PoolBoard({
           persistPoolBalance(nextPoolAfterSettle);
         }
         triggerPayoutSequence({
-          name: splitWinners.length > 1 ? `${splitWinners.length} Winners` : splitWinners[0].name,
-          payoutMinor: splitWinners[0].payoutMinor,
-          isMe: splitWinners.some((w) => w.isMe),
-          winnerUid: splitWinners[0].uid,
-          winnerRoomIdx: splitWinners[0].roomIdx,
+          name: authoritativeWinner[0].name,
+          payoutMinor: authoritativeWinner[0].payoutMinor,
+          isMe,
+          winnerUid: authoritativeWinner[0].uid,
+          winnerRoomIdx: authoritativeWinner[0].roomIdx,
           winningBallNumber,
-          winners: splitWinners,
+          winners: authoritativeWinner,
           boardFeeMinor: draw.houseRakeMinor,
         });
         if (autoRejoined && selectedSlab) {
@@ -1239,7 +1220,7 @@ export function PoolBoard({
                   uid: activeRoom.seatUids[idx],
                   name: activeRoom.seatNames[idx] || `Player ${idx + 1}`,
                   payoutMinor: perShare + (pos === 0 ? remainder : 0),
-                  isMe: activeRoom.seatUids[idx] === 'demo_you' || idx === userRoomSlotIdx && !uid,
+                  isMe: activeRoom.seatUids[idx] === myEffectiveUid,
                 }));
               })()
             : [];
@@ -1969,9 +1950,22 @@ export function PoolBoard({
         const current = activeRoomRef.current && usingDemoTableRef.current
           ? activeRoomRef.current
           : makeLocalSandboxRoom(selectedSlab, 3, 1);
-        const withMe = current.seatUids.includes(myEffectiveUid)
+        const withMe: Room = current.seatUids.includes(myEffectiveUid)
           ? current
-          : appendLocalRobotSeats(current, 0);
+          : current.seatCount < POOL_SEATS
+          ? {
+              ...current,
+              seatCount: current.seatUids.length + 1,
+              seatUids: [...current.seatUids, myEffectiveUid],
+              seatNames: [...current.seatNames, displayName || 'Player'],
+              seatBalancesMinor: [
+                ...(current.seatBalancesMinor && current.seatBalancesMinor.length === current.seatUids.length
+                  ? current.seatBalancesMinor
+                  : current.seatNames.map((n, i) => getBotMainWalletMinor(n, current.currency, i))),
+                effectiveBalanceMinor > 0 ? effectiveBalanceMinor : selectedSlab.stakeMinor * 10,
+              ],
+            }
+          : current;
         const filled = appendLocalRobotSeats(withMe, Math.max(0, POOL_SEATS - withMe.seatCount));
         const drawNow = Date.now();
         onUpdateDemoRoom(selectedSlab.slabId, {

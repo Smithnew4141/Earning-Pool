@@ -918,30 +918,96 @@ interface SpinnableLockBallProps {
   onLockNumber: () => void;
 }
 
-const BALL_POS_STORAGE_KEY = 'ep_spinnable_ball_pos_v3';
+const BALL_POS_STORAGE_KEY = 'ep_spinnable_ball_pos_v4';
 
-function computeSpinBallMetrics(): { ringSize: number; ballSize: number; padX: number; padTop: number; padBot: number } {
-  if (typeof window === 'undefined') {
-    return { ringSize: 108, ballSize: 80, padX: 58, padTop: 64, padBot: 86 };
-  }
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+function computeSpinBallMetrics(containerW: number, containerH: number): {
+  ringSize: number;
+  ballSize: number;
+  padX: number;
+  padTop: number;
+  padBot: number;
+} {
+  const w = Math.max(240, containerW || (typeof window !== 'undefined' ? window.innerWidth : 400));
+  const h = Math.max(240, containerH || (typeof window !== 'undefined' ? window.innerHeight : 760));
   // Compact proportion for short landscape phones / APKs
-  if (h <= 540) {
-    return { ringSize: 84, ballSize: 62, padX: 48, padTop: 54, padBot: 68 };
+  if (h <= 480) {
+    return { ringSize: 78, ballSize: 56, padX: 44, padTop: 46, padBot: 58 };
   }
-  // Balanced proportion for portrait phones
+  if (h <= 560) {
+    return { ringSize: 84, ballSize: 62, padX: 48, padTop: 50, padBot: 64 };
+  }
+  // Balanced proportion for portrait phones / small tablets
   if (w < 640) {
-    return { ringSize: 96, ballSize: 72, padX: 54, padTop: 62, padBot: 96 };
+    return { ringSize: 94, ballSize: 70, padX: 52, padTop: 58, padBot: 88 };
   }
   // Crisp desktop / tablet sizing
-  return { ringSize: 112, ballSize: 84, padX: 62, padTop: 72, padBot: 90 };
+  return { ringSize: 112, ballSize: 84, padX: 62, padTop: 68, padBot: 86 };
+}
+
+function clampBallPos(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  m: { padX: number; padTop: number; padBot: number }
+): { x: number; y: number } {
+  const minX = Math.min(m.padX, w * 0.5);
+  const maxX = Math.max(minX, w - m.padX);
+  const minY = Math.min(m.padTop, h * 0.5);
+  const maxY = Math.max(minY, h - m.padBot);
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, x))),
+    y: Math.round(Math.max(minY, Math.min(maxY, y))),
+  };
+}
+
+function readStoredBallRatio(): { xRatio: number; yRatio: number } | null {
+  try {
+    const raw = localStorage.getItem(BALL_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { xRatio?: number; yRatio?: number };
+    if (
+      typeof parsed.xRatio === 'number' &&
+      typeof parsed.yRatio === 'number' &&
+      Number.isFinite(parsed.xRatio) &&
+      Number.isFinite(parsed.yRatio)
+    ) {
+      return {
+        xRatio: Math.max(0.05, Math.min(0.95, parsed.xRatio)),
+        yRatio: Math.max(0.08, Math.min(0.92, parsed.yRatio)),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function getEffectiveContainerSize(el: HTMLElement | null): { w: number; h: number; rotated: boolean } {
+  const rotated = Boolean(el?.closest('.mobile-landscape-force'));
+  const parent = el?.offsetParent as HTMLElement | null;
+  if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
+    return { w: parent.clientWidth, h: parent.clientHeight, rotated };
+  }
+  const ww = typeof window !== 'undefined' ? window.innerWidth : 400;
+  const wh = typeof window !== 'undefined' ? window.innerHeight : 760;
+  return rotated ? { w: wh, h: ww, rotated } : { w: ww, h: wh, rotated };
+}
+
+function pointerDeltaToLocal(
+  dsx: number,
+  dsy: number,
+  rotated: boolean
+): { dlx: number; dly: number } {
+  // .mobile-landscape-force applies rotate(90deg) translateY(-100%) with top-left origin:
+  // screen (dx, dy) = (-localDy, localDx) => local (dlx, dly) = (dsy, -dsx)
+  return rotated ? { dlx: dsy, dly: -dsx } : { dlx: dsx, dly: dsy };
 }
 
 /**
  * Standalone, freely movable, spinnable realistic Pool Ball replacing the old horizontal swipe bar.
  * Users can spin the ball directly in any direction to set numbers 1–15, double-click/double-tap
- * to lock, and grab its subtle outer move ring or grip knob to drag it anywhere on screen.
+ * to lock, and grab its subtle outer move ring or grip knob to drag it anywhere inside the board.
  */
 export function SpinnableLockBall({
   visible,
@@ -952,35 +1018,29 @@ export function SpinnableLockBall({
   onSwipeNumber,
   onLockNumber,
 }: SpinnableLockBallProps) {
-  const [metrics, setMetrics] = useState(() => computeSpinBallMetrics());
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    const m = computeSpinBallMetrics();
-    const w = typeof window !== 'undefined' ? window.innerWidth : 400;
-    const h = typeof window !== 'undefined' ? window.innerHeight : 760;
-    try {
-      const raw = localStorage.getItem(BALL_POS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { x?: number; y?: number };
-        if (
-          typeof parsed.x === 'number' &&
-          typeof parsed.y === 'number' &&
-          Number.isFinite(parsed.x) &&
-          Number.isFinite(parsed.y)
-        ) {
-          return {
-            x: Math.max(m.padX, Math.min(w - m.padX, parsed.x)),
-            y: Math.max(m.padTop, Math.min(h - m.padBot, parsed.y)),
-          };
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return {
-      x: Math.round(Math.max(m.padX, w - m.padX - (w >= 1024 ? 22 : 10))),
-      y: Math.round(Math.max(m.padTop, h - (h <= 540 ? 92 : w < 640 ? 156 : 112))),
-    };
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const ratioRef = useRef<{ xRatio: number; yRatio: number } | null>(readStoredBallRatio());
+  const containerRef = useRef<{ w: number; h: number; rotated: boolean }>({
+    w: typeof window !== 'undefined' ? window.innerWidth : 400,
+    h: typeof window !== 'undefined' ? window.innerHeight : 760,
+    rotated: false,
   });
+
+  const [metrics, setMetrics] = useState(() =>
+    computeSpinBallMetrics(containerRef.current.w, containerRef.current.h)
+  );
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
+    const w = containerRef.current.w;
+    const h = containerRef.current.h;
+    const m = computeSpinBallMetrics(w, h);
+    const saved = ratioRef.current;
+    if (saved) {
+      return clampBallPos(saved.xRatio * w, saved.yRatio * h, w, h, m);
+    }
+    return clampBallPos(w - m.padX - (w >= 1024 ? 22 : 10), h - (h <= 560 ? 84 : 112), w, h, m);
+  });
+  const posRef = useRef(pos);
+  posRef.current = pos;
 
   const [spinDeg, setSpinDeg] = useState<number>(0);
   const [isSpinningTouch, setIsSpinningTouch] = useState(false);
@@ -999,28 +1059,53 @@ export function SpinnableLockBall({
 
   const moveRef = useRef<{
     active: boolean;
-    offsetX: number;
-    offsetY: number;
-  }>({ active: false, offsetX: 0, offsetY: 0 });
+    lastClientX: number;
+    lastClientY: number;
+    startPosX: number;
+    startPosY: number;
+  }>({ active: false, lastClientX: 0, lastClientY: 0, startPosX: 0, startPosY: 0 });
 
   const selectedNumRef = useRef(selectedNumber);
   selectedNumRef.current = selectedNumber;
   const onSwipeRef = useRef(onSwipeNumber);
   onSwipeRef.current = onSwipeNumber;
 
-  // Keep ball size & coordinates proportionally aligned across mobile rotation & desktop resize
+  // Keep ball size & coordinates proportionally aligned to its actual container (including forced-landscape mobile)
   useEffect(() => {
-    const syncViewport = () => {
-      const m = computeSpinBallMetrics();
+    if (!visible) return;
+    const syncContainer = () => {
+      const size = getEffectiveContainerSize(rootRef.current);
+      containerRef.current = size;
+      const m = computeSpinBallMetrics(size.w, size.h);
       setMetrics(m);
-      setPos((prev) => ({
-        x: Math.max(m.padX, Math.min(window.innerWidth - m.padX, prev.x)),
-        y: Math.max(m.padTop, Math.min(window.innerHeight - m.padBot, prev.y)),
-      }));
+      const saved = ratioRef.current;
+      const nextPos = saved
+        ? clampBallPos(saved.xRatio * size.w, saved.yRatio * size.h, size.w, size.h, m)
+        : clampBallPos(
+            size.w - m.padX - (size.w >= 1024 ? 22 : 10),
+            size.h - (size.h <= 560 ? Math.max(m.padBot + 16, Math.round(size.h * 0.24)) : 112),
+            size.w,
+            size.h,
+            m
+          );
+      posRef.current = nextPos;
+      setPos(nextPos);
     };
-    window.addEventListener('resize', syncViewport);
-    return () => window.removeEventListener('resize', syncViewport);
-  }, []);
+
+    syncContainer();
+    const rafId = requestAnimationFrame(syncContainer);
+    const parent = rootRef.current?.offsetParent as HTMLElement | null;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncContainer) : null;
+    if (ro && parent) ro.observe(parent);
+    window.addEventListener('resize', syncContainer);
+    window.addEventListener('orientationchange', syncContainer);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncContainer);
+      window.removeEventListener('orientationchange', syncContainer);
+    };
+  }, [visible]);
 
   // Subtle inertial coasting deceleration when user releases the spun pool ball
   useEffect(() => {
@@ -1080,10 +1165,11 @@ export function SpinnableLockBall({
   const handleSpinMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!spinRef.current.active || isLocked) return;
     e.stopPropagation();
-    const dx = e.clientX - spinRef.current.lastX;
-    const dy = e.clientY - spinRef.current.lastY;
+    const rawDx = e.clientX - spinRef.current.lastX;
+    const rawDy = e.clientY - spinRef.current.lastY;
     spinRef.current.lastX = e.clientX;
     spinRef.current.lastY = e.clientY;
+    const { dlx: dx, dly: dy } = pointerDeltaToLocal(rawDx, rawDy, containerRef.current.rotated);
     spinRef.current.totalDragDist += Math.hypot(dx, dy);
 
     // Combine horizontal & vertical motion so spinning feels effortless from any angle
@@ -1126,30 +1212,51 @@ export function SpinnableLockBall({
     }
   };
 
-  // --- Move gesture anywhere on screen via the subtle outer ring or corner Move grip ---
+  // --- Move gesture anywhere inside the board via the subtle outer ring or corner Move grip ---
   const handleMoveDown = (e: React.PointerEvent<HTMLDivElement | HTMLButtonElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
+    const size = getEffectiveContainerSize(rootRef.current);
+    containerRef.current = size;
     moveRef.current.active = true;
-    moveRef.current.offsetX = e.clientX - pos.x;
-    moveRef.current.offsetY = e.clientY - pos.y;
+    moveRef.current.lastClientX = e.clientX;
+    moveRef.current.lastClientY = e.clientY;
+    moveRef.current.startPosX = posRef.current.x;
+    moveRef.current.startPosY = posRef.current.y;
     setIsMovingBall(true);
   };
 
   const handleMoveDrag = (e: React.PointerEvent<HTMLDivElement | HTMLButtonElement>) => {
     if (!moveRef.current.active) return;
     e.stopPropagation();
-    const nx = Math.max(metrics.padX, Math.min(window.innerWidth - metrics.padX, e.clientX - moveRef.current.offsetX));
-    const ny = Math.max(metrics.padTop, Math.min(window.innerHeight - metrics.padBot, e.clientY - moveRef.current.offsetY));
-    setPos({ x: nx, y: ny });
+    const rawDx = e.clientX - moveRef.current.lastClientX;
+    const rawDy = e.clientY - moveRef.current.lastClientY;
+    const { dlx, dly } = pointerDeltaToLocal(rawDx, rawDy, containerRef.current.rotated);
+    const { w, h } = containerRef.current;
+    const next = clampBallPos(
+      moveRef.current.startPosX + dlx,
+      moveRef.current.startPosY + dly,
+      w,
+      h,
+      metrics
+    );
+    posRef.current = next;
+    ratioRef.current = { xRatio: next.x / Math.max(1, w), yRatio: next.y / Math.max(1, h) };
+    setPos(next);
   };
 
   const handleMoveUp = (e: React.PointerEvent<HTMLDivElement | HTMLButtonElement>) => {
     if (moveRef.current.active) {
       moveRef.current.active = false;
       setIsMovingBall(false);
+      const { w, h } = containerRef.current;
+      const ratio = {
+        xRatio: posRef.current.x / Math.max(1, w),
+        yRatio: posRef.current.y / Math.max(1, h),
+      };
+      ratioRef.current = ratio;
       try {
-        localStorage.setItem(BALL_POS_STORAGE_KEY, JSON.stringify(pos));
+        localStorage.setItem(BALL_POS_STORAGE_KEY, JSON.stringify(ratio));
       } catch {
         // ignore storage errors
       }
@@ -1187,7 +1294,8 @@ export function SpinnableLockBall({
 
   return (
     <div
-      className="fixed z-45 select-none touch-none"
+      ref={rootRef}
+      className="absolute z-45 select-none touch-none"
       style={{
         left: `${pos.x}px`,
         top: `${pos.y}px`,

@@ -154,9 +154,9 @@ export async function syncUserAccountAndTelemetry(
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
       let referredByUid: string | undefined;
-      if (referralCodeInput && referralCodeInput.trim().length >= 4) {
-        const cleanCode = referralCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (cleanCode && cleanCode !== generateReferralCode(firebaseUser.uid)) {
+      if (referralCodeInput && referralCodeInput.trim().length >= 3) {
+        const cleanCode = referralCodeInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (cleanCode.length >= 3 && cleanCode !== generateReferralCode(firebaseUser.uid)) {
           referredByUid = `refcode_${cleanCode}`;
         }
       }
@@ -667,7 +667,10 @@ export async function creditFirstDepositReferralBonus(params: {
         }
       }
       if (!referrerUid) {
-        const codeCandidate = (refCodeUsed || params.fallbackRefCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const codeCandidate = (refCodeUsed || params.fallbackRefCode || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, '');
         if (codeCandidate.length >= 3) {
           const matchQ = await getDocs(
             query(collection(db, 'users'), where('referralCode', '==', codeCandidate), limit(1))
@@ -675,6 +678,17 @@ export async function creditFirstDepositReferralBonus(params: {
           if (!matchQ.empty) {
             referrerUid = matchQ.docs[0].id;
             refCodeUsed = codeCandidate;
+          } else {
+            const stripped = codeCandidate.replace(/[^A-Z0-9]/g, '');
+            if (stripped.length >= 3 && stripped !== codeCandidate) {
+              const matchStripped = await getDocs(
+                query(collection(db, 'users'), where('referralCode', '==', stripped), limit(1))
+              );
+              if (!matchStripped.empty) {
+                referrerUid = matchStripped.docs[0].id;
+                refCodeUsed = stripped;
+              }
+            }
           }
         }
       }
@@ -694,7 +708,7 @@ export async function creditFirstDepositReferralBonus(params: {
       bonusBps = Math.round(params.bonusBpsFallback);
     } else {
       try {
-        const flagsSnap = await getDoc(doc(db, 'systemConfig', 'flags'));
+        const flagsSnap = await getDoc(doc(db, 'systemFlags', 'global'));
         const flagsBps = flagsSnap.exists() ? (flagsSnap.data() as SystemFlags).referralBonusBps : undefined;
         bonusBps = typeof flagsBps === 'number' && flagsBps > 0 ? Math.round(flagsBps) : 500;
       } catch {
@@ -860,6 +874,20 @@ export async function adminSyncMissingReferralBonuses(params?: {
     // ignore if collection empty or inaccessible
   }
 
+  const fallbackRefCodeByUid = new Map<string, string>();
+  try {
+    const sessSnap = await getDocs(query(collection(db, 'sessions'), limit(500)));
+    sessSnap.docs.forEach((d) => {
+      const s = d.data() as UserSessionTelemetry;
+      const code = (s.referredByCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (s.uid && code.length >= 3 && !fallbackRefCodeByUid.has(s.uid)) {
+        fallbackRefCodeByUid.set(s.uid, code);
+      }
+    });
+  } catch {
+    // ignore if sessions collection empty or inaccessible
+  }
+
   let creditedCount = 0;
   let skippedCount = 0;
   const checked = byUser.size;
@@ -873,6 +901,7 @@ export async function adminSyncMissingReferralBonuses(params?: {
         sourceRefId: cand.sourceRefId,
         sourceType: cand.sourceType,
         bonusBpsFallback: params?.bonusBpsFallback,
+        fallbackRefCode: fallbackRefCodeByUid.get(cand.uid),
         preloadedInfo: payoutMap[cand.uid] || null,
         adminToken: token,
       });
@@ -2255,6 +2284,8 @@ export async function adminSyncBackendAccountsToFirestore(
     displayName: string;
     role: 'USER' | 'EDITOR' | 'MODERATOR' | 'ADMIN';
     referralCode: string;
+    referredByUid?: string;
+    referredByCode?: string;
     createdAt: string;
     updatedAt: string;
   }>,
@@ -2276,9 +2307,19 @@ export async function adminSyncBackendAccountsToFirestore(
   for (const acct of missing) {
     const cleanRef = (acct.referralCode || '')
       .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
+      .replace(/[^A-Z0-9_-]/g, '')
       .slice(0, 24);
     const referralCode = cleanRef.length >= 3 ? cleanRef : generateReferralCode(acct.uid);
+    const cleanParentCode = (acct.referredByCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+    const resolvedReferredByUid = acct.referredByUid
+      ? acct.referredByUid.trim().slice(0, 140)
+      : cleanParentCode.length >= 3 && cleanParentCode !== referralCode
+      ? `refcode_${cleanParentCode}`
+      : undefined;
     const displayName = (acct.displayName || acct.email.split('@')[0] || 'Player').trim().slice(0, 80);
     const safeRole: UserProfile['role'] =
       canWritePrivate && (acct.role === 'EDITOR' || acct.role === 'MODERATOR' || acct.role === 'ADMIN')
@@ -2290,6 +2331,7 @@ export async function adminSyncBackendAccountsToFirestore(
       displayName,
       photoURL: '',
       referralCode,
+      ...(resolvedReferredByUid ? { referredByUid: resolvedReferredByUid } : {}),
       defaultCurrency: 'USD',
       role: safeRole,
       status: 'ACTIVE',
@@ -3908,6 +3950,22 @@ export async function adminCreateSimulatedDeposit(params: {
       tx.set(doc(db, 'adminAuditLogs', logId), adminLog);
     });
 
+    if (params.autoApprove) {
+      try {
+        const adminToken = await actor.getIdToken().catch(() => null);
+        await creditFirstDepositReferralBonus({
+          depositorUid: params.userId,
+          currency: params.ledgerCurrency,
+          depositAmountMinor: params.expectedCreditMinor,
+          sourceRefId: orderId,
+          sourceType: 'DEPOSIT_REQUEST',
+          adminToken,
+        });
+      } catch {
+        // Non-fatal: admin can re-run Sync Ref Rewards if lookup fails transiently
+      }
+    }
+
     return {
       orderId,
       trxId: normalizedTrx,
@@ -4062,6 +4120,19 @@ export async function settleBlockchainVerifiedDeposit(params: {
       tx.set(doc(db, 'deposits', depositId), depositOut);
       tx.set(doc(db, 'ledgerEntries', ledger.entryId), ledger);
     });
+
+    try {
+      await creditFirstDepositReferralBonus({
+        depositorUid: params.uid,
+        currency: params.ledgerCurrency,
+        depositAmountMinor: creditedMinor,
+        sourceRefId: depositId,
+        sourceType: 'DEPOSIT',
+        adminToken: params.idToken ?? null,
+      });
+    } catch {
+      // Non-fatal: regular users cannot update another user's wallet; admin backfill credits locked rewards
+    }
 
     return { deposit: depositOut, creditedMinor, balanceAfterMinor };
   } catch (err) {

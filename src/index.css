@@ -152,10 +152,10 @@
 /* Default proportional oval board framing across all screen ratios */
 .ep-board-stage {
   flex: 0 1 auto;
-  width: min(96vw, calc((100dvh - 150px) * 1.88));
+  width: min(94vw, calc((100dvh - 156px) * 1.88));
   height: auto;
   aspect-ratio: 1.88 / 1;
-  max-height: calc(100dvh - 150px);
+  max-height: calc(100dvh - 156px);
   margin: auto;
 }
 
@@ -163,42 +163,42 @@
 @media (min-width: 640px) and (max-width: 1023px) and (min-height: 541px) {
   .ep-board-root {
     justify-content: center !important;
-    gap: 0.6rem !important;
-    padding-top: max(0.6rem, env(safe-area-inset-top)) !important;
-    padding-bottom: max(1rem, env(safe-area-inset-bottom)) !important;
+    gap: 0.5rem !important;
+    padding-top: max(1.1rem, env(safe-area-inset-top)) !important;
+    padding-bottom: max(0.9rem, env(safe-area-inset-bottom)) !important;
   }
   .ep-board-stage {
     flex: 0 1 auto !important;
-    width: min(95vw, calc((100dvh - 175px) * 1.88)) !important;
+    width: min(94vw, calc((100dvh - 180px) * 1.88)) !important;
     height: auto !important;
     aspect-ratio: 1.88 / 1 !important;
-    max-height: calc(100dvh - 175px) !important;
+    max-height: calc(100dvh - 180px) !important;
     margin: auto !important;
   }
 }
 
-/* Desktop web: larger oval board, single-row larger dock buttons positioned closer under the board */
+/* Desktop web: balanced oval board with safe headroom for the host portrait & single-row dock */
 @media (min-width: 1024px) and (min-height: 541px) {
   .ep-board-root {
     justify-content: center !important;
-    gap: 0.5rem !important;
-    padding-top: 0.75rem !important;
-    padding-bottom: 1.5rem !important;
+    gap: 0.55rem !important;
+    padding-top: 1.25rem !important;
+    padding-bottom: 1.15rem !important;
   }
   .ep-board-stage {
     flex: 0 1 auto !important;
-    width: min(94vw, calc((100dvh - 165px) * 1.98), 1440px) !important;
+    width: min(92vw, calc((100dvh - 185px) * 1.95), 1400px) !important;
     height: auto !important;
-    aspect-ratio: 1.98 / 1 !important;
-    max-width: 1440px !important;
-    max-height: calc(100dvh - 165px) !important;
+    aspect-ratio: 1.95 / 1 !important;
+    max-width: 1400px !important;
+    max-height: calc(100dvh - 185px) !important;
     margin-top: 0 !important;
     margin-bottom: 0 !important;
   }
   .ep-dock-wrap {
-    margin-top: -0.35rem !important;
+    margin-top: 0 !important;
     padding-top: 0 !important;
-    padding-bottom: 0.35rem !important;
+    padding-bottom: 0.25rem !important;
   }
   .ep-dock-rows {
     flex-direction: row !important;
@@ -209,9 +209,9 @@
     gap: 0.65rem !important;
   }
   .ep-dock-btn {
-    min-height: 44px !important;
-    padding: 0.45rem 1.35rem !important;
-    font-size: 0.9rem !important;
+    min-height: 42px !important;
+    padding: 0.42rem 1.28rem !important;
+    font-size: 0.88rem !important;
     gap: 0.42rem !important;
   }
   .ep-dock-btn svg {
@@ -220,20 +220,44 @@
   }
 }
 
+/* Compact laptop height (e.g. 1280x720, 1366x768) — extra headroom so Host never touches top edge */
+@media (min-width: 1024px) and (min-height: 541px) and (max-height: 760px) {
+  .ep-board-stage {
+    width: min(92vw, calc((100dvh - 170px) * 1.95), 1240px) !important;
+    max-height: calc(100dvh - 170px) !important;
+  }
+  .ep-host-wrap {
+    width: 66px !important;
+    height: 70px !important;
+  }
+  .ep-dock-btn {
+    min-height: 38px !important;
+    padding: 0.34rem 1.05rem !important;
+    font-size: 0.8rem !important;
+  }
+}
+
 @media (max-height: 540px) and (orientation: landscape) {
   .ep-board-root {
     justify-content: center !important;
-    gap: 0.25rem !important;
-    padding-top: max(0.25rem, env(safe-area-inset-top)) !important;
-    padding-bottom: max(0.3rem, env(safe-area-inset-bottom)) !important;
+    gap: 0.22rem !important;
+    padding-top: max(0.45rem, env(safe-area-inset-top)) !important;
+    padding-bottom: max(0.32rem, env(safe-area-inset-bottom)) !important;
   }
   .ep-board-stage {
     flex: 0 1 auto !important;
-    width: min(calc(100dvw - 24px), calc((100dvh - 76px) * 1.95)) !important;
-    max-height: calc(100dvh - 76px) !important;
+    width: min(calc(100dvw - 36px), calc((100dvh - 96px) * 1.95)) !important;
+    max-height: calc(100dvh - 96px) !important;
     height: auto !important;
     aspect-ratio: 1.95 / 1 !important;
     margin: auto !important;
+  }
+  .ep-host-anchor {
+    bottom: 79.5% !important;
+  }
+  .ep-host-wrap {
+    width: 46px !important;
+    height: 48px !important;
   }
   .ep-dock-rows {
     flex-direction: row !important;
@@ -241,52 +265,59 @@
     gap: 0.34rem !important;
   }
   .ep-dock-btn {
-    min-height: 30px !important;
-    padding: 0.2rem 0.65rem !important;
-    font-size: 0.66rem !important;
+    min-height: 29px !important;
+    padding: 0.18rem 0.62rem !important;
+    font-size: 0.65rem !important;
   }
   .ep-rail-outer {
-    padding: 8px !important;
+    padding: 7px !important;
   }
   .ep-rail-inner {
     padding: 3px !important;
   }
   .ep-seat-btn {
-    width: 78px !important;
+    width: 76px !important;
   }
   .ep-seat-avatar {
-    width: 34px !important;
-    height: 34px !important;
+    width: 32px !important;
+    height: 32px !important;
   }
   .ep-pot-badge {
-    padding: 0.14rem 0.72rem !important;
+    padding: 0.12rem 0.68rem !important;
   }
   .ep-pot-text {
-    font-size: 0.7rem !important;
+    font-size: 0.68rem !important;
   }
   .ep-timer-ring {
-    width: 64px !important;
-    height: 64px !important;
+    width: 60px !important;
+    height: 60px !important;
   }
   .ep-timer-num {
-    font-size: 1.28rem !important;
+    font-size: 1.22rem !important;
   }
 }
 
 .mobile-landscape-force .ep-board-root {
   justify-content: center !important;
-  gap: 0.25rem !important;
-  padding-top: max(0.25rem, env(safe-area-inset-right)) !important;
-  padding-bottom: max(0.3rem, env(safe-area-inset-left)) !important;
+  gap: 0.22rem !important;
+  padding-top: max(0.45rem, env(safe-area-inset-right)) !important;
+  padding-bottom: max(0.32rem, env(safe-area-inset-left)) !important;
 }
 /* Inside .mobile-landscape-force (rotated 90deg), 100dvh is horizontal width and 100dvw is vertical height */
 .mobile-landscape-force .ep-board-stage {
   flex: 0 1 auto !important;
-  width: min(calc(100dvh - 28px), calc((100dvw - 76px) * 1.95)) !important;
-  max-height: calc(100dvw - 76px) !important;
+  width: min(calc(100dvh - 36px), calc((100dvw - 96px) * 1.95)) !important;
+  max-height: calc(100dvw - 96px) !important;
   height: auto !important;
   aspect-ratio: 1.95 / 1 !important;
   margin: auto !important;
+}
+.mobile-landscape-force .ep-host-anchor {
+  bottom: 79.5% !important;
+}
+.mobile-landscape-force .ep-host-wrap {
+  width: 46px !important;
+  height: 48px !important;
 }
 .mobile-landscape-force .ep-dock-rows {
   flex-direction: row !important;
@@ -294,35 +325,35 @@
   gap: 0.34rem !important;
 }
 .mobile-landscape-force .ep-dock-btn {
-  min-height: 30px !important;
-  padding: 0.2rem 0.65rem !important;
-  font-size: 0.66rem !important;
+  min-height: 29px !important;
+  padding: 0.18rem 0.62rem !important;
+  font-size: 0.65rem !important;
 }
 .mobile-landscape-force .ep-rail-outer {
-  padding: 8px !important;
+  padding: 7px !important;
 }
 .mobile-landscape-force .ep-rail-inner {
   padding: 3px !important;
 }
 .mobile-landscape-force .ep-seat-btn {
-  width: 78px !important;
+  width: 76px !important;
 }
 .mobile-landscape-force .ep-seat-avatar {
-  width: 34px !important;
-  height: 34px !important;
+  width: 32px !important;
+  height: 32px !important;
 }
 .mobile-landscape-force .ep-pot-badge {
-  padding: 0.14rem 0.72rem !important;
+  padding: 0.12rem 0.68rem !important;
 }
 .mobile-landscape-force .ep-pot-text {
-  font-size: 0.7rem !important;
+  font-size: 0.68rem !important;
 }
 .mobile-landscape-force .ep-timer-ring {
-  width: 64px !important;
-  height: 64px !important;
+  width: 60px !important;
+  height: 60px !important;
 }
 .mobile-landscape-force .ep-timer-num {
-  font-size: 1.28rem !important;
+  font-size: 1.22rem !important;
 }
 
 /* Luxury casino graphics textures & 3D lighting helpers (GPU-friendly, zero external requests) */

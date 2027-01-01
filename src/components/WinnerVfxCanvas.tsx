@@ -242,24 +242,32 @@ export function WinnerVfxExplosionOverlay({
   ballNumber,
   showCelebrationGirls = true,
 }: WinnerVfxExplosionOverlayProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const meta = getPoolBallMeta(ballNumber || 1);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const wrap = wrapRef.current;
+    if (!canvas || !wrap) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = window.innerWidth <= 900
-      ? Math.min(window.devicePixelRatio || 1, 1.5)
-      : Math.min(window.devicePixelRatio || 1, 2);
-    let width = window.innerWidth;
-    let height = window.innerHeight;
+    const getBox = () => {
+      const w = wrap.clientWidth || (wrap.offsetParent as HTMLElement | null)?.clientWidth || window.innerWidth;
+      const h = wrap.clientHeight || (wrap.offsetParent as HTMLElement | null)?.clientHeight || window.innerHeight;
+      return { w: Math.max(1, w), h: Math.max(1, h) };
+    };
+
+    const initialBox = getBox();
+    const dpr = Math.min(window.devicePixelRatio || 1, Math.min(initialBox.w, initialBox.h) <= 520 ? 1.5 : 2);
+    let width = initialBox.w;
+    let height = initialBox.h;
 
     const resize = () => {
-      width = window.innerWidth;
-      height = window.innerHeight;
+      const box = getBox();
+      width = box.w;
+      height = box.h;
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       canvas.style.width = `${width}px`;
@@ -267,6 +275,8 @@ export function WinnerVfxExplosionOverlay({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(wrap);
     window.addEventListener('resize', resize);
 
     const cx = width * 0.5;
@@ -1003,21 +1013,23 @@ export function WinnerVfxExplosionOverlay({
 
     return () => {
       cancelAnimationFrame(rafId);
+      ro?.disconnect();
       window.removeEventListener('resize', resize);
     };
   }, [burstKey, ballNumber, meta.color, meta.highlight, meta.shade, meta.striped, showCelebrationGirls]);
 
   return (
     <div
+      ref={wrapRef}
       key={burstKey}
-      className="fixed inset-0 z-50 pointer-events-none overflow-hidden select-none"
+      className="absolute inset-0 z-50 pointer-events-none overflow-hidden select-none"
       aria-hidden="true"
     >
-      {/* Celebratory host characters entering smoothly with proper margin & inner breathing room */}
+      {/* Celebratory host characters scaled proportionally to container height so they fit every device frame */}
       {showCelebrationGirls && (
         <>
           <div
-            className="ep-girl-enter-left absolute bottom-[1.5%] left-[1.5%] sm:left-[2.5%] p-1 w-[33vw] max-w-[248px] sm:w-[210px] md:w-[265px] aspect-[3/4]"
+            className="ep-girl-enter-left absolute bottom-0 left-[1%] sm:left-[2%] p-0.5 sm:p-1 h-[58%] sm:h-[66%] md:h-[72%] max-h-[420px] min-h-[120px] max-w-[34%] w-auto aspect-[3/4]"
             style={{
               filter:
                 'drop-shadow(0 18px 36px rgba(0,0,0,0.84)) drop-shadow(0 0 30px rgba(254,240,138,0.34))',
@@ -1033,7 +1045,7 @@ export function WinnerVfxExplosionOverlay({
           </div>
 
           <div
-            className="ep-girl-enter-right absolute bottom-[1.5%] right-[1.5%] sm:right-[2.5%] p-1 w-[33vw] max-w-[248px] sm:w-[210px] md:w-[265px] aspect-[3/4]"
+            className="ep-girl-enter-right absolute bottom-0 right-[1%] sm:right-[2%] p-0.5 sm:p-1 h-[58%] sm:h-[66%] md:h-[72%] max-h-[420px] min-h-[120px] max-w-[34%] w-auto aspect-[3/4]"
             style={{
               filter:
                 'drop-shadow(0 18px 36px rgba(0,0,0,0.84)) drop-shadow(0 0 30px rgba(254,240,138,0.34))',

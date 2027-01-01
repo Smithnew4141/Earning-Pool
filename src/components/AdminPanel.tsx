@@ -466,7 +466,7 @@ export function AdminPanel({
       }
       if (hasAnyStaffAccess && (canUsers || canDeposits || canWithdrawals || canTreasury)) {
         tasks.push(
-          getDocs(query(collection(db, 'wallets'), limit(400))).then((snap) =>
+          getDocs(query(collection(db, 'wallets'), limit(1000))).then((snap) =>
             setWallets(snap.docs.map((d) => d.data() as Wallet))
           )
         );
@@ -1555,6 +1555,7 @@ export function AdminPanel({
                         try {
                           const res = await adminSyncMissingReferralBonuses({
                             bonusBpsFallback: flags.referralBonusBps,
+                            adminToken: adminSessionToken ?? undefined,
                           });
                           await loadAdminData();
                           onNotify('ok', res.summary);

@@ -116,7 +116,7 @@ const EMPTY_PERMISSIONS: AdminPermissionKey[] = [];
 
 function readIsPortraitMobile(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.innerHeight > window.innerWidth && window.innerWidth <= 900;
+  return window.innerHeight > window.innerWidth && window.innerWidth <= 640;
 }
 
 function PlatformShell() {
@@ -482,7 +482,8 @@ function PlatformShell() {
             (synced.profile.referredByUid?.startsWith('refcode_')
               ? synced.profile.referredByUid.slice('refcode_'.length)
               : undefined);
-          void fetchReferralChain(null, {
+          const idToken = await u.getIdToken().catch(() => null);
+          void fetchReferralChain(idToken, {
             defaultCode: synced.profile.referralCode,
             parentCode: derivedParent,
           })
