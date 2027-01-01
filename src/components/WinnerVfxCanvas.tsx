@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import celebrationGirlLeftImg from '../assets/images/celebration_girl_left.png';
 import celebrationGirlRightImg from '../assets/images/celebration_girl_right.png';
 import { getPoolBallMeta } from './PoolBall';
@@ -7,6 +7,51 @@ interface WinnerVfxExplosionOverlayProps {
   burstKey: number;
   ballNumber: number;
   showCelebrationGirls?: boolean;
+}
+
+let preloadedVfxAssets = false;
+
+/**
+ * Eagerly fetches and decodes celebration girl images so they render instantly
+ * on mobile browsers and Android APKs the moment a win celebration starts.
+ */
+export function preloadWinnerVfxAssets(): void {
+  if (preloadedVfxAssets || typeof window === 'undefined') return;
+  preloadedVfxAssets = true;
+  for (const src of [celebrationGirlLeftImg, celebrationGirlRightImg]) {
+    const img = new Image();
+    img.decoding = 'sync';
+    img.src = src;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+  }
+}
+
+function measureOverlayBox(el: HTMLElement | null): { w: number; h: number } {
+  const rotated = Boolean(el?.closest('.mobile-landscape-force'));
+  const parent = el?.offsetParent as HTMLElement | null;
+  const rawW = el?.clientWidth || parent?.clientWidth || 0;
+  const rawH = el?.clientHeight || parent?.clientHeight || 0;
+  if (rawW >= 100 && rawH >= 100) {
+    return { w: rawW, h: rawH };
+  }
+  const ww = typeof window !== 'undefined' ? window.innerWidth : 390;
+  const wh = typeof window !== 'undefined' ? window.innerHeight : 844;
+  return rotated
+    ? { w: Math.max(100, wh), h: Math.max(100, ww) }
+    : { w: Math.max(100, ww), h: Math.max(100, wh) };
+}
+
+function computeGirlSize(w: number, h: number): { girlW: number; girlH: number; sideInset: number } {
+  const isCompact = h <= 540 || w <= 640;
+  const targetH = Math.min(420, Math.max(115, Math.round(h * (isCompact ? 0.64 : 0.7))));
+  const maxW = Math.max(86, Math.round(w * (isCompact ? 0.3 : 0.28)));
+  const idealW = Math.round(targetH * 0.75);
+  const girlW = Math.min(maxW, idealW);
+  const girlH = Math.round(girlW / 0.75);
+  const sideInset = Math.max(4, Math.round(w * 0.015));
+  return { girlW, girlH, sideInset };
 }
 
 interface ShardParticle {
@@ -245,6 +290,13 @@ export function WinnerVfxExplosionOverlay({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const meta = getPoolBallMeta(ballNumber || 1);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>(() =>
+    measureOverlayBox(null)
+  );
+
+  useEffect(() => {
+    preloadWinnerVfxAssets();
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -253,40 +305,41 @@ export function WinnerVfxExplosionOverlay({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const getBox = () => {
-      const w = wrap.clientWidth || (wrap.offsetParent as HTMLElement | null)?.clientWidth || window.innerWidth;
-      const h = wrap.clientHeight || (wrap.offsetParent as HTMLElement | null)?.clientHeight || window.innerHeight;
-      return { w: Math.max(1, w), h: Math.max(1, h) };
-    };
+    let width = 390;
+    let height = 390;
+    let cx = 195;
+    let cy = 195;
+    let diag = 550;
+    let maxDim = 390;
+    let dpr = 1;
 
-    const initialBox = getBox();
-    const dpr = Math.min(window.devicePixelRatio || 1, Math.min(initialBox.w, initialBox.h) <= 520 ? 1.5 : 2);
-    let width = initialBox.w;
-    let height = initialBox.h;
-
-    const resize = () => {
-      const box = getBox();
+    const applyResize = () => {
+      const box = measureOverlayBox(wrap);
       width = box.w;
       height = box.h;
+      cx = width * 0.5;
+      cy = height * 0.5;
+      diag = Math.max(100, Math.hypot(width, height));
+      maxDim = Math.max(100, Math.max(width, height));
+      dpr = Math.min(window.devicePixelRatio || 1, Math.min(width, height) <= 540 ? 1.5 : 2);
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      setBoxSize((prev) => (prev.w === width && prev.h === height ? prev : { w: width, h: height }));
     };
-    resize();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-    ro?.observe(wrap);
-    window.addEventListener('resize', resize);
+    applyResize();
 
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const diag = Math.hypot(width, height);
-    const maxDim = Math.max(width, height);
+    const isCompact = Math.min(width, height) <= 560;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(applyResize) : null;
+    ro?.observe(wrap);
+    window.addEventListener('resize', applyResize);
+    window.addEventListener('orientationchange', applyResize);
 
     // 1) Realistic ballistic phenolic-resin pool ball fragments with pseudo-3D height & bounce
     const shards: ShardParticle[] = [];
-    const shardCount = 44;
+    const shardCount = isCompact ? 28 : 44;
     for (let i = 0; i < shardCount; i++) {
       const angle = (Math.PI * 2 * i) / shardCount + (Math.random() - 0.5) * 0.34;
       const ring = i % 3 === 0 ? 0.4 : i % 3 === 1 ? 0.74 : 1.06;
@@ -303,7 +356,7 @@ export function WinnerVfxExplosionOverlay({
         rot: Math.random() * Math.PI * 2,
         vrot: (Math.random() > 0.5 ? 1 : -1) * (4.5 + Math.random() * 12),
         drag: 0.905 + Math.random() * 0.032,
-        vertices: makeFracturedShard(8.5 + Math.random() * 12),
+        vertices: makeFracturedShard(isCompact ? 6.5 + Math.random() * 9 : 8.5 + Math.random() * 12),
         fill: isWhite ? '#F5F1E6' : meta.color,
         shade: isWhite ? '#B8BEC6' : meta.shade,
         highlight: isWhite ? '#FFFFFF' : meta.highlight,
@@ -314,7 +367,7 @@ export function WinnerVfxExplosionOverlay({
 
     // 2) Realistic incandescent pyrotechnic gold/titanium spark shower
     const sparks: PyroSpark[] = [];
-    const sparkCount = 135;
+    const sparkCount = isCompact ? 80 : 135;
     for (let i = 0; i < sparkCount; i++) {
       const angle = Math.random() * Math.PI * 2;
       const speed = (0.24 + Math.random() * 0.88) * maxDim;
@@ -336,17 +389,18 @@ export function WinnerVfxExplosionOverlay({
 
     // 3) Soft volumetric blast smoke / vapor plumes expanding & rising naturally
     const smokePuffs: SmokePuff[] = [];
-    for (let i = 0; i < 22; i++) {
-      const angle = (Math.PI * 2 * i) / 22 + (Math.random() - 0.5) * 0.45;
+    const smokeCount = isCompact ? 14 : 22;
+    for (let i = 0; i < smokeCount; i++) {
+      const angle = (Math.PI * 2 * i) / smokeCount + (Math.random() - 0.5) * 0.45;
       const spd = (0.06 + Math.random() * 0.24) * Math.min(width, height);
-      const startR = 26 + Math.random() * 34;
+      const startR = (isCompact ? 18 : 26) + Math.random() * (isCompact ? 22 : 34);
       smokePuffs.push({
         x: cx + Math.cos(angle) * 14,
         y: cy + Math.sin(angle) * 14,
         vx: Math.cos(angle) * spd,
         vy: Math.sin(angle) * spd - 22 - Math.random() * 28,
         radius: startR,
-        maxRadius: startR * (2.6 + Math.random() * 1.7),
+        maxRadius: startR * (2.4 + Math.random() * 1.6),
         life: -Math.random() * 0.08,
         maxLife: 1.6 + Math.random() * 1.5,
         rot: Math.random() * Math.PI * 2,
@@ -358,13 +412,14 @@ export function WinnerVfxExplosionOverlay({
     // 4) Gorgeous multi-hue lens bokeh motes illuminated by prismatic stage lights
     const hues: BokehMote['hue'][] = ['gold', 'gold', 'cyan', 'rose', 'emerald'];
     const bokehMotes: BokehMote[] = [];
-    for (let i = 0; i < 48; i++) {
+    const bokehCount = isCompact ? 28 : 48;
+    for (let i = 0; i < bokehCount; i++) {
       bokehMotes.push({
         x: Math.random() * width,
         y: Math.random() * height,
         vx: (Math.random() - 0.5) * 24,
         vy: -16 - Math.random() * 36,
-        size: 3 + Math.random() * 9.5,
+        size: 3 + Math.random() * (isCompact ? 7 : 9.5),
         life: -Math.random() * 0.5,
         maxLife: 3.6 + Math.random() * 2.4,
         phase: Math.random() * Math.PI * 2,
@@ -384,14 +439,14 @@ export function WinnerVfxExplosionOverlay({
         );
       }
     };
-    scheduleWave(0.02, 8, 0.34);
-    scheduleWave(0.32, 6, 0.28);
+    scheduleWave(0.02, isCompact ? 6 : 8, 0.34);
+    scheduleWave(0.32, isCompact ? 4 : 6, 0.28);
     if (showCelebrationGirls) {
-      scheduleWave(0.85, 5, 0.25);
-      scheduleWave(1.6, 5, 0.22);
+      scheduleWave(0.85, isCompact ? 4 : 5, 0.25);
+      scheduleWave(1.6, isCompact ? 4 : 5, 0.22);
     }
 
-    // 6) Upgraded multi-shape vibrant celebration color papers (curled sheets, streamers, diamonds, stars, petals)
+    // 6) Upgraded multi-shape vibrant celebration color papers (curled sheets, streamers, diamonds, stars & petals)
     const papers: CelebrationPaper[] = [];
     const shapes: PaperShape[] = ['curl_sheet', 'curl_sheet', 'streamer', 'diamond', 'star', 'petal'];
     const pickShape = (): PaperShape => shapes[Math.floor(Math.random() * shapes.length)];
@@ -401,13 +456,14 @@ export function WinnerVfxExplosionOverlay({
         const shape = pickShape();
         const pal = CELEBRATION_PAPER_PALETTE[Math.floor(Math.random() * CELEBRATION_PAPER_PALETTE.length)];
         const isStreamer = shape === 'streamer';
+        const sScale = isCompact ? 0.85 : 1;
         papers.push({
           x: ox + (Math.random() - 0.5) * 28,
           y: oy + (Math.random() - 0.5) * 20,
           vx,
           vy,
-          w: isStreamer ? 3.5 + Math.random() * 2.5 : shape === 'curl_sheet' ? 9 + Math.random() * 6 : 8 + Math.random() * 5,
-          h: isStreamer ? 26 + Math.random() * 18 : shape === 'curl_sheet' ? 12 + Math.random() * 7 : 8 + Math.random() * 5,
+          w: (isStreamer ? 3.5 + Math.random() * 2.5 : shape === 'curl_sheet' ? 9 + Math.random() * 6 : 8 + Math.random() * 5) * sScale,
+          h: (isStreamer ? 24 + Math.random() * 16 : shape === 'curl_sheet' ? 12 + Math.random() * 7 : 8 + Math.random() * 5) * sScale,
           color: pal.color,
           backColor: pal.backColor,
           shineColor: pal.shine,
@@ -440,13 +496,14 @@ export function WinnerVfxExplosionOverlay({
       const leftHandX = Math.min(width * 0.17, 190);
       const rightHandX = width - Math.min(width * 0.17, 190);
       const handY = height * 0.54;
-      launchSideCannon(leftHandX, handY, 1, 64, 0.34);
-      launchSideCannon(rightHandX, handY, -1, 64, 0.38);
-      launchSideCannon(leftHandX + 18, handY - 26, 1, 38, 1.25);
-      launchSideCannon(rightHandX - 18, handY - 26, -1, 38, 1.32);
+      launchSideCannon(leftHandX, handY, 1, isCompact ? 42 : 64, 0.34);
+      launchSideCannon(rightHandX, handY, -1, isCompact ? 42 : 64, 0.38);
+      launchSideCannon(leftHandX + 18, handY - 26, 1, isCompact ? 26 : 38, 1.25);
+      launchSideCannon(rightHandX - 18, handY - 26, -1, isCompact ? 26 : 38, 1.32);
 
       // Lush full-screen overhead color-paper shower floating down gracefully
-      for (let i = 0; i < 66; i++) {
+      const rainCount = isCompact ? 44 : 66;
+      for (let i = 0; i < rainCount; i++) {
         const ox = Math.random() * width;
         const oy = -24 - Math.random() * 70;
         pushPaper(ox, oy, (Math.random() - 0.5) * 90, 65 + Math.random() * 140, 0.18 + Math.random() * 1.9);
@@ -665,8 +722,10 @@ export function WinnerVfxExplosionOverlay({
         ctx.globalCompositeOperation = 'lighter';
         ctx.strokeStyle = `${sh.color}${a})`;
         ctx.lineWidth = Math.max(1.5, sh.lw * (1 - t * 0.85));
-        ctx.shadowColor = sh.glow;
-        ctx.shadowBlur = 24;
+        if (!isCompact) {
+          ctx.shadowColor = sh.glow;
+          ctx.shadowBlur = 22;
+        }
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.stroke();
@@ -685,18 +744,22 @@ export function WinnerVfxExplosionOverlay({
         const flicker = Math.sin(local * 75) > -0.35 ? 1 : 0.45;
         const a = Math.pow(1 - lt, 1.35) * flicker;
 
-        // Wide radiant colored halo
+        // Wide radiant colored halo (uses cheap additive line width on mobile instead of slow shadowBlur)
         ctx.strokeStyle = bolt.glow;
-        ctx.shadowColor = bolt.glow;
-        ctx.shadowBlur = 18;
-        ctx.lineWidth = bolt.width * 3.4 * (1 - lt * 0.4);
+        if (!isCompact) {
+          ctx.shadowColor = bolt.glow;
+          ctx.shadowBlur = 16;
+        }
+        ctx.lineWidth = bolt.width * (isCompact ? 4.2 : 3.4) * (1 - lt * 0.4);
         ctx.globalAlpha = a * 0.55;
         strokeBoltPath(ctx, bolt.points);
         for (const br of bolt.branches) strokeBoltPath(ctx, br);
 
         // Luminous white-hot inner filament
         ctx.strokeStyle = bolt.color;
-        ctx.shadowBlur = 8;
+        if (!isCompact) {
+          ctx.shadowBlur = 8;
+        }
         ctx.lineWidth = Math.max(0.8, bolt.width * (1 - lt * 0.35));
         ctx.globalAlpha = a * 0.96;
         strokeBoltPath(ctx, bolt.points);
@@ -867,9 +930,20 @@ export function WinnerVfxExplosionOverlay({
         const lr = sp.life / sp.maxLife;
         const alpha = Math.pow(1 - lr, 1.45);
         const col = sparkColorAt(lr, sp.tempBias);
+        if (isCompact) {
+          // Fast two-pass additive glow stroke for smooth 60fps on Android APKs & mobile browsers
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.38)';
+          ctx.lineWidth = Math.max(1.8, sp.width * 2.1 * (1 - lr * 0.45));
+          ctx.globalAlpha = alpha * 0.65;
+          ctx.beginPath();
+          ctx.moveTo(sp.prevX, sp.prevY);
+          ctx.lineTo(sp.x, sp.y);
+          ctx.stroke();
+        } else {
+          ctx.shadowColor = '#F59E0B';
+          ctx.shadowBlur = 7;
+        }
         ctx.strokeStyle = col;
-        ctx.shadowColor = '#F59E0B';
-        ctx.shadowBlur = 7;
         ctx.lineWidth = Math.max(0.7, sp.width * (1 - lr * 0.5));
         ctx.globalAlpha = alpha;
         ctx.beginPath();
@@ -1014,56 +1088,67 @@ export function WinnerVfxExplosionOverlay({
     return () => {
       cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', applyResize);
+      window.removeEventListener('orientationchange', applyResize);
     };
   }, [burstKey, ballNumber, meta.color, meta.highlight, meta.shade, meta.striped, showCelebrationGirls]);
+
+  const { girlW, girlH, sideInset } = computeGirlSize(boxSize.w, boxSize.h);
 
   return (
     <div
       ref={wrapRef}
       key={burstKey}
-      className="absolute inset-0 z-50 pointer-events-none overflow-hidden select-none"
+      className="absolute inset-0 z-[55] pointer-events-none overflow-hidden select-none isolate"
       aria-hidden="true"
     >
-      {/* Celebratory host characters scaled proportionally to container height so they fit every device frame */}
+      {/* Celebratory host characters with explicit pixel dimensions for rock-solid rendering on mobile APK & web */}
       {showCelebrationGirls && (
         <>
           <div
-            className="ep-girl-enter-left absolute bottom-0 left-[1%] sm:left-[2%] p-0.5 sm:p-1 h-[58%] sm:h-[66%] md:h-[72%] max-h-[420px] min-h-[120px] max-w-[34%] w-auto aspect-[3/4]"
+            className="ep-girl-enter-left absolute bottom-0 z-[1]"
             style={{
-              filter:
-                'drop-shadow(0 18px 36px rgba(0,0,0,0.84)) drop-shadow(0 0 30px rgba(254,240,138,0.34))',
+              left: `${sideInset}px`,
+              width: `${girlW}px`,
+              height: `${girlH}px`,
+              willChange: 'transform, opacity',
+              filter: 'drop-shadow(0 10px 22px rgba(0,0,0,0.72))',
             }}
           >
             <img
               src={celebrationGirlLeftImg}
               alt=""
               draggable={false}
-              decoding="async"
-              className="w-full h-full object-contain object-bottom"
+              loading="eager"
+              decoding="sync"
+              className="block w-full h-full object-contain object-bottom opacity-100"
             />
           </div>
 
           <div
-            className="ep-girl-enter-right absolute bottom-0 right-[1%] sm:right-[2%] p-0.5 sm:p-1 h-[58%] sm:h-[66%] md:h-[72%] max-h-[420px] min-h-[120px] max-w-[34%] w-auto aspect-[3/4]"
+            className="ep-girl-enter-right absolute bottom-0 z-[1]"
             style={{
-              filter:
-                'drop-shadow(0 18px 36px rgba(0,0,0,0.84)) drop-shadow(0 0 30px rgba(254,240,138,0.34))',
+              right: `${sideInset}px`,
+              width: `${girlW}px`,
+              height: `${girlH}px`,
+              willChange: 'transform, opacity',
+              filter: 'drop-shadow(0 10px 22px rgba(0,0,0,0.72))',
             }}
           >
             <img
               src={celebrationGirlRightImg}
               alt=""
               draggable={false}
-              decoding="async"
-              className="w-full h-full object-contain object-bottom"
+              loading="eager"
+              decoding="sync"
+              className="block w-full h-full object-contain object-bottom opacity-100"
             />
           </div>
         </>
       )}
 
       {/* Real-time 60fps Royal Gala Lighting, Lightning Arcs, Pyrotechnics & Multi-Shape Color Paper Layer */}
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+      <canvas ref={canvasRef} className="absolute inset-0 z-[2] w-full h-full block" />
     </div>
   );
 }

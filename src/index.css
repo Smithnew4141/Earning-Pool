@@ -836,10 +836,16 @@
 
 .ep-girl-enter-left {
   animation: epGirlEnterLeft 5600ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+  will-change: transform, opacity;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .ep-girl-enter-right {
   animation: epGirlEnterRight 5600ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both;
+  will-change: transform, opacity;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .ep-char-float {
@@ -918,11 +924,33 @@
   font-size: 10px !important;
 }
 
+@keyframes epGirlReducedVisible {
+  0% {
+    opacity: 0;
+    transform: none;
+  }
+  8%, 88% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  /* Keep winner celebration girls visible calmly even when device Reduce Motion / Remove Animations is enabled */
+  .ep-girl-enter-left,
+  .ep-girl-enter-right {
+    animation: epGirlReducedVisible 5600ms linear 0ms both !important;
+    animation-duration: 5600ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
 

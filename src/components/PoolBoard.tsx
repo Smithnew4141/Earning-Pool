@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownUp, Check, ChevronRight, Crown, Layers, Lock, Plus, Table2, X } from 'lucide-react';
 import {
   sfxAnnouncement,
@@ -28,10 +28,10 @@ import {
   type UserBallPhase,
   type WinnerSeatInfo,
 } from './BoardHostAndBalls';
-const loadWinnerVfxCanvas = () => import('./WinnerVfxCanvas');
-const WinnerVfxExplosionOverlay = lazy(() =>
-  loadWinnerVfxCanvas().then((m) => ({ default: m.WinnerVfxExplosionOverlay }))
-);
+import {
+  preloadWinnerVfxAssets,
+  WinnerVfxExplosionOverlay,
+} from './WinnerVfxCanvas';
 import { GameplayCoachStrip, type TutorialStepId } from './GameplayTutorial';
 import { PoolBall } from './PoolBall';
 import {
@@ -356,18 +356,9 @@ export function PoolBoard({
   const [settleRetryTick, setSettleRetryTick] = useState<number>(0);
   const [appearance, setAppearance] = useState<PlatformAppearanceConfig>(() => getCachedAppearance());
 
-  // Idle-prefetch celebration VFX module so the first win bursts with zero lag
+  // Eagerly preload celebration girl PNGs so mobile APK & web show them instantly on win
   useEffect(() => {
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(() => void loadWinnerVfxCanvas(), { timeout: 3500 });
-      return () => win.cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(() => void loadWinnerVfxCanvas(), 2200);
-    return () => window.clearTimeout(timer);
+    preloadWinnerVfxAssets();
   }, []);
 
   // Live practical first-time user walkthrough state (zero dimmed popup — runs directly on the real board)
@@ -2881,13 +2872,11 @@ export function PoolBoard({
 
       {/* FULL-SCREEN VFX EXPLOSION, FRAGMENTS & EDGE-ENTERING CELEBRATION GIRLS WITH CONFETTI */}
       {shatterActive && (
-        <Suspense fallback={null}>
-          <WinnerVfxExplosionOverlay
-            burstKey={shatterKey}
-            ballNumber={winnerBanner?.winningBallNumber ?? robotRevealBall ?? 1}
-            showCelebrationGirls={Boolean(winnerBanner && winnerBanner.winners.length > 0)}
-          />
-        </Suspense>
+        <WinnerVfxExplosionOverlay
+          burstKey={shatterKey}
+          ballNumber={winnerBanner?.winningBallNumber ?? robotRevealBall ?? 1}
+          showCelebrationGirls={Boolean(winnerBanner && winnerBanner.winners.length > 0)}
+        />
       )}
 
       {/* COMPACT FLOATING WINNER POPUP — KEEPS FULL CELEBRATION PAGE & BOARD VISIBLE */}
